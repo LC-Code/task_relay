@@ -22,14 +22,14 @@ function renderDialog(): { created: string[]; calls: ReturnType<typeof fakeApi>[
 }
 
 describe('NewTaskDialog', () => {
-  it('最小提交 → POST /api/tasks 仅含 project_id+title', async () => {
+  it('最小提交 → POST /api/tasks 含 project_id+title+auto_commit_push:false（验收 B2：显式布尔）', async () => {
     const user = userEvent.setup();
     const { created, calls } = renderDialog();
     await user.selectOptions(screen.getByLabelText('项目'), '1');
     await user.type(screen.getByLabelText('标题'), 't');
     await user.click(screen.getByTestId('task-create-submit'));
     await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true));
-    expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ project_id: 1, title: 't' });
+    expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ project_id: 1, title: 't', auto_commit_push: false });
     await waitFor(() => expect(created).toEqual(['T-77']));
   });
 

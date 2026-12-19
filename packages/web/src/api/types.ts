@@ -202,7 +202,7 @@ export type PostMessageResult = { message: Message } | { answered: true };
 /* ---------- 用户 WS 推送帧（protocol.ts USER_PUSH 的手写镜像） ---------- */
 
 export type UserPushFrame =
-  | { type: 'task.created'; task: { id: number; public_id: string; title: string; status: TaskStatus } }
+  | { type: 'task.created'; task: Task } // Hub 实推完整 TaskRow（含 project_id 等）
   | { type: 'task.status'; task_id: string; status: TaskStatus }
   | {
       type: 'task.message';

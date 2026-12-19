@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactElement } from 'react';
-import { laneOf, type TaskStatus } from '@taskrelay/shared';
+import { laneOf } from '@taskrelay/shared';
 import { ApiError } from '../api/client';
 import { LANE_LABELS, LANE_ORDER } from '../constants';
 import { navigate } from '../router';
@@ -8,44 +8,6 @@ import { NewTaskDialog } from '../components/NewTaskDialog';
 import { TaskCard } from '../components/TaskCard';
 import { useWsStore } from '../ws/context';
 import type { Agent, Project, Task, UserPushFrame } from '../api/types';
-
-/** WS task.created 帧只带 TaskSummary → 补全卡片渲染所需缺省字段 */
-function frameTaskToTask(partial: { id: number; public_id: string; title: string; status: TaskStatus }): Task {
-  return {
-    id: partial.id,
-    public_id: partial.public_id,
-    user_id: 0,
-    project_id: -1,
-    agent_id: null,
-    schedule_id: null,
-    followup_of: null,
-    parent_source: null,
-    kind: 'task',
-    title: partial.title,
-    description: null,
-    priority: 'medium',
-    status: partial.status,
-    timeout_s: null,
-    max_budget_usd: null,
-    auto_commit_push: 0,
-    session_id: null,
-    result_summary: null,
-    error: null,
-    tokens_in: null,
-    tokens_out: null,
-    cost_usd: null,
-    num_turns: null,
-    model_usage_json: null,
-    diff_snapshot: null,
-    commits_json: null,
-    archived_at: null,
-    starred_at: null,
-    created_at: new Date().toISOString(),
-    assigned_at: null,
-    started_at: null,
-    finished_at: null,
-  };
-}
 
 interface OrphanColumnProps {
   tasks: Task[];
@@ -112,7 +74,7 @@ export function BoardPage(): ReactElement {
       switch (f.type) {
         case 'task.created':
           setTasks((prev) =>
-            prev && !prev.some((t) => t.public_id === f.task.public_id) ? [...prev, frameTaskToTask(f.task)] : prev,
+            prev && !prev.some((t) => t.public_id === f.task.public_id) ? [...prev, f.task] : prev,
           );
           break;
         case 'task.status':

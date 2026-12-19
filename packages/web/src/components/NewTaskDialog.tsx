@@ -50,7 +50,7 @@ export function NewTaskDialog({ projects, onClose, onCreated, client }: NewTaskD
         priority: (priority || undefined) as Priority | undefined,
         timeout_s: timeoutS.trim() ? Number(timeoutS) : undefined,
         max_budget_usd: budget.trim() ? Number(budget) : undefined,
-        auto_commit_push: autoCommit || undefined,
+        auto_commit_push: autoCommit,
         followup_of: followupOf.trim() || undefined,
       });
       onCreated(task.public_id);
