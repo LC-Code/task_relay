@@ -143,9 +143,20 @@ describe('WS 集成（agent 通道 + 用户推送 + ticket）', () => {
     const { token } = stack(userId);
     const first = new WebSocket(`ws://127.0.0.1:${port}/api/agent/ws`, { headers: { authorization: `Bearer ${token}` } });
     await new Promise((r) => first.once('open', r));
+    // 旧连接先 hello 注册（supersede 语义以 hello 为凭）
+    first.send(JSON.stringify({
+      type: 'hello', protocol: 1, hostname: 'h', version: '0.1.0', project_id: 1,
+      allowed_workdirs: [], max_concurrency: 1, running_tasks: [], completed_pending: [],
+    }));
+    await once(first, (m) => m.type === 'hello_ok', 'first hello_ok');
     const closeP = closedWith(first);
     const second = new WebSocket(`ws://127.0.0.1:${port}/api/agent/ws`, { headers: { authorization: `Bearer ${token}` } });
     await new Promise((r) => second.once('open', r));
+    // 仅升级未 hello 不踢旧连接；hello 后才 supersede（verifier SPEC 语义）
+    second.send(JSON.stringify({
+      type: 'hello', protocol: 1, hostname: 'h', version: '0.1.0', project_id: 1,
+      allowed_workdirs: [], max_concurrency: 1, running_tasks: [], completed_pending: [],
+    }));
     expect(await closeP).toBe(4410);
     second.close();
   });

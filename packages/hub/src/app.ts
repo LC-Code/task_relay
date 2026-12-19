@@ -40,7 +40,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   const app = Fastify({ logger: opts.logger ?? false });
 
   await app.register(cors, { origin: opts.corsOrigins ?? false });
-  await app.register(multipart, { limits: { fileSize: 20 * 65536 } });
+  await app.register(multipart, { limits: { fileSize: 20 * 1024 * 1024 } });
   await app.register(rateLimit, { max: 120, timeWindow: '1 minute' });
 
   app.decorate('db', opts.db);

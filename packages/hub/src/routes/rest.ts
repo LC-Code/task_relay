@@ -16,6 +16,8 @@ import * as repo from '../db/repositories.js';
 import type { ArtifactRow, CreateScheduleInput, ScheduleRow } from '../db/types.js';
 import * as taskService from '../services/task-service.js';
 import { downloadMeta, uploadArtifact } from '../services/artifact-service.js';
+import { isTerminal } from '@taskrelay/shared';
+import type { TaskStatus } from '@taskrelay/shared';
 import { wsHub } from '../ws/gateway.js';
 
 const pre = async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
@@ -45,7 +47,9 @@ const TaskListQuery = z
   .object({
     status: z.string().max(32).optional(),
     project_id: z.coerce.number().int().min(0).optional(),
+    agent_id: z.coerce.number().int().min(0).optional(),
     archived: z.coerce.boolean().optional(),
+    limit: z.coerce.number().int().min(1).max(200).optional(),
   })
   .strict();
 
@@ -120,7 +124,16 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/tasks', { preHandler: pre }, (req) => {
     const parsed = TaskListQuery.safeParse(req.query);
     if (!parsed.success) return { tasks: [] };
-    return { tasks: repo.listTasks(req.server.db, req.user!.id, parsed.data) };
+    // schema 键 snake_case → service 参数 camelCase（过滤键名不匹配会静默失效）
+    return {
+      tasks: repo.listTasks(req.server.db, req.user!.id, {
+        status: parsed.data.status,
+        projectId: parsed.data.project_id,
+        agentId: parsed.data.agent_id,
+        archived: parsed.data.archived,
+        limit: parsed.data.limit,
+      }),
+    };
   });
 
   app.post('/api/tasks', { preHandler: pre }, async (req, reply) => {
@@ -178,6 +191,7 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     const db = req.server.db;
     const task = repo.getTaskByPublicId(db, req.params.publicId);
     if (!task || task.user_id !== req.user!.id) return notFound(reply);
+    if (isTerminal(task.status as TaskStatus)) return reply.code(409).send({ error: 'terminal_state' }); // 终止态守卫（PRD F3）
     if (task.status === 'waiting_confirm') {
       const q = db
         .prepare("SELECT id, meta_json FROM messages WHERE task_id = ? AND kind = 'question' ORDER BY id DESC LIMIT 5")
@@ -187,6 +201,9 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
         const res = taskService.answerQuestion(db, task.public_id, req.user!.id, unanswered.id, parsed.data.option ?? parsed.data.content);
         if (res.ok) {
           wsHub.pushUser(task.user_id, { type: 'task.status', task_id: task.public_id, status: 'running' });
+          if (task.agent_id) {
+            wsHub.agentSend(task.agent_id, { type: 'answer', task_id: task.public_id, message_id: unanswered.id, option: parsed.data.option ?? parsed.data.content });
+          }
           return { answered: true };
         }
         return reply.code(409).send({ error: res.code });
@@ -245,6 +262,7 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     if (!agent) return reply.code(401).send({ error: 'unauthorized' });
     let fileBuf: Buffer | null = null;
     let filename = 'artifact';
+    let declaredMime: string | undefined;
     const fields: Record<string, string> = {};
     for await (const part of req.parts()) {
       if (part.type === 'file') {
@@ -252,6 +270,7 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
         for await (const chunk of part.file) chunks.push(chunk as Buffer);
         fileBuf = Buffer.concat(chunks);
         filename = part.filename;
+        declaredMime = part.mimetype;
       } else {
         fields[String(part.fieldname)] = String(part.value);
       }
@@ -263,7 +282,7 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     const title = fields.title ?? null;
     const task = repo.getTaskByPublicId(req.server.db, taskId);
     if (!task || task.user_id !== agent.user_id || task.agent_id !== agent.id) return reply.code(403).send({ error: 'forbidden' });
-    const res = uploadArtifact(req.server.db, { task_public_id: taskId, user_id: agent.user_id, filename, kind, buf: fileBuf });
+    const res = uploadArtifact(req.server.db, { task_public_id: taskId, user_id: agent.user_id, filename, kind, buf: fileBuf, declaredMime });
     if (!res.ok) return reply.code(res.code === 'quota_exceeded' ? 429 : 400).send({ error: res.code });
     const target = join(req.server.dataDir, res.artifact.storage_path);
     await mkdir(join(target, '..'), { recursive: true });
@@ -296,6 +315,12 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     const parsed = ScheduleRequestSchema.partial().extend({ enabled: z.boolean().optional() }).safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
     if (parsed.data.cron && !cron.validate(parsed.data.cron)) return reply.code(400).send({ error: 'invalid_cron' });
+    // IDOR 总规则覆盖 PUT body 引用
+    if (parsed.data.project_id !== undefined && !repo.getProject(db, parsed.data.project_id, req.user!.id)) return notFound(reply);
+    if (parsed.data.agent_id !== undefined && parsed.data.agent_id !== null) {
+      const ag = repo.getAgentById(db, parsed.data.agent_id);
+      if (!ag || ag.user_id !== req.user!.id) return notFound(reply);
+    }
     db.prepare(
       'UPDATE schedules SET name = ?, cron = ?, timezone = ?, prompt_template = ?, project_id = ?, agent_id = ?, enabled = ? WHERE id = ?',
     ).run(

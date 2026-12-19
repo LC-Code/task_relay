@@ -61,7 +61,7 @@ export type UploadResult =
 
 export function uploadArtifact(
   db: Database.Database,
-  input: { task_public_id: string; user_id: number; filename: string; kind: string; buf: Buffer },
+  input: { task_public_id: string; user_id: number; filename: string; kind: string; buf: Buffer; declaredMime?: string },
 ): UploadResult {
   const task = getTaskByPublicId(db, input.task_public_id);
   if (!task || task.user_id !== input.user_id) return { ok: false, code: 'task_not_found' };
@@ -77,6 +77,8 @@ export function uploadArtifact(
     ext = '';
   } else {
     if (!detected) return { ok: false, code: 'mime_undetectable' };
+    // Content-Type 声明 spoofing 无效：声明与魔数不一致即拒
+    if (input.declaredMime && input.declaredMime !== detected.mime) return { ok: false, code: 'kind_mime_mismatch' };
     if (!KIND_ALLOWED_MIMES[kind].includes(detected.mime)) return { ok: false, code: 'kind_mime_mismatch' };
     mime = detected.mime;
     ext = detected.ext;

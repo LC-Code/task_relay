@@ -7,6 +7,8 @@ import {
   appendTaskEvent,
   getAgentById,
   getAgentByTokenHash,
+  insertMessage as repoInsertMessage,
+  updateAgentHello,
   updateAgentHeartbeat,
   updateTaskStatus,
 } from '../db/repositories.js';
@@ -86,9 +88,14 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
     user_id: number;
     public_id: string;
     status: string;
+    agent_id: number | null;
   }
   const taskRef = (publicId: string): TaskRef | null =>
-    (db.prepare('SELECT id, user_id, public_id, status FROM tasks WHERE public_id = ?').get(publicId) as TaskRef | undefined) ?? null;
+    (db.prepare('SELECT id, user_id, public_id, status, agent_id FROM tasks WHERE public_id = ?').get(publicId) as TaskRef | undefined) ?? null;
+
+  /** 归属校验：上行帧只能作用于派发给自己且同用户的任务（security H5） */
+  const ownsTask = (row: { user_id: number; agent_id: number | null } | null, agentId: number, userId: number): boolean =>
+    row !== null && row.agent_id === agentId && row.user_id === userId;
 
   const pushTaskStatus = (publicId: string, status: TaskStatus): void => {
     const row = taskRef(publicId);
@@ -107,7 +114,7 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
     }
   };
 
-  await app.register(websocket, { options: { maxPayload: 5 * 1024 * 1024 } });
+  await app.register(websocket, { options: { maxPayload: 1024 * 1024 } });
 
   /* ---------- ticket 端点 ---------- */
   app.post('/api/ws/ticket', async (req, reply) => {
@@ -166,16 +173,8 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
     attempts.push(now);
     handshakeAttempts.set(agent.id, attempts);
 
-    // 单连接：旧连接停收新帧后 4410；其本地缓冲经重连对账补传（不丢事件）
-    const existing = agentConns.get(agent.id);
-    if (existing) {
-      existing.ignoreInbound = true;
-      existing.socket.close(CLOSE_CODES.SUPERSEDED, 'superseded');
-      agentConns.delete(agent.id);
-    }
-
     const conn: Conn = { socket, agentId: agent.id };
-    agentConns.set(agent.id, conn);
+    // agentConns 注册移至 hello 成功后（仅升级未 hello 不注册、不 supersede）
     updateAgentHeartbeat(db, agent.id, { status: 'online', last_seen_at: new Date(now).toISOString() });
     offlineSince.delete(agent.id);
     awaitingTerminal.set(agent.id, new Set());
@@ -194,14 +193,17 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
     });
 
     socket.on('close', () => {
-      if (agentConns.get(agent.id) === conn) {
+      const current = agentConns.get(agent.id);
+      if (current === conn) {
         agentConns.delete(agent.id);
-        try {
-          // DB 可能已随 app.close 关闭（停机时序）：写失败不影响清理
-          updateAgentHeartbeat(db, agent.id, { status: 'offline', last_seen_at: new Date().toISOString() });
-        } catch {
-          /* db closed */
-        }
+      } else if (current !== undefined) {
+        return; // 被 supersede 的旧连接：新连接持有状态，不动
+      }
+      try {
+        // DB 可能已随 app.close 关闭（停机时序）：写失败不影响清理
+        updateAgentHeartbeat(db, agent.id, { status: 'offline', last_seen_at: new Date().toISOString() });
+      } catch {
+        /* db closed */
       }
     });
   });
@@ -218,6 +220,19 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
           conn.socket.close(CLOSE_CODES.PROTOCOL_MISMATCH, 'protocol_mismatch');
           return;
         }
+        // 单连接：hello 证明身份后才 supersede 旧连接并注册（仅升级未 hello 不踢）
+        const existing = agentConns.get(agent.id);
+        if (existing && existing !== conn) {
+          existing.ignoreInbound = true;
+          existing.socket.close(CLOSE_CODES.SUPERSEDED, 'superseded');
+        }
+        agentConns.set(agent.id, conn);
+        updateAgentHello(db, agent.id, {
+          allowed_workdirs: hello.data.allowed_workdirs,
+          max_concurrency: hello.data.max_concurrency,
+          version: hello.data.version,
+          location: hello.data.hostname,
+        });
         send(conn, {
           type: 'hello_ok',
           agent_id: String(agentId),
@@ -234,6 +249,10 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
         return;
       case 'started': {
         const taskId = String(frame.task_id);
+        if (!ownsTask(taskRef(taskId), agentId, agent.user_id)) {
+          send(conn, { type: 'reconcile_reject', task_id: taskId, reason: 'ownership_mismatch' });
+          return;
+        }
         const res = taskService.handleStarted(db, taskId, String(frame.session_id));
         if (res.ok) pushTaskStatus(taskId, 'running');
         return;
@@ -241,7 +260,10 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
       case 'event_batch': {
         const taskId = String(frame.task_id);
         const row = taskRef(taskId);
-        if (!row) return;
+        if (!row || !ownsTask(row, agentId, agent.user_id)) {
+          send(conn, { type: 'reconcile_reject', task_id: taskId, reason: 'ownership_mismatch' });
+          return;
+        }
         for (const ev of frame.events as Array<{ seq: number; type: string; payload: Record<string, unknown> }>) {
           try {
             appendTaskEvent(db, row.id, ev.seq, ev.type, ev.payload);
@@ -254,6 +276,12 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
       }
       case 'complete': {
         const taskId = String(frame.task_id);
+        const row0 = taskRef(taskId);
+        const flushAllowed = awaitingTerminal.get(agentId)?.has(taskId) === true && row0?.user_id === agent.user_id;
+        if (!flushAllowed && !ownsTask(row0, agentId, agent.user_id)) {
+          send(conn, { type: 'reconcile_reject', task_id: taskId, reason: 'ownership_mismatch' });
+          return;
+        }
         awaitingTerminal.get(agentId)?.delete(taskId);
         const res = taskService.handleComplete(db, taskId, frame as never);
         const row = taskRef(taskId);
@@ -265,15 +293,46 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
       }
       case 'fail': {
         const taskId = String(frame.task_id);
+        const rowF = taskRef(taskId);
+        const flushAllowed = awaitingTerminal.get(agentId)?.has(taskId) === true && rowF?.user_id === agent.user_id;
+        if (!flushAllowed && !ownsTask(rowF, agentId, agent.user_id)) {
+          send(conn, { type: 'reconcile_reject', task_id: taskId, reason: 'ownership_mismatch' });
+          return;
+        }
         awaitingTerminal.get(agentId)?.delete(taskId);
-        taskService.handleFail(db, taskId, String(frame.reason), frame.detail ? String(frame.detail) : undefined);
-        pushTaskStatus(taskId, 'failed');
+        const failRes = taskService.handleFail(db, taskId, String(frame.reason), frame.detail ? String(frame.detail) : undefined);
+        if (!failRes.ok && failRes.code === 'terminal_state') {
+          send(conn, { type: 'reconcile_reject', task_id: taskId, reason: 'terminal_state' });
+          return;
+        }
+        if (failRes.ok) pushTaskStatus(taskId, 'failed');
         return;
       }
       case 'cancelled_ack':
       case 'ignored':
         app.log.info({ frame }, 'agent acknowledgement');
         return;
+      case 'question': {
+        const taskId = String(frame.task_id);
+        const row = taskRef(taskId);
+        if (!row || !ownsTask(row, agentId, agent.user_id)) {
+          send(conn, { type: 'reconcile_reject', task_id: taskId, reason: 'ownership_mismatch' });
+          return;
+        }
+        const message = repoInsertMessage(db, {
+          task_id: row.id,
+          author_type: 'agent',
+          author_id: null,
+          kind: 'question',
+          content: String(frame.content),
+          options: (frame.options as string[] | undefined) ?? null,
+          meta: null,
+        });
+        updateTaskStatus(db, row.id, row.user_id, [row.status], 'waiting_confirm');
+        wsHub.pushUser(row.user_id, { type: 'task.message', task_id: taskId, message });
+        wsHub.pushUser(row.user_id, { type: 'task.status', task_id: taskId, status: 'waiting_confirm' });
+        return;
+      }
       case 'agent_ready':
       case 'flush_done':
         dispatchForAgent(agentId);
@@ -285,25 +344,33 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
 
   function applyReconciliation(agentId: number, userId: number, hello: { running_tasks: string[]; completed_pending: string[] }): void {
     const ids = [...hello.running_tasks, ...hello.completed_pending];
-    const views = ids
+    const declared = ids
       .map((id) => {
         const row = taskRef(id);
         return row ? { public_id: row.public_id, status: row.status } : undefined;
       })
       .filter((r): r is { public_id: string; status: string } => r !== undefined);
+    // 僵尸分支仅覆盖 running（崩溃重启空申报）；waiting_confirm 且 agent 在线 = 等待用户答复的正常态
+    const agentTasks = db
+      .prepare("SELECT public_id, status FROM tasks WHERE agent_id = ? AND status = 'running'")
+      .all(agentId) as Array<{ public_id: string; status: string }>;
+    const seen = new Set(declared.map((d) => d.public_id));
+    const views = [...declared, ...agentTasks.filter((r) => !seen.has(r.public_id))];
     const actions = decideReconciliation(hello, views, true);
     const awaitSet = awaitingTerminal.get(agentId) ?? new Set<string>();
     for (const action of actions) {
       const row = taskRef(action.public_id);
       switch (action.kind) {
         case 'set_running':
-          if (row) {
+          if (row && row.agent_id === agentId) {
             updateTaskStatus(db, row.id, row.user_id, [row.status], 'running');
             wsHub.pushUser(row.user_id, { type: 'task.status', task_id: action.public_id, status: 'running' });
+          } else if (row) {
+            send(agentConns.get(agentId), { type: 'reconcile_reject', task_id: action.public_id, reason: 'ownership_mismatch' });
           }
           break;
         case 'pending_to_running':
-          if (row && row.user_id === userId) {
+          if (row && row.user_id === userId && row.agent_id === agentId) {
             updateTaskStatus(db, row.id, row.user_id, ['pending'], 'running');
             wsHub.pushUser(row.user_id, { type: 'task.status', task_id: action.public_id, status: 'running' });
           } else if (row) {
@@ -313,7 +380,8 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
         case 'keep_waiting':
           break;
         case 'await_terminal':
-          awaitSet.add(action.public_id);
+          if (row && row.user_id === userId) awaitSet.add(action.public_id);
+          else send(agentConns.get(agentId), { type: 'reconcile_reject', task_id: action.public_id, reason: 'ownership_mismatch' });
           break;
         case 'zombie_interrupt':
           if (row) {

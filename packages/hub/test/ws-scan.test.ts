@@ -47,7 +47,7 @@ describe('scanWatchdog（client-connection §1.3）', () => {
     expect((db.prepare('SELECT status FROM tasks').get() as { status: string }).status).toBe('running');
   });
 
-  it('grace（自判 offline 起 120s）超 → running→interrupted 推送；assigned→pending 清 agent_id', () => {
+  it('grace（自判 offline 起 120s）超 → running→interrupted 推送；assigned→pending 保留 agent_id（派发审计）', () => {
     const { a, t } = agentWithTask('running');
     db.prepare("UPDATE agents SET status='offline', last_seen_at=? WHERE id=?").run(new Date(Date.now() - 200_000).toISOString(), a.id);
     const since = new Map<number, number>([[a.id, Date.now() - 200_000]]);
@@ -55,6 +55,7 @@ describe('scanWatchdog（client-connection §1.3）', () => {
     const r = scanWatchdog(db, now, push, since);
     expect(r.graced).toEqual([a.id]);
     expect((db.prepare('SELECT status FROM tasks WHERE id=?').get(t.id) as { status: string }).status).toBe('interrupted');
+    expect((db.prepare('SELECT agent_id FROM tasks WHERE id=?').get(t.id) as { agent_id: number | null }).agent_id).toBe(a.id);
     expect(since.has(a.id)).toBe(false);
     expect(pushes.some((p) => p.event.type === 'task.status' && p.event.status === 'interrupted')).toBe(true);
   });

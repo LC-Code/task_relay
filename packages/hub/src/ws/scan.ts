@@ -59,8 +59,8 @@ export function scanWatchdog(
         .all(agent.id) as Array<{ id: number; user_id: number; public_id: string; status: string }>;
       for (const task of tasks) {
         if (task.status === 'assigned') {
+          // 保留 agent_id 作为派发审计（pending_to_running 归属校验依据）
           updateTaskStatus(db, task.id, task.user_id, ['assigned'], 'pending');
-          db.prepare('UPDATE tasks SET agent_id = NULL WHERE id = ?').run(task.id);
         } else {
           updateTaskStatus(db, task.id, task.user_id, [task.status], 'interrupted');
         }

@@ -8,7 +8,8 @@
   },
   "workspaces": [
     "packages/shared",
-    "packages/hub"
+    "packages/hub",
+    "packages/agent"
   ],
   "scripts": {
     "build": "npm run build --workspaces --if-present",

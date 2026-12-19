@@ -98,6 +98,16 @@ export const IgnoredSchema = z
 
 export const PingSchema = z.object({ type: z.literal('ping') }).strict();
 
+/** Agent→Hub 提问帧（PRD F4：最终输出层 ASK 确认后上行；Hub 插 question 消息并转 waiting_confirm） */
+export const QuestionSchema = z
+  .object({
+    type: z.literal('question'),
+    task_id: PublicId,
+    content: z.string().min(1).max(TEXT_MAX),
+    options: z.array(z.string().max(300)).min(2).max(8).optional(),
+  })
+  .strict();
+
 export const AgentReadySchema = z.object({ type: z.literal('agent_ready') }).strict();
 
 export const FlushDoneSchema = z
@@ -121,6 +131,7 @@ export const AGENT_UP_FRAME = z.discriminatedUnion('type', [
   CancelledAckSchema,
   IgnoredSchema,
   PingSchema,
+  QuestionSchema,
   AgentReadySchema,
   FlushDoneSchema,
   ReconcileFrameSchema,

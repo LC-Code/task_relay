@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   AGENT_CONFIG_TO_WIRE,
+  QuestionSchema,
+  AGENT_UP_FRAME,
   ArtifactMetaSchema,
   COMPLETE_FRAME_TO_TASK_COLUMNS,
   CompleteSchema,
@@ -134,5 +136,18 @@ describe('G11 修复回归：截断先去重后', () => {
   it('300 字内不同的选项不去重', () => {
     const m = parseMarkers('TASK_RELAY_ASK: q\nTASK_RELAY_OPTION: aa\nTASK_RELAY_OPTION: bb\n');
     expect(m.options).toEqual(['aa', 'bb']);
+  });
+});
+describe('QuestionSchema（ASK 帧，PRD F4）', () => {
+  it('合法载荷通过；options 2-8 条；content 上限', () => {
+    expect(QuestionSchema.safeParse({ type: 'question', task_id: 'T-1', content: '选哪个', options: ['A', 'B'] }).success).toBe(true);
+    expect(QuestionSchema.safeParse({ type: 'question', task_id: 'T-1', content: 'q' }).success).toBe(true);
+    expect(QuestionSchema.safeParse({ type: 'question', task_id: 'T-1', content: 'q', options: ['only'] }).success).toBe(false);
+    expect(QuestionSchema.safeParse({ type: 'question', task_id: 'T-1', content: '' }).success).toBe(false);
+    expect(QuestionSchema.safeParse({ type: 'question', task_id: 'T-1', content: 'q', evil: 1 }).success).toBe(false);
+  });
+
+  it('判别联合识别 question 帧', () => {
+    expect(AGENT_UP_FRAME.safeParse({ type: 'question', task_id: 'T-1', content: 'q' }).success).toBe(true);
   });
 });

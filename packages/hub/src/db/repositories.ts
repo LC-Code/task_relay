@@ -102,6 +102,16 @@ export function getAgentByTokenHash(db: Database.Database, tokenHash: string): A
   return (db.prepare('SELECT * FROM agents WHERE token_hash = ?').get(tokenHash) as AgentRow | undefined) ?? null;
 }
 
+export function updateAgentHello(
+  db: Database.Database,
+  id: number,
+  u: { allowed_workdirs: string[]; max_concurrency: number; version?: string | null; location?: string | null },
+): void {
+  db.prepare(
+    `UPDATE agents SET allowed_workdirs = ?, max_concurrency = ?, version = COALESCE(?, version), location = COALESCE(?, location) WHERE id = ?`,
+  ).run(JSON.stringify(u.allowed_workdirs), u.max_concurrency, u.version ?? null, u.location ?? null, id);
+}
+
 export interface AgentHeartbeatUpdate {
   status: 'online' | 'offline';
   last_seen_at: string;
