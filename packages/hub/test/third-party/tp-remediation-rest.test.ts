@@ -9,17 +9,21 @@ import {
   agentHello,
   authHeader,
   closedWith,
+  collect,
   connectAgentRaw,
+  connectUser,
+  getTicket,
   loginToken,
   mkAgent,
   mkProject,
   mkTask,
   mkUser,
+  multipartBody,
   opened,
   startCtx,
   stopCtx,
 } from './helpers.js';
-import { createTask } from '../../src/db/index.js';
+import { assignTask, createTask } from '../../src/db/index.js';
 
 let ctx: Ctx;
 let id: number;
@@ -157,4 +161,42 @@ describe('K3 B3：每用户调度上限 20 / 活跃任务上限 200', () => {
     expect(over.statusCode).toBe(429);
     expect(over.json().error).toBe('active_task_cap');
   }, 60000);
+});
+
+describe('K4 B2：用户推送事件补齐（task.created / task.artifact；arch §4.3 七事件）', () => {
+  it('REST 建任务 → task.created 推送；agent 上传产物 → task.artifact 推送', async () => {
+    const { app, db } = ctx;
+    const id5 = mkUser(db, 'rem-push@tp.test').id;
+    const tok5 = await loginToken(app, 'rem-push@tp.test');
+    const proj = mkProject(db, id5, '/home/rem/push');
+    const ticket = await getTicket(app, tok5);
+    const userWs = await connectUser(ctx.port, ticket);
+    const pushesP = collect(userWs, 1500);
+
+    // REST 建任务 → task.created
+    const created = await app.inject({ method: 'POST', url: '/api/tasks', headers: authHeader(tok5), payload: { project_id: proj.id, title: 'push-me' } });
+    expect(created.statusCode).toBe(201);
+    const pub = created.json().task.public_id as string;
+
+    // agent 上传（任务指派给该 agent）→ task.artifact
+    const ag = mkAgent(db, id5, proj.id);
+    assignTask(db, created.json().task.id as number, id5, ag.agent.id);
+    const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('push')]);
+    const { body, boundary } = multipartBody({ task_id: pub, kind: 'screenshot' }, { filename: 'p.png', content: PNG, contentType: 'image/png' });
+    const up = await app.inject({
+      method: 'POST',
+      url: '/api/agent/artifacts',
+      headers: { 'content-type': `multipart/form-data; boundary=${boundary}`, 'x-agent-key': `Bearer ${ag.token}` },
+      payload: body,
+    });
+    expect(up.statusCode).toBe(201);
+
+    const pushes = await pushesP;
+    const tc = pushes.find((p) => p.type === 'task.created' && (p.task as { public_id?: string })?.public_id === pub);
+    expect(tc, 'task.created push').toBeTruthy();
+    const ta = pushes.find((p) => p.type === 'task.artifact' && p.task_id === pub);
+    expect(ta, 'task.artifact push').toBeTruthy();
+    expect((ta?.artifact as { filename?: string })?.filename).toBe('p.png');
+    userWs.close();
+  }, 15000);
 });

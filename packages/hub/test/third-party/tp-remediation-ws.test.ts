@@ -47,18 +47,14 @@ describe('L1 B4：每任务事件上限 10k + gap 事件；prune 保留策略', 
     const ag = mkAgent(db, id, proj.id);
     const t = mkTask(db, id, proj.id, 'ev-cap');
     assignTask(db, t.id, id, ag.agent.id);
-    // 直接铺 10,000 条事件（seq 0..9999）
+    // 直接铺 10,000 条事件（seq 0..9999）——注意 db.transaction(fn) 返回包装函数，须调用
     db.transaction(() => {
       const ins = db.prepare('INSERT INTO task_events (task_id, seq, type, payload) VALUES (?, ?, ?, ?)');
       for (let s = 0; s < 10_000; s++) ins.run(t.id, s, 'text', JSON.stringify({ s }));
-    });
+    })();
     const ws = await agentHello(ctx.port, ag.token, { project_id: proj.id });
-    // TEMP-DIAG
-    console.error('DIAG count-before-batch=', (db.prepare('SELECT COUNT(*) AS n FROM task_events WHERE task_id = ?').get(t.id) as { n: number }).n, 'task=', t.public_id, t.id, 'agent=', ag.agent.id);
     sendJson(ws, { type: 'event_batch', task_id: t.public_id, events: [{ seq: 10_000, type: 'text', payload: { x: 1 } }, { seq: 10_001, type: 'text', payload: { x: 2 } }] });
     await sleep(400);
-    // TEMP-DIAG
-    console.error('DIAG rows=', JSON.stringify(db.prepare('SELECT seq, type FROM task_events WHERE task_id = ? AND seq >= 9_999 ORDER BY seq').all(t.id)));
     const rows = db.prepare('SELECT seq, type FROM task_events WHERE task_id = ? AND seq >= 10_000 ORDER BY seq').all(t.id) as Array<{ seq: number; type: string }>;
     expect(rows, 'no text events beyond cap; single gap marker').toEqual([{ seq: 10_000, type: 'gap' }]);
     const total = (db.prepare('SELECT COUNT(*) AS n FROM task_events WHERE task_id = ?').get(t.id) as { n: number }).n;
