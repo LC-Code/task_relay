@@ -3,6 +3,7 @@ import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
 import type Database from 'better-sqlite3';
 import { authRoutes, type EmailBuckets } from './auth/routes.js';
+import { wsGateway, type GatewayOptions } from './ws/gateway.js';
 import type { UserRow } from './db/types.js';
 
 declare module 'fastify' {
@@ -20,6 +21,7 @@ export interface AppOptions {
   db: Database.Database;
   jwtSecret: string;
   corsOrigins?: string[];
+  gateway?: GatewayOptions;
   logger?: FastifyBaseLogger | false;
 }
 
@@ -51,6 +53,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   });
 
   await app.register(authRoutes);
+  await app.register((instance) => wsGateway(instance, opts.gateway ?? {}));
 
   return app;
 }

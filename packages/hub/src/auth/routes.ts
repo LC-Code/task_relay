@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { RegisterRequestSchema, LoginRequestSchema } from '@taskrelay/shared';
+import { CLOSE_CODES, RegisterRequestSchema, LoginRequestSchema } from '@taskrelay/shared';
 import type Database from 'better-sqlite3';
 import {
   createUser,
@@ -10,8 +10,14 @@ import {
   listAuditLogs,
 } from '../db/repositories.js';
 import { hashPassword, verifyPassword } from './password.js';
-import { signSession, verifySession } from './tokens.js';
+import { signSession } from './tokens.js';
+import { authenticateBearer, requireAdmin } from './middleware.js';
+import { wsHub } from '../ws/gateway.js';
 import type { UserRow } from '../db/types.js';
+
+const preHandlerUser = async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
+  await authenticateBearer(req, reply);
+};
 
 const INVALID_CREDENTIALS = 'invalid credentials';
 const EMAIL_WINDOW_MS = 60_000;
@@ -34,36 +40,6 @@ function makeEmailBuckets(): EmailBuckets {
     buckets.set(email, hits);
     return true;
   };
-}
-
-async function requireUser(req: FastifyRequest, reply: FastifyReply): Promise<void> {
-  const header = req.headers.authorization ?? '';
-  const match = /^Bearer (.+)$/.exec(header);
-  if (!match) {
-    await reply.code(401).send({ error: 'unauthorized' });
-    return;
-  }
-  const db = (req.server.db as Database.Database);
-  const secret = req.server.jwtSecret as string;
-  try {
-    const claims = await verifySession(secret, match[1]);
-    const user = getUserById(db, claims.id);
-    if (!user || user.status !== 'active' || user.token_version !== claims.tv) {
-      await reply.code(401).send({ error: 'unauthorized' });
-      return;
-    }
-    req.user = user;
-  } catch {
-    await reply.code(401).send({ error: 'unauthorized' });
-  }
-}
-
-function requireAdmin(req: FastifyRequest, reply: FastifyReply): boolean {
-  if (req.user?.role !== 'admin') {
-    void reply.code(403).send({ error: 'forbidden' });
-    return false;
-  }
-  return true;
 }
 
 function audit(req: FastifyRequest, action: string, target: string | null = null): void {
@@ -118,19 +94,20 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     return { token, user: { id: user.id, email: user.email, name: user.name, role: user.role } };
   });
 
-  app.get('/api/auth/me', { preHandler: requireUser }, async (req) => ({
+  app.get('/api/auth/me', { preHandler: preHandlerUser }, async (req) => ({
     user: { id: req.user!.id, email: req.user!.email, name: req.user!.name, role: req.user!.role },
   }));
 
-  app.post('/api/auth/logout', { preHandler: requireUser }, async (req, reply) => {
+  app.post('/api/auth/logout', { preHandler: preHandlerUser }, async (req, reply) => {
     bumpTokenVersion(req.server.db as Database.Database, req.user!.id);
+    wsHub.invalidateUser(req.user!.id, CLOSE_CODES.AUTH_INVALID);
     audit(req, 'logout');
     return reply.code(204).send();
   });
 
   app.post<{ Body: { old_password: string; new_password: string } }>(
     '/api/auth/password',
-    { preHandler: requireUser },
+    { preHandler: preHandlerUser },
     async (req, reply) => {
       const db = req.server.db as Database.Database;
       const user = req.user!;
@@ -142,6 +119,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       }
       db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(req.body.new_password), user.id);
       bumpTokenVersion(db, user.id);
+      wsHub.invalidateUser(user.id, CLOSE_CODES.AUTH_INVALID);
       audit(req, 'password_change');
       return reply.code(204).send();
     },
@@ -151,7 +129,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
 
   app.post<{ Params: { id: string }; Body: { status: 'active' | 'disabled' } }>(
     '/api/users/:id/approve',
-    { preHandler: requireUser },
+    { preHandler: preHandlerUser },
     async (req, reply) => {
       if (!requireAdmin(req, reply)) return;
       const db = req.server.db as Database.Database;
@@ -161,7 +139,10 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       const user = getUserById(db, target);
       if (!user) return reply.code(404).send({ error: 'not_found' });
       db.prepare('UPDATE users SET status = ? WHERE id = ?').run(req.body.status, target);
-      if (req.body.status === 'disabled') bumpTokenVersion(db, target);
+      if (req.body.status === 'disabled') {
+        bumpTokenVersion(db, target);
+        wsHub.invalidateUser(target, CLOSE_CODES.AUTH_INVALID);
+      }
       audit(req, 'user_approve', String(target));
       return { user: { id: target, status: req.body.status } };
     },
@@ -169,7 +150,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
 
   app.post<{ Params: { id: string }; Body: { role: 'admin' | 'user' } }>(
     '/api/users/:id/role',
-    { preHandler: requireUser },
+    { preHandler: preHandlerUser },
     async (req, reply) => {
       if (!requireAdmin(req, reply)) return;
       const db = req.server.db as Database.Database;
@@ -185,7 +166,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
 
   app.post<{ Params: { id: string }; Body: { password: string } }>(
     '/api/users/:id/reset-password',
-    { preHandler: requireUser },
+    { preHandler: preHandlerUser },
     async (req, reply) => {
       if (!requireAdmin(req, reply)) return;
       const db = req.server.db as Database.Database;
@@ -202,7 +183,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     },
   );
 
-  app.get<{ Querystring: { actor?: string; limit?: string } }>('/api/audit-logs', { preHandler: requireUser }, async (req, reply) => {
+  app.get<{ Querystring: { actor?: string; limit?: string } }>('/api/audit-logs', { preHandler: preHandlerUser }, async (req, reply) => {
     if (!requireAdmin(req, reply)) return;
     const actorId = req.query.actor ? Number(req.query.actor) : undefined;
     return { logs: listAuditLogs(req.server.db as Database.Database, { actorId, limit: req.query.limit ? Number(req.query.limit) : undefined }) };

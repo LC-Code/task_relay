@@ -104,17 +104,19 @@ export function buildAssignPrompt(db: Database.Database, task: TaskRow): string 
   return `${parts.join('\n')}\n\n【本次要做】\n${body}`;
 }
 
-/** 并发派发：agent 的 assigned+running 计数 < max_concurrency 时派最旧 pending（同项目） */
-export function dispatchNext(db: Database.Database, agentId: number): AssignPayload | null {
+/** 并发派发：agent 的 assigned+running 计数 < max_concurrency 时派最旧 pending（同项目）；
+ *  exclude：对账"待终态确认"的任务 id 集合（completed_pending 申报未 flush 前禁派） */
+export function dispatchNext(db: Database.Database, agentId: number, exclude: ReadonlySet<string> = new Set()): AssignPayload | null {
   const agent = getAgentById(db, agentId);
   if (!agent) return null;
   const active = db
     .prepare("SELECT COUNT(*) AS n FROM tasks WHERE agent_id = ? AND status IN ('assigned','running')")
     .get(agentId) as { n: number };
   if (active.n >= agent.max_concurrency) return null;
-  const next = db
-    .prepare("SELECT * FROM tasks WHERE project_id = ? AND status = 'pending' AND archived_at IS NULL ORDER BY id ASC LIMIT 1")
-    .get(agent.project_id) as TaskRow | undefined;
+  const candidates = db
+    .prepare("SELECT * FROM tasks WHERE project_id = ? AND status = 'pending' AND archived_at IS NULL ORDER BY id ASC LIMIT 20")
+    .all(agent.project_id) as TaskRow[];
+  const next = candidates.find((t) => !exclude.has(t.public_id));
   if (!next) return null;
   const changes = assignTask(db, next.id, next.user_id, agentId);
   if (changes !== 1) return null;
