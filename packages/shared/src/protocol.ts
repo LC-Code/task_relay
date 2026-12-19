@@ -1,0 +1,254 @@
+import { z } from 'zod';
+import {
+  EXECUTOR_TYPES,
+  FAIL_REASONS,
+  IGNORED_REASONS,
+  LIMITS,
+  PUBLIC_ID_RE,
+  TASK_STATUSES,
+  TEXT_MAX,
+  DIFF_MAX,
+} from './constants.js';
+
+/**
+ * WS/轮询协议 schema（client-connection.md §1.3-1.7/§6 的单一事实源）。
+ * 全部 .strict()（拒绝多余键，security M3）。
+ */
+
+export const PublicId = z.string().regex(PUBLIC_ID_RE);
+export const TaskStatusEnum = z.enum(TASK_STATUSES);
+export const EventTypeEnum = z.enum(['text', 'tool_use', 'tool_result', 'gap', 'status']);
+
+/* ---------- Agent 上行载荷（hello 无 type，帧联合处合并） ---------- */
+
+/** hello 载荷（无 type；帧联合处合并 type）。HelloSchema 为契约别名（测试/文档引用名） */
+export const HelloSchema = z
+  .object({
+    protocol: z.number().int().min(1),
+    hostname: z.string().min(1).max(255),
+    version: z.string().min(1).max(50),
+    project_id: z.number().int().min(0),
+    allowed_workdirs: z.array(z.string().min(1).max(4096)).max(64),
+    max_concurrency: z.number().int().min(1).max(8),
+    running_tasks: z.array(PublicId).max(1000),
+    completed_pending: z.array(PublicId).max(1000),
+  })
+  .strict();
+
+/* ---------- Agent 上行帧（含 type） ---------- */
+
+export const StartedSchema = z
+  .object({ type: z.literal('started'), task_id: PublicId, session_id: z.string().min(1).max(64) })
+  .strict();
+
+export const EventBatchSchema = z
+  .object({
+    type: z.literal('event_batch'),
+    task_id: PublicId,
+    events: z
+      .array(
+        z
+          .object({
+            seq: z.number().int().min(0),
+            type: EventTypeEnum,
+            payload: z.record(z.string(), z.unknown()),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(LIMITS.EVENT_BATCH_MAX),
+  })
+  .strict();
+
+export const CompleteSchema = z
+  .object({
+    type: z.literal('complete'),
+    task_id: PublicId,
+    session_id: z.string().min(1).max(64),
+    result: z.string().max(TEXT_MAX),
+    cost_usd: z.number().nonnegative().optional(),
+    model_usage: z.record(z.string(), z.unknown()).optional(),
+    num_turns: z.number().int().nonnegative().optional(),
+    diff: z.string().max(DIFF_MAX).optional(),
+    commits: z
+      .array(z.object({ sha: z.string().min(7).max(64), message: z.string().max(500) }).strict())
+      .max(200)
+      .optional(),
+  })
+  .strict();
+
+export const FailSchema = z
+  .object({
+    type: z.literal('fail'),
+    task_id: PublicId,
+    reason: z.enum(FAIL_REASONS),
+    detail: z.string().max(TEXT_MAX).optional(),
+  })
+  .strict();
+
+export const CancelledAckSchema = z
+  .object({ type: z.literal('cancelled_ack'), task_id: PublicId, killed: z.boolean() })
+  .strict();
+
+export const IgnoredSchema = z
+  .object({ type: z.literal('ignored'), task_id: PublicId, reason: z.enum(IGNORED_REASONS) })
+  .strict();
+
+export const PingSchema = z.object({ type: z.literal('ping') }).strict();
+
+export const AgentReadySchema = z.object({ type: z.literal('agent_ready') }).strict();
+
+export const FlushDoneSchema = z
+  .object({ type: z.literal('flush_done'), flushed_events: z.number().int().min(0) })
+  .strict();
+
+export const ReconcilePayloadSchema = z
+  .object({ running_tasks: z.array(PublicId).max(1000), completed_pending: z.array(PublicId).max(1000) })
+  .strict();
+
+export const ReconcileFrameSchema = ReconcilePayloadSchema.extend({ type: z.literal('reconcile') }).strict();
+
+export const HelloPayloadSchema = HelloSchema;
+
+export const AGENT_UP_FRAME = z.discriminatedUnion('type', [
+  HelloSchema.extend({ type: z.literal('hello') }).strict(),
+  StartedSchema,
+  EventBatchSchema,
+  CompleteSchema,
+  FailSchema,
+  CancelledAckSchema,
+  IgnoredSchema,
+  PingSchema,
+  AgentReadySchema,
+  FlushDoneSchema,
+  ReconcileFrameSchema,
+]);
+
+/* ---------- Agent 下行帧 ---------- */
+
+export const HelloOkSchema = z
+  .object({
+    type: z.literal('hello_ok'),
+    agent_id: z.string().min(1).max(64),
+    server_time: z.number().int(),
+    executor_type: z.enum(EXECUTOR_TYPES),
+    protocol_version: z.string().min(1).max(20),
+  })
+  .strict();
+
+/** v2.2 定案：assign 不携带 permission_mode（Agent 本地配置 only） */
+export const AssignSchema = z
+  .object({
+    type: z.literal('assign'),
+    task_id: PublicId,
+    prompt: z.string().min(1).max(TEXT_MAX),
+    workdir: z.string().min(1).max(4096),
+    session_id: z.string().min(1).max(64).optional(),
+    timeout_s: z.number().int().positive().optional(),
+    max_budget_usd: z.number().nonnegative().optional(),
+  })
+  .strict();
+
+export const CancelSchema = z.object({ type: z.literal('cancel'), task_id: PublicId }).strict();
+
+export const AnswerSchema = z
+  .object({
+    type: z.literal('answer'),
+    task_id: PublicId,
+    message_id: z.number().int().min(0),
+    option: z.string().max(300).optional(),
+  })
+  .strict();
+
+export const PongSchema = z.object({ type: z.literal('pong') }).strict();
+
+export const ReconcileRejectSchema = z
+  .object({
+    type: z.literal('reconcile_reject'),
+    task_id: PublicId,
+    reason: z.enum(['terminal_state', 'not_found', 'ownership_mismatch']),
+  })
+  .strict();
+
+export const AGENT_DOWN_FRAME = z.discriminatedUnion('type', [
+  HelloOkSchema,
+  AssignSchema,
+  CancelSchema,
+  AnswerSchema,
+  PongSchema,
+  ReconcileRejectSchema,
+]);
+
+/* ---------- 用户 WS 推送判别联合 ---------- */
+
+const TaskSummary = z
+  .object({ id: z.number().int(), public_id: PublicId, title: z.string().max(500), status: TaskStatusEnum })
+  .strict();
+const MessageSummary = z
+  .object({
+    id: z.number().int(),
+    kind: z.enum(['comment', 'question', 'result', 'status']),
+    content: z.string().max(TEXT_MAX),
+    author_type: z.enum(['system', 'user', 'agent']),
+  })
+  .strict();
+const ArtifactSummary = z
+  .object({ id: z.number().int(), filename: z.string().max(500), kind: z.string().min(1).max(32), size: z.number().int().nonnegative() })
+  .strict();
+
+export const USER_PUSH = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('task.created'), task: TaskSummary }).strict(),
+  z.object({ type: z.literal('task.status'), task_id: PublicId, status: TaskStatusEnum }).strict(),
+  z.object({ type: z.literal('task.message'), task_id: PublicId, message: MessageSummary }).strict(),
+  z.object({ type: z.literal('task.event'), task_id: PublicId, seq: z.number().int().min(0), event_type: EventTypeEnum, payload: z.record(z.string(), z.unknown()) }).strict(),
+  z.object({ type: z.literal('task.artifact'), task_id: PublicId, artifact: ArtifactSummary }).strict(),
+  z.object({ type: z.literal('agent.status'), agent_id: z.string().min(1).max(64), status: z.enum(['online', 'offline']), last_seen_at: z.string().nullable() }).strict(),
+  z.object({ type: z.literal('schedule.fired'), schedule_id: z.number().int(), task_id: PublicId }).strict(),
+]);
+
+/* ---------- 轮询降级端点 DTO（与 v8 同构，状态名用规范枚举） ---------- */
+
+export const HeartbeatResponseSchema = z
+  .object({
+    agent: z
+      .object({
+        id: z.number().int(),
+        name: z.string().max(200),
+        status: z.enum(['online', 'offline']),
+        executor_type: z.enum(EXECUTOR_TYPES),
+        protocol_version: z.string().min(1).max(20),
+        docs_url: z.string().max(500).optional(),
+      })
+      .strict(),
+    server_time: z.number().int(),
+  })
+  .strict();
+
+export const TaskListItemSchema = z
+  .object({ public_id: PublicId, title: z.string().max(500), status: TaskStatusEnum, project_id: z.number().int(), priority: z.string().max(20) })
+  .strict();
+
+export const ClaimRequestSchema = z.object({ public_id: PublicId }).strict();
+
+export const StatusPatchSchema = z.object({ status: z.enum(['running', 'waiting_confirm', 'done', 'failed']) }).strict();
+
+export const MessagePostSchema = z
+  .object({
+    kind: z.enum(['comment', 'question', 'result']),
+    content: z.string().min(1).max(TEXT_MAX),
+    options: z.array(z.string().max(300)).min(2).max(8).optional(),
+  })
+  .strict();
+
+export const FollowupsRequestSchema = z
+  .object({
+    items: z
+      .array(z.object({ title: z.string().min(1).max(500), description: z.string().max(TEXT_MAX).optional() }).strict())
+      .min(1)
+      .max(8),
+  })
+  .strict();
+
+export const ReconcileRequestSchema = ReconcilePayloadSchema;
+
+export const StateProbeResponseSchema = z.object({ public_id: PublicId, status: TaskStatusEnum }).strict();

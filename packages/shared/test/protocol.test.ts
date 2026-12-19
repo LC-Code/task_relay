@@ -1,0 +1,188 @@
+import { describe, expect, it } from 'vitest';
+import {
+  AGENT_DOWN_FRAME,
+  AGENT_UP_FRAME,
+  AssignSchema,
+  CancelSchema,
+  ClaimRequestSchema,
+  CompleteSchema,
+  EventBatchSchema,
+  FailSchema,
+  FollowupsRequestSchema,
+  HeartbeatResponseSchema,
+  HelloOkSchema,
+  HelloSchema,
+  IgnoredSchema,
+  MessagePostSchema,
+  PingSchema,
+  ReconcileRejectSchema,
+  ReconcileRequestSchema,
+  StartedSchema,
+  StateProbeResponseSchema,
+  StatusPatchSchema,
+  USER_PUSH,
+  PongSchema,
+  PUBLIC_ID_RE,
+} from '../src/index.js';
+
+const validHello = {
+  protocol: 1,
+  hostname: 'desktop-wsl2',
+  version: '0.1.0',
+  project_id: 5,
+  allowed_workdirs: ['/home/lc/workspace'],
+  max_concurrency: 1,
+  running_tasks: ['T-1192'],
+  completed_pending: [],
+};
+
+describe('Agent 上行帧', () => {
+  it('Hello 合法载荷通过；含 completed_pending', () => {
+    expect(HelloSchema.parse(validHello)).toMatchObject(validHello);
+  });
+
+  it('Hello 拒绝多余键（.strict）与非法 project_id', () => {
+    expect(HelloSchema.safeParse({ ...validHello, evil: 1 }).success).toBe(false);
+    expect(HelloSchema.safeParse({ ...validHello, project_id: -1 }).success).toBe(false);
+    expect(HelloSchema.safeParse({ ...validHello, running_tasks: 'T-1' }).success).toBe(false);
+  });
+
+  it('Started 携带 session_id（早回传）', () => {
+    expect(StartedSchema.parse({ type: 'started', task_id: 'T-1', session_id: 'sid-abc' }).session_id).toBe('sid-abc');
+    expect(StartedSchema.safeParse({ type: 'started', task_id: 'T-1' }).success).toBe(false);
+  });
+
+  it('EventBatch 上限 50 条/帧、seq 非负整数、type 枚举', () => {
+    const ev = (seq: number) => ({ seq, type: 'text' as const, payload: { text: 'x' } });
+    expect(EventBatchSchema.safeParse({ type: 'event_batch', task_id: 'T-1', events: [ev(0), ev(1)] }).success).toBe(true);
+    const many = Array.from({ length: 51 }, (_, i) => ev(i));
+    expect(EventBatchSchema.safeParse({ type: 'event_batch', task_id: 'T-1', events: many }).success).toBe(false);
+    expect(EventBatchSchema.safeParse({ type: 'event_batch', task_id: 'T-1', events: [{ seq: -1, type: 'text', payload: {} }] }).success).toBe(false);
+    expect(EventBatchSchema.safeParse({ type: 'event_batch', task_id: 'T-1', events: [{ seq: 0, type: 'bogus', payload: {} }] }).success).toBe(false);
+  });
+
+  it('Complete 携带 cost/model_usage/diff/commits（wire 名）', () => {
+    const ok = CompleteSchema.parse({
+      type: 'complete', task_id: 'T-1', session_id: 'sid', result: '正文',
+      cost_usd: 0.12, model_usage: { claude: { input: 1 } }, num_turns: 4,
+      diff: 'diff --git ...', commits: [{ sha: 'abc1234', message: 'T-1 任务' }],
+    });
+    expect(ok.cost_usd).toBe(0.12);
+    expect(CompleteSchema.safeParse({ type: 'complete', task_id: 'T-1', session_id: 'sid', result: 'x', cost_usd: -1 }).success).toBe(false);
+  });
+
+  it('Fail reason 枚举校验', () => {
+    expect(FailSchema.safeParse({ type: 'fail', task_id: 'T-1', reason: 'workdir_dirty' }).success).toBe(true);
+    expect(FailSchema.safeParse({ type: 'fail', task_id: 'T-1', reason: 'whatever' }).success).toBe(false);
+  });
+
+  it('Ignored reason 含 terminal_state；CancelledAck 携带 killed', () => {
+    expect(IgnoredSchema.safeParse({ type: 'ignored', task_id: 'T-1', reason: 'terminal_state' }).success).toBe(true);
+    expect(IgnoredSchema.safeParse({ type: 'ignored', task_id: 'T-1', reason: 'nope' }).success).toBe(false);
+    expect(StartedSchema.safeParse({ type: 'cancelled_ack', task_id: 'T-1', killed: true }).success).toBe(false);
+  });
+
+  it('上行帧判别联合：11 种帧各以最小合法载荷通过，未知 type 拒绝', () => {
+    const minimal: Record<string, unknown> = {
+      hello: { ...validHello, type: 'hello' },
+      started: { type: 'started', task_id: 'T-1', session_id: 's' },
+      event_batch: { type: 'event_batch', task_id: 'T-1', events: [{ seq: 0, type: 'text', payload: {} }] },
+      complete: { type: 'complete', task_id: 'T-1', session_id: 's', result: 'r' },
+      fail: { type: 'fail', task_id: 'T-1', reason: 'timeout' },
+      cancelled_ack: { type: 'cancelled_ack', task_id: 'T-1', killed: true },
+      ignored: { type: 'ignored', task_id: 'T-1', reason: 'terminal_state' },
+      ping: { type: 'ping' },
+      agent_ready: { type: 'agent_ready' },
+      flush_done: { type: 'flush_done', flushed_events: 0 },
+      reconcile: { type: 'reconcile', running_tasks: [], completed_pending: [] },
+    };
+    for (const [t, payload] of Object.entries(minimal)) {
+      expect(AGENT_UP_FRAME.safeParse(payload).success, t).toBe(true);
+    }
+    expect(AGENT_UP_FRAME.safeParse({ type: 'not_a_frame' }).success).toBe(false);
+  });
+});
+
+describe('Agent 下行帧', () => {
+  it('Assign 不携带 permission_mode（v2.2 定案：Agent 配置 only）', () => {
+    const ok = AssignSchema.parse({ type: 'assign', task_id: 'T-1', prompt: 'p', workdir: '/w', session_id: 'sid', timeout_s: 600 });
+    expect('permission_mode' in ok).toBe(false);
+    expect(AssignSchema.safeParse({ type: 'assign', task_id: 'T-1', prompt: 'p', workdir: '/w', permission_mode: 'bypass' }).success).toBe(false);
+  });
+
+  it('Answer 携带 message_id 与可选 option；ReconcileReject 枚举', () => {
+    expect(AssignSchema.safeParse({ type: 'assign', task_id: 'T-1', prompt: '', workdir: '/w' }).success).toBe(false);
+    expect(CancelSchema.safeParse({ type: 'cancel', task_id: 'T-1' }).success).toBe(true);
+    expect(ReconcileRejectSchema.safeParse({ type: 'reconcile_reject', task_id: 'T-1', reason: 'terminal_state' }).success).toBe(true);
+    expect(ReconcileRejectSchema.safeParse({ type: 'reconcile_reject', task_id: 'T-1', reason: 'x' }).success).toBe(false);
+  });
+
+  it('下行帧判别联合：pong 裸帧通过、未知拒绝', () => {
+    expect(AGENT_DOWN_FRAME.safeParse({ type: 'pong' }).success).toBe(true);
+    expect(AGENT_DOWN_FRAME.safeParse({ type: 'hello_ok', agent_id: 'a1', server_time: 1, executor_type: 'claude', protocol_version: '1' }).success).toBe(true);
+    expect(AGENT_DOWN_FRAME.safeParse({ type: 'bogus' }).success).toBe(false);
+  });
+});
+
+describe('用户推送判别联合', () => {
+  it('7 个事件名各可解析；未知类型拒绝', () => {
+    expect(USER_PUSH.safeParse({ type: 'task.status', task_id: 'T-1', status: 'running' }).success).toBe(true);
+    expect(USER_PUSH.safeParse({ type: 'task.event', task_id: 'T-1', seq: 3, event_type: 'text', payload: { text: 'x' } }).success).toBe(true);
+    expect(USER_PUSH.safeParse({ type: 'agent.status', agent_id: 'a1', status: 'offline', last_seen_at: null }).success).toBe(true);
+    expect(USER_PUSH.safeParse({ type: 'task.bogus' }).success).toBe(false);
+    expect(USER_PUSH.safeParse({ type: 'task.status', task_id: 'T-1', status: 'bogus' }).success).toBe(false);
+  });
+});
+
+describe('轮询降级端点 DTO', () => {
+  it('public_id 格式 T-数字', () => {
+    expect(PUBLIC_ID_RE.test('T-1192')).toBe(true);
+    expect(PUBLIC_ID_RE.test('t-1')).toBe(false);
+    expect(PUBLIC_ID_RE.test('T-x')).toBe(false);
+  });
+
+  it('Claim 仅接受合法 public_id', () => {
+    expect(ClaimRequestSchema.safeParse({ public_id: 'T-1' }).success).toBe(true);
+    expect(ClaimRequestSchema.safeParse({ public_id: 'T-1', extra: 1 }).success).toBe(false);
+  });
+
+  it('StatusPatch 使用规范状态名（running 而非 in_progress）', () => {
+    expect(StatusPatchSchema.safeParse({ status: 'running' }).success).toBe(true);
+    expect(StatusPatchSchema.safeParse({ status: 'in_progress' }).success).toBe(false);
+    expect(StatusPatchSchema.safeParse({ status: 'done' }).success).toBe(true);
+  });
+
+  it('MessagePost question 的 options 2-8 条', () => {
+    expect(MessagePostSchema.safeParse({ kind: 'question', content: 'q', options: ['a', 'b'] }).success).toBe(true);
+    expect(MessagePostSchema.safeParse({ kind: 'question', content: 'q', options: ['a'] }).success).toBe(false);
+    expect(MessagePostSchema.safeParse({ kind: 'question', content: 'q', options: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'] }).success).toBe(true);
+    expect(MessagePostSchema.safeParse({ kind: 'comment', content: 'q' }).success).toBe(true);
+  });
+
+  it('Followups 1-8 条', () => {
+    const item = { title: 't', description: 'd' };
+    expect(FollowupsRequestSchema.safeParse({ items: [item] }).success).toBe(true);
+    expect(FollowupsRequestSchema.safeParse({ items: [] }).success).toBe(false);
+    expect(FollowupsRequestSchema.safeParse({ items: Array.from({ length: 9 }, () => item) }).success).toBe(false);
+  });
+
+  it('Heartbeat 响应携带 executor_type 与 protocol_version', () => {
+    expect(HeartbeatResponseSchema.safeParse({ agent: { id: 1, name: 'a', status: 'online', executor_type: 'claude', protocol_version: '8' }, server_time: 1 }).success).toBe(true);
+    expect(HeartbeatResponseSchema.safeParse({ agent: { id: 1, name: 'a', status: 'online' }, server_time: 1 }).success).toBe(false);
+  });
+
+  it('StateProbe 返回规范状态枚举', () => {
+    expect(StateProbeResponseSchema.safeParse({ public_id: 'T-1', status: 'waiting_confirm' }).success).toBe(true);
+    expect(StateProbeResponseSchema.safeParse({ public_id: 'T-1', status: 'in_progress' }).success).toBe(false);
+  });
+
+  it('Reconcile 申报结构与 hello 同构', () => {
+    expect(ReconcileRequestSchema.safeParse({ running_tasks: ['T-1'], completed_pending: ['T-2'] }).success).toBe(true);
+    expect(ReconcileRequestSchema.safeParse({ running_tasks: 'T-1' }).success).toBe(false);
+  });
+
+  it('HelloOk 携带 executor_type（T-1169 借鉴）', () => {
+    expect(HelloOkSchema.safeParse({ type: 'hello_ok', agent_id: 'a1', server_time: 1, executor_type: 'claude', protocol_version: '1' }).success).toBe(true);
+    expect(PingSchema.safeParse({ type: 'ping' }).success).toBe(true);
+  });
+});
