@@ -345,5 +345,5 @@ export function insertWechatBinding(db: Database.Database, input: { user_id: num
 }
 
 export function getWechatBindingByOpenid(db: Database.Database, openid: string): { user_id: number } | null {
-  return db.prepare('SELECT user_id FROM wechat_bindings WHERE openid = ?').get(openid) as { user_id: number } | null;
+  return (db.prepare('SELECT user_id FROM wechat_bindings WHERE openid = ?').get(openid) as { user_id: number } | undefined) ?? null;
 }
