@@ -11,6 +11,7 @@ import {
   agentHello,
   authHeader,
   closedWith,
+  collect,
   connectUser,
   getTicket,
   loginToken,
@@ -53,12 +54,18 @@ describe('L1 B4：每任务事件上限 10k + gap 事件；prune 保留策略', 
       for (let s = 0; s < 10_000; s++) ins.run(t.id, s, 'text', JSON.stringify({ s }));
     })();
     const ws = await agentHello(ctx.port, ag.token, { project_id: proj.id });
+    // O1 验证（a74d06f）：超限被丢弃的事件不得推送 task.event（push 仅含事务内实际落库事件）
+    const userWs = await connectUser(ctx.port, await getTicket(ctx.app, tok));
+    const userPushesP = collect(userWs, 900);
     sendJson(ws, { type: 'event_batch', task_id: t.public_id, events: [{ seq: 10_000, type: 'text', payload: { x: 1 } }, { seq: 10_001, type: 'text', payload: { x: 2 } }] });
     await sleep(400);
     const rows = db.prepare('SELECT seq, type FROM task_events WHERE task_id = ? AND seq >= 10_000 ORDER BY seq').all(t.id) as Array<{ seq: number; type: string }>;
     expect(rows, 'no text events beyond cap; single gap marker').toEqual([{ seq: 10_000, type: 'gap' }]);
     const total = (db.prepare('SELECT COUNT(*) AS n FROM task_events WHERE task_id = ?').get(t.id) as { n: number }).n;
     expect(total).toBe(10_001);
+    const pushes = await userPushesP;
+    expect(pushes.filter((p) => p.type === 'task.event'), 'O1: dropped events must not be pushed').toHaveLength(0);
+    userWs.close();
     ws.close();
   }, 30000);
 
