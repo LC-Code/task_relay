@@ -53,6 +53,9 @@ node deploy/smoke.mjs   # 干净卷：先 docker compose down -v
 
 ## 6. 第三方验收判定回填区
 
+> 定格回归门（HEAD 8f5f451）：shared 305 + hub 235 + agent 42 + web 232 = 814 测试全绿；typecheck 全工作区 exit 0。
+
+
 | 阶段 | 验收代理 | 判定 | 快照/哈希 | 备注 |
 |------|---------|------|----------|------|
 | Phase 0 | phase0-verifier | **PASS** | （报告 §0） | 脚手架+shared |
