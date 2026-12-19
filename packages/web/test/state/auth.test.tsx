@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
+// waitFor 用于 act 环境外的状态刷新断言
 import { AuthProvider, useAuth } from '../../src/state/auth';
 import { ApiClient, TOKEN_KEY } from '../../src/api/client';
 import { fakeApi, routeTable } from '../helpers/fakeApi';
@@ -59,8 +59,8 @@ describe('AuthProvider', () => {
     );
     await auth.login('a@b.co', 'password1');
     expect(localStorage.getItem(TOKEN_KEY)).toBe('jwt-x');
-    expect(auth.user?.email).toBe('a@b.co');
-    expect(auth.status).toBe('authed');
+    await waitFor(() => expect(auth.user?.email).toBe('a@b.co'));
+    await waitFor(() => expect(auth.status).toBe('authed'));
   });
 
   it('logout → 调 /api/auth/logout 并清空会话', async () => {
@@ -85,7 +85,7 @@ describe('AuthProvider', () => {
     await auth.logout();
     expect(calls.some((c) => c.path === '/api/auth/logout')).toBe(true);
     expect(localStorage.getItem(TOKEN_KEY)).toBeNull();
-    expect(auth.user).toBeNull();
+    await waitFor(() => expect(auth.user).toBeNull());
   });
 
   it('收到 taskrelay:unauthorized 事件 → 会话清空', async () => {
@@ -116,5 +116,29 @@ describe('AuthProvider', () => {
     const res = await auth.register('n@b.co', 'password12', 'N');
     expect(res.user.status).toBe('pending');
     expect(calls[0]?.body).toEqual({ email: 'n@b.co', password: 'password12', name: 'N' });
+  });
+
+  it('logout API 失败（500）→ 仍清除本地会话', async () => {
+    localStorage.setItem(TOKEN_KEY, 'tok');
+    fakeApi(
+      routeTable({
+        'GET /api/auth/me': { body: { user: { id: 1, email: 'a@b.co', name: 'A', role: 'user' } } },
+        'POST /api/auth/logout': { status: 500, body: { error: 'internal_error' } },
+      }),
+    );
+    let auth!: ReturnType<typeof useAuth>;
+    function Capture(): null {
+      auth = useAuth();
+      return null;
+    }
+    render(
+      <AuthProvider client={new ApiClient()}>
+        <Capture />
+      </AuthProvider>,
+    );
+    await waitFor(() => expect(auth.status).toBe('authed'));
+    await auth.logout();
+    expect(localStorage.getItem(TOKEN_KEY)).toBeNull();
+    await waitFor(() => expect(auth.user).toBeNull());
   });
 });

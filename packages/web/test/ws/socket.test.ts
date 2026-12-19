@@ -143,4 +143,33 @@ describe('UserSocketStore 连接生命周期', () => {
     lastSocket().simulateMessage({ type: 'task.status' });
     expect(frames).toHaveLength(0);
   });
+
+  it('socketFactory 抛错 → 按退避重试，不崩溃', async () => {
+    const store = new UserSocketStore({
+      fetchTicket: async () => 'tk',
+      socketFactory: () => {
+        throw new Error('boom');
+      },
+      backoffBaseMs: 1000,
+      backoffMaxMs: 8000,
+    });
+    store.connect();
+    await vi.advanceTimersByTimeAsync(1000); // 第 1 次重试
+    await vi.advanceTimersByTimeAsync(2000); // 第 2 次重试
+    expect(store.getStatus()).not.toBe('open');
+    store.disconnect();
+    expect(store.getStatus()).toBe('idle');
+  });
+
+  it('connecting/open 状态下重复 connect 为幂等 no-op', async () => {
+    const { store } = makeStore();
+    store.connect();
+    await vi.waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
+    store.connect(); // connecting：忽略
+    expect(MockWebSocket.instances).toHaveLength(1);
+    lastSocket().simulateOpen();
+    store.connect(); // open：忽略
+    expect(MockWebSocket.instances).toHaveLength(1);
+    store.disconnect();
+  });
 });

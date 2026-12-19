@@ -95,4 +95,20 @@ describe('App 路由守卫与全局壳', () => {
     await waitFor(() => expect(window.location.hash).toBe('#/login'));
     expect(localStorage.getItem(TOKEN_KEY)).toBeNull();
   });
+
+  it('未知路由 → 页面不存在', async () => {
+    localStorage.setItem(TOKEN_KEY, 'tok');
+    window.location.hash = '#/nope';
+    fakeApi(routeTable(shellRouteRecord({ id: 1, email: 'a@b.co', name: 'A', role: 'user' })));
+    render(<App client={new ApiClient()} />);
+    await waitFor(() => expect(screen.getByText('页面不存在')).toBeInTheDocument());
+  });
+
+  it('非 admin 直接访问 #/admin → 无权提示', async () => {
+    localStorage.setItem(TOKEN_KEY, 'tok');
+    window.location.hash = '#/admin';
+    fakeApi(routeTable(shellRouteRecord({ id: 1, email: 'a@b.co', name: 'A', role: 'user' })));
+    render(<App client={new ApiClient()} />);
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('无权访问'));
+  });
 });

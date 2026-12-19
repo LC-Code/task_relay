@@ -5,7 +5,7 @@ import { SchedulesPage } from '../../src/pages/SchedulesPage';
 import { AuthProvider } from '../../src/state/auth';
 import { ApiClient } from '../../src/api/client';
 import { SocketProvider } from '../../src/ws/context';
-import { fakeApi, routeTable } from '../helpers/fakeApi';
+import { fakeApi } from '../helpers/fakeApi';
 import { project, schedule } from '../helpers/fixtures';
 
 function makeStateful(): { calls: ReturnType<typeof fakeApi>['calls']; list: ReturnType<typeof schedule>[] } {
@@ -125,5 +125,46 @@ describe('SchedulesPage', () => {
       const put = calls.find((c) => c.method === 'PUT' && c.path === '/api/schedules/20');
       expect(put?.body).toMatchObject({ cron: '0 3 * * 1' });
     });
+  });
+
+  it('必填缺失 → schedules-error，不发 POST', async () => {
+    const user = userEvent.setup();
+    const { calls } = renderSchedules();
+    await screen.findByTestId('schedule-row-20');
+    await user.type(screen.getByTestId('schedule-name'), 'x');
+    await user.click(screen.getByTestId('schedule-submit'));
+    await waitFor(() => expect(screen.getByTestId('schedules-error')).toBeInTheDocument());
+    expect(calls.some((c) => c.method === 'POST')).toBe(false);
+  });
+
+  it('停用开关失败（500）→ 错误横幅', async () => {
+    const user = userEvent.setup();
+    fakeApi((call) => {
+      if (call.method === 'GET' && call.path === '/api/schedules') return { body: { schedules: [schedule({ id: 20 })] } };
+      if (call.method === 'GET' && call.path === '/api/projects') return { body: { projects: [project({ id: 1 })] } };
+      if (call.method === 'GET' && call.path === '/api/agents') return { body: { agents: [] } };
+      if (call.method === 'PUT') return { status: 500, body: { error: 'internal_error' } };
+      return { status: 404, body: { error: 'not_found' } };
+    });
+    render(
+      <SocketProvider store={null}>
+        <AuthProvider client={new ApiClient()}>
+          <SchedulesPage />
+        </AuthProvider>
+      </SocketProvider>,
+    );
+    const row = await screen.findByTestId('schedule-row-20');
+    await user.click(within(row).getByTestId('schedule-toggle-20'));
+    await waitFor(() => expect(screen.getByTestId('schedules-error')).toHaveTextContent('internal_error'));
+  });
+
+  it('取消编辑 → 表单清空回创建模式', async () => {
+    const user = userEvent.setup();
+    renderSchedules();
+    const row = await screen.findByTestId('schedule-row-20');
+    await user.click(within(row).getByTestId('schedule-edit-20'));
+    await user.click(within(screen.getByTestId('schedule-form')).getByRole('button', { name: '取消编辑' }));
+    expect(screen.getByTestId('schedule-name')).toHaveValue('');
+    expect(screen.getByTestId('schedule-submit')).toHaveTextContent('创建');
   });
 });

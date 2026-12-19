@@ -15,7 +15,8 @@ const bad = (name, detail) => results.push([false, `${name}: ${detail}`]);
 const jfetch = async (path, init = {}) => {
   const res = await fetch(`${BASE}${path}`, {
     ...init,
-    headers: { 'content-type': 'application/json', ...(init.headers ?? {}) },
+    // 无 body 不发 content-type（Fastify：json 空 body 400）
+    headers: { ...(init.body !== undefined ? { 'content-type': 'application/json' } : {}), ...(init.headers ?? {}) },
   });
   const body = res.status === 204 ? null : await res.json();
   return { status: res.status, body };
@@ -66,11 +67,13 @@ async function main() {
   await once(agentWs, (m) => m.type === 'hello_ok', 'hello_ok');
   ok('agent hello_ok');
 
-  // 5) 建任务 → 派发 assign
+  // 5) 建任务 → 派发 assign（监听先注册：派发在 POST 处理内同步完成，竞态防护）
+  const assignP = once(agentWs, (m) => m.type === 'assign', 'assign');
   const taskRes = await jfetch('/api/tasks', { method: 'POST', headers: auth, body: JSON.stringify({ project_id: projectId, title: 'smoke task', description: 'do it' }) });
   const publicId = taskRes.body?.task?.public_id;
   publicId ? ok('task create') : bad('task create', JSON.stringify(taskRes.body));
-  const assign = await once(agentWs, (m) => m.type === 'assign' && m.task_id === publicId, 'assign');
+  const assign = await assignP;
+  if (assign.task_id !== publicId) bad('assign task_id', `${assign.task_id} != ${publicId}`);
   assign.prompt === 'do it' ? ok('assign dispatched') : bad('assign dispatched', JSON.stringify(assign));
 
   // 6) started → running 推送
@@ -102,9 +105,10 @@ async function main() {
   form.set('task_id', publicId);
   form.set('kind', 'screenshot');
   form.set('file', new Blob([new Uint8Array(png)], { type: 'image/png' }), 'shot.png');
+  const artPushP = once(userWs, (m) => m.type === 'task.artifact', 'artifact push'); // 监听先注册（push 同步于 POST 处理）
   const artRes = await fetch(`${BASE}/api/agent/artifacts`, { method: 'POST', headers: { 'x-agent-key': `Bearer ${agentToken}` }, body: form });
   artRes.status === 201 ? ok('artifact upload (agent key)') : bad('artifact upload', String(artRes.status));
-  const artPush = await once(userWs, (m) => m.type === 'task.artifact', 'artifact push');
+  const artPush = await artPushP;
   artPush ? ok('artifact push') : bad('artifact push', 'missing');
 
   // 10) complete → done；终止态守卫（再写消息 409）

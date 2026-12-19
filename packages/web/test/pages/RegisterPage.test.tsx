@@ -57,4 +57,22 @@ describe('RegisterPage', () => {
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('10'));
     expect(calls.filter((c) => c.path === '/api/auth/register')).toHaveLength(0);
   });
+
+  it('昵称缺失 / 邮箱非法 → 依次校验拦截', async () => {
+    const user = userEvent.setup();
+    const { calls } = fakeApi(routeTable({ 'POST /api/auth/register': { status: 201, body: { user: {} } } }));
+    render(
+      <AuthProvider client={new ApiClient()}>
+        <RegisterPage />
+      </AuthProvider>,
+    );
+    await user.type(screen.getByLabelText('邮箱'), 'bad-email');
+    await user.type(screen.getByLabelText('密码'), 'password12');
+    await user.click(screen.getByRole('button', { name: '注册' }));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('昵称'));
+    await user.type(screen.getByLabelText('昵称'), 'N');
+    await user.click(screen.getByRole('button', { name: '注册' }));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('邮箱格式'));
+    expect(calls.filter((c) => c.path === '/api/auth/register')).toHaveLength(0);
+  });
 });

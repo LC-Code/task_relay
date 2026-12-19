@@ -100,4 +100,37 @@ describe('useTaskEvents（断线→重连→after_seq 校准补传）', () => {
     const { result } = renderHook(() => useTaskEvents('T-1', client, null));
     await waitFor(() => expect(result.current.events).toHaveLength(1));
   });
+
+  it('重连补传失败 → 事件保持、不崩溃', async () => {
+    MockWebSocket.reset();
+    vi.stubGlobal('WebSocket', MockWebSocket);
+    let failRefetch = false;
+    fakeApi((call) => {
+      if (call.path.startsWith('/api/tasks/T-1/events')) {
+        if (failRefetch) return { status: 500, body: { error: 'internal_error' } };
+        return { body: { events: [taskEvent({ seq: 1 })] } };
+      }
+      return { status: 404 };
+    });
+    const store = new UserSocketStore({
+      fetchTicket: async () => 'tk',
+      socketFactory: (url) => new MockWebSocket(url) as unknown as WebSocket,
+      backoffBaseMs: 5,
+    });
+    const client = new ApiClient();
+    const { result } = renderHook(() => useTaskEvents('T-1', client, store));
+    await waitFor(() => expect(result.current.events).toHaveLength(1));
+
+    failRefetch = true;
+    store.connect();
+    await vi.waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
+    lastSocket().simulateOpen();
+    lastSocket().simulateClose(1006);
+    await vi.waitFor(() => expect(MockWebSocket.instances).toHaveLength(2));
+    lastSocket().simulateOpen();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(result.current.events).toHaveLength(1);
+    expect(result.current.error).toBeNull();
+    store.disconnect();
+  });
 });

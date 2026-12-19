@@ -245,3 +245,35 @@ describe('ApiClient 端点映射', () => {
     expect(calls.find((c) => c.path.endsWith('/followup'))?.body).toEqual({ title: '接续' });
   });
 });
+
+describe('ApiClient 错误路径', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    setStoredToken('tok');
+  });
+
+  it('fetchArtifact 404 → ApiError（不触发会话清除）', async () => {
+    const spy = vi.fn();
+    window.addEventListener('taskrelay:unauthorized', spy);
+    fakeApi(() => ({ status: 404, body: { error: 'not_found' } }));
+    const err = await makeClient().fetchArtifact(999).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).status).toBe(404);
+    expect(spy).not.toHaveBeenCalled();
+    expect(getStoredToken()).toBe('tok');
+    window.removeEventListener('taskrelay:unauthorized', spy);
+  });
+
+  it('错误体非 JSON → code 用 status 兜底', async () => {
+    fakeApi(() => ({ raw: new Response('bad gateway', { status: 502, headers: { 'Content-Type': 'text/plain' } }) }));
+    const err = await makeClient().listProjects().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).code).toBe('502');
+  });
+
+  it('GET 无 body → 不带 Content-Type 头', async () => {
+    const { calls } = fakeApi(() => ({ body: { projects: [] } }));
+    await makeClient().listProjects();
+    expect(calls[0]?.headers['Content-Type']).toBeUndefined();
+  });
+});

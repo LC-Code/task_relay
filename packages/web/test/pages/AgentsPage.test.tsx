@@ -131,4 +131,60 @@ describe('AgentsPage', () => {
     await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument());
     expect(calls.some((c) => c.method === 'POST')).toBe(false);
   });
+
+  it('创建失败（400）→ 表单错误显示后端 code', async () => {
+    const user = userEvent.setup();
+    fakeApi(
+      routeTable({
+        'GET /api/projects': { body: { projects: [project({ id: 1 })] } },
+        'GET /api/agents': { body: { agents: [] } },
+        'POST /api/agents': { status: 400, body: { error: 'invalid_request' } },
+      }),
+    );
+    render(
+      <SocketProvider store={null}>
+        <AuthProvider client={new ApiClient()}>
+          <AgentsPage />
+        </AuthProvider>
+      </SocketProvider>,
+    );
+    await user.type(screen.getByTestId('agent-name'), 'x');
+    await user.selectOptions(screen.getByTestId('agent-project'), '1');
+    await user.click(screen.getByTestId('agent-create-submit'));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('invalid_request'));
+  });
+
+  it('删除失败（500）→ 错误横幅且对话框关闭', async () => {
+    const user = userEvent.setup();
+    fakeApi((call) => {
+      if (call.method === 'GET' && call.path === '/api/projects') return { body: { projects: [project({ id: 1 })] } };
+      if (call.method === 'GET' && call.path === '/api/agents') return { body: { agents: [agent({ id: 10 })] } };
+      if (call.method === 'DELETE') return { status: 500, body: { error: 'internal_error' } };
+      return { status: 404, body: { error: 'not_found' } };
+    });
+    render(
+      <SocketProvider store={null}>
+        <AuthProvider client={new ApiClient()}>
+          <AgentsPage />
+        </AuthProvider>
+      </SocketProvider>,
+    );
+    await user.click(await screen.findByTestId('agent-delete-10'));
+    await user.click(screen.getByTestId('agent-delete-confirm-yes'));
+    await waitFor(() => expect(screen.getByTestId('agents-page')).toHaveTextContent('internal_error'));
+    await waitFor(() => expect(screen.queryByTestId('agent-delete-confirm')).toBeNull());
+  });
+
+  it('剪贴板不可用 → 复制静默失败不崩溃', async () => {
+    const user = userEvent.setup();
+    // userEvent.setup() 会装回自己的 clipboard 实现；删除后 TokenReveal 走 catch 分支
+    Reflect.deleteProperty(navigator, 'clipboard');
+    renderAgents(agentsRoutes({ created: true }));
+    await user.type(screen.getByTestId('agent-name'), 'new-agent');
+    await user.selectOptions(screen.getByTestId('agent-project'), '1');
+    await user.click(screen.getByTestId('agent-create-submit'));
+    const panel = await screen.findByTestId('agent-token-panel');
+    await user.click(within(panel).getByTestId('agent-token-copy'));
+    await waitFor(() => expect(screen.getByTestId('agent-token-panel')).toBeInTheDocument());
+  });
 });

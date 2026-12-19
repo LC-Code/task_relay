@@ -82,13 +82,48 @@ describe('TaskDetailPage 任务操作', () => {
       extra: (c) =>
         c.path.endsWith('/followup') ? { status: 201, body: { task: task({ public_id: 'T-2', title: '接续 T-1' }) } } : undefined,
     });
-    fakeApi(routes);
     renderDetail(routes);
     await user.click(await screen.findByTestId('followup-task'));
     const dialog = await screen.findByTestId('followup-dialog');
     await user.type(within(dialog).getByTestId('followup-title'), '继续修 bug');
     await user.click(within(dialog).getByRole('button', { name: '创建接续' }));
     await waitFor(() => expect(window.location.hash).toBe('#/task/T-2'));
+  });
+
+  it('requeue 409 → detail-error 提示', async () => {
+    const user = userEvent.setup();
+    const routes = baseRoutes({
+      task: { status: 'interrupted' },
+      extra: (c) => (c.path.endsWith('/requeue') ? { status: 409, body: { error: 'bad_transition' } } : undefined),
+    });
+    renderDetail(routes);
+    await user.click(await screen.findByTestId('requeue-task'));
+    await waitFor(() => expect(screen.getByTestId('detail-error')).toHaveTextContent('当前状态不允许'));
+  });
+
+  it('followup 对话框可取消（不跳转、不发请求）', async () => {
+    const user = userEvent.setup();
+    const routes = baseRoutes({ task: { status: 'done' } });
+    const { calls } = renderDetail(routes);
+    await user.click(await screen.findByTestId('followup-task'));
+    const dialog = await screen.findByTestId('followup-dialog');
+    await user.click(within(dialog).getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(screen.queryByTestId('followup-dialog')).toBeNull());
+    expect(calls.some((c) => c.path.endsWith('/followup'))).toBe(false);
+  });
+
+  it('followup 失败（400）→ 对话框保留供重试', async () => {
+    const user = userEvent.setup();
+    const routes = baseRoutes({
+      task: { status: 'done' },
+      extra: (c) => (c.path.endsWith('/followup') ? { status: 400, body: { error: 'invalid_request' } } : undefined),
+    });
+    renderDetail(routes);
+    await user.click(await screen.findByTestId('followup-task'));
+    const dialog = await screen.findByTestId('followup-dialog');
+    await user.click(within(dialog).getByRole('button', { name: '创建接续' }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByTestId('followup-dialog')).toBeInTheDocument();
   });
 });
 

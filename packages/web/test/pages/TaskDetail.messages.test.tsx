@@ -7,7 +7,7 @@ import { ApiClient } from '../../src/api/client';
 import { SocketProvider } from '../../src/ws/context';
 import { UserSocketStore } from '../../src/ws/socket';
 import { MockWebSocket, lastSocket } from '../helpers/mockSocket';
-import { fakeApi, routeTable, type FakeHandler } from '../helpers/fakeApi';
+import { fakeApi, routeTable, type FakeHandler, type FakeRouteResult } from '../helpers/fakeApi';
 import { artifact, message, questionMessage, task, taskEvent } from '../helpers/fixtures';
 
 function makeTestStore(): UserSocketStore {
@@ -22,7 +22,7 @@ function detailRoutes(over: {
   task?: Partial<ReturnType<typeof task>>;
   messages?: ReturnType<typeof message>[];
   artifacts?: ReturnType<typeof artifact>[];
-  postMessage?: FakeHandler | { status?: number; body?: unknown };
+  postMessage?: FakeHandler | FakeRouteResult;
 }): FakeHandler {
   const base = routeTable({
     'GET /api/tasks/T-1': {
@@ -37,7 +37,12 @@ function detailRoutes(over: {
   return (call) => {
     if (call.method === 'POST' && call.path === '/api/tasks/T-1/messages') {
       if (typeof over.postMessage === 'function') return over.postMessage(call);
-      return over.postMessage ?? { status: 201, body: { message: message({ id: 600, kind: 'comment', content: String((over.postMessage as { body?: { content?: string } })?.body?.content ?? 'x'), author_type: 'user' }) } };
+      return (
+        over.postMessage ?? {
+          status: 201,
+          body: { message: message({ id: 600, kind: 'comment', content: 'x', author_type: 'user' }) },
+        }
+      );
     }
     return base(call);
   };

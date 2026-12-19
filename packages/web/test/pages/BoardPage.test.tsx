@@ -18,7 +18,7 @@ function makeTestStore(): UserSocketStore {
   });
 }
 
-function renderBoard(routes: Parameters<typeof routeTable>[0], store: UserSocketStore | null = null) {
+function renderBoard(routes: FakeHandler, store: UserSocketStore | null = null) {
   fakeApi(routes);
   return render(
     <SocketProvider store={store}>
@@ -173,5 +173,41 @@ describe('BoardPage 泳道映射', () => {
     await user.click(within(dialog).getByRole('button', { name: '创建' }));
     await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.path === '/api/tasks')).toBe(true));
     await waitFor(() => expect(window.location.hash).toBe('#/task/T-77'));
+  });
+
+  it('加载失败（500）→ 错误横幅', async () => {
+    fakeApi(() => ({ status: 500, body: { error: 'internal_error' } }));
+    render(
+      <SocketProvider store={null}>
+        <AuthProvider client={new ApiClient()}>
+          <BoardPage />
+        </AuthProvider>
+      </SocketProvider>,
+    );
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('看板加载失败'));
+  });
+
+  it('空项目 → 提示先创建项目', async () => {
+    renderBoard(
+      routeTable({
+        'GET /api/projects': { body: { projects: [] } },
+        'GET /api/agents': { body: { agents: [] } },
+        'GET /api/tasks': { body: { tasks: [] } },
+      }),
+    );
+    await waitFor(() => expect(screen.getByTestId('board')).toHaveTextContent('暂无项目'));
+  });
+
+  it('WS agent.status 帧 → 不崩溃且看板保持渲染', async () => {
+    const store = makeTestStore();
+    renderBoard(boardRoutes([task({ public_id: 'T-1', status: 'pending', agent_id: 10 })]), store);
+    await screen.findByTestId('task-T-1');
+    store.connect();
+    await vi.waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
+    lastSocket().simulateOpen();
+    lastSocket().simulateMessage({ type: 'agent.status', agent_id: '10', status: 'offline', last_seen_at: null });
+    lastSocket().simulateMessage({ type: 'schedule.fired', schedule_id: 1, task_id: 'T-1' });
+    expect(screen.getByTestId('task-T-1')).toBeInTheDocument();
+    store.disconnect();
   });
 });

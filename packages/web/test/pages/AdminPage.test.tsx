@@ -93,4 +93,57 @@ describe('AdminPage', () => {
     expect(row).toHaveTextContent('login');
     expect(row).toHaveTextContent('127.0.0.1');
   });
+
+  it('重置密码少于 10 位 → 错误提示且不发请求', async () => {
+    const user = userEvent.setup();
+    const { calls } = fakeApi(adminRoutes());
+    render(
+      <SocketProvider store={null}>
+        <AuthProvider client={new ApiClient()}>
+          <AdminPage />
+        </AuthProvider>
+      </SocketProvider>,
+    );
+    const row = await screen.findByTestId('user-row-2');
+    await user.type(within(row).getByTestId('user-resetpw-input-2'), 'short');
+    await user.click(within(row).getByTestId('user-resetpw-2'));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('10'));
+    expect(calls.some((c) => c.path.includes('reset-password'))).toBe(false);
+  });
+
+  it('审批动作失败（403）→ actionError 横幅', async () => {
+    const user = userEvent.setup();
+    fakeApi((call) => {
+      if (call.path === '/api/users') return { body: { users: [pendingUser] } };
+      if (call.path.endsWith('/approve')) return { status: 403, body: { error: 'forbidden' } };
+      if (call.path.startsWith('/api/audit-logs')) return { body: { logs: [] } };
+      return { status: 404, body: { error: 'not_found' } };
+    });
+    render(
+      <SocketProvider store={null}>
+        <AuthProvider client={new ApiClient()}>
+          <AdminPage />
+        </AuthProvider>
+      </SocketProvider>,
+    );
+    const row = await screen.findByTestId('user-row-2');
+    await user.click(within(row).getByTestId('user-approve-2'));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('forbidden'));
+  });
+
+  it('审计日志加载失败 → 错误横幅', async () => {
+    fakeApi((call) => {
+      if (call.path === '/api/users') return { body: { users: [] } };
+      if (call.path.startsWith('/api/audit-logs')) return { status: 500, body: { error: 'internal_error' } };
+      return { status: 404, body: { error: 'not_found' } };
+    });
+    render(
+      <SocketProvider store={null}>
+        <AuthProvider client={new ApiClient()}>
+          <AdminPage />
+        </AuthProvider>
+      </SocketProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId('admin-page')).toHaveTextContent('审计日志加载失败'));
+  });
 });

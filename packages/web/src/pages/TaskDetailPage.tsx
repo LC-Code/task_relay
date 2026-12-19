@@ -13,7 +13,7 @@ import { Modal } from '../components/Modal';
 import { StatusTimeline } from '../components/StatusTimeline';
 import { useWsStore } from '../ws/context';
 import { useTaskEvents } from '../ws/useTaskEvents';
-import type { Agent, Message, Project, Task, TaskDetail, UserPushFrame } from '../api/types';
+import type { Agent, Message, Project, TaskDetail, UserPushFrame } from '../api/types';
 
 function errText(err: unknown): string {
   return err instanceof ApiError ? err.code : 'request_failed';
@@ -106,7 +106,7 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
   const task = detail?.task ?? null;
   const terminal = task ? isTerminal(task.status) : false;
 
-  const handleAnswer = async (m: Message, option: string): Promise<void> => {
+  const handleAnswer = async (_m: Message, option: string): Promise<void> => {
     try {
       const res = await client.postMessage(publicId, { content: option });
       if ('answered' in res) load(); // 答复成功：刷新拿到 meta.answered + 新状态
