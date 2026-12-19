@@ -350,9 +350,14 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
         return row ? { public_id: row.public_id, status: row.status } : undefined;
       })
       .filter((r): r is { public_id: string; status: string } => r !== undefined);
-    // 僵尸分支仅覆盖 running（崩溃重启空申报）；waiting_confirm 且 agent 在线 = 等待用户答复的正常态
+    // 僵尸判别：running 一律扫描；waiting_confirm 仅当无 question 消息（agent 丢失问答状态）才视为僵尸，
+    // 有 question = 正常等待用户答复（C5 answer 环不受影响）
     const agentTasks = db
-      .prepare("SELECT public_id, status FROM tasks WHERE agent_id = ? AND status = 'running'")
+      .prepare(
+        `SELECT t.public_id, t.status FROM tasks t
+         WHERE t.agent_id = ? AND (t.status = 'running' OR (t.status = 'waiting_confirm'
+           AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.task_id = t.id AND m.kind = 'question')))`
+      )
       .all(agentId) as Array<{ public_id: string; status: string }>;
     const seen = new Set(declared.map((d) => d.public_id));
     const views = [...declared, ...agentTasks.filter((r) => !seen.has(r.public_id))];

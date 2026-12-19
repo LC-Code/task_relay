@@ -9,7 +9,8 @@
   "workspaces": [
     "packages/shared",
     "packages/hub",
-    "packages/agent"
+    "packages/agent",
+    "packages/web"
   ],
   "scripts": {
     "build": "npm run build --workspaces --if-present",

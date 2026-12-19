@@ -83,19 +83,25 @@ describe('auth 路由（inject）', () => {
   const reg = (email: string) => app.inject({ method: 'POST', url: '/api/auth/register', payload: { email, password: 'longenough1', name: 'n' } });
   const login = (email: string, password = 'longenough1') => app.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password } });
 
-  it('register → pending；重复 email 409', async () => {
-    const r = await reg('a@b.co');
-    expect(r.statusCode).toBe(201);
-    expect(r.json().user.status).toBe('pending');
+  it('引导规则：首注册 admin+active；后续注册 pending；重复 email 409', async () => {
+    const first = await reg('a@b.co');
+    expect(first.statusCode).toBe(201);
+    expect(first.json().user).toMatchObject({ role: 'admin', status: 'active' });
+    const second = await reg('b@b.co');
+    expect(second.statusCode).toBe(201);
+    expect(second.json().user).toMatchObject({ role: 'user', status: 'pending' });
     expect((await reg('a@b.co')).statusCode).toBe(409);
   });
 
   it('pending 登录 403 待启用；disabled 403', async () => {
-    await reg('a@b.co');
-    expect((await login('a@b.co')).statusCode).toBe(403);
-    const u = getUserByEmail(db, 'a@b.co')!;
-    db.prepare("UPDATE users SET status='disabled' WHERE id=?").run(u.id);
-    expect((await login('a@b.co')).statusCode).toBe(403);
+    await reg('a@b.co'); // 首注册 admin
+    await reg('pend@b.co'); // 第二注册 pending
+    expect((await login('pend@b.co')).statusCode).toBe(403);
+    const adminToken = (await login('a@b.co')).json().token;
+    const u = getUserByEmail(db, 'pend@b.co')!;
+    const approve = await app.inject({ method: 'POST', url: `/api/users/${u.id}/approve`, headers: { authorization: `Bearer ${adminToken}` }, payload: { status: 'disabled' } });
+    expect(approve.statusCode).toBe(200);
+    expect((await login('pend@b.co')).statusCode).toBe(403);
   });
 
   it('审批后登录成功；统一文案防枚举', async () => {

@@ -160,7 +160,7 @@ describe('LIMITS 数值上限与文档对齐', () => {
     expect(LIMITS.OFFLINE_AFTER_S).toBe(90); // §1.3 last_seen>90s offline
     expect(LIMITS.GRACE_S).toBe(120); // §1.3 grace 120s
     expect(LIMITS.CANCEL_PROBE_S).toBe(10); // §1.7 取消探针 10s
-    expect(LIMITS.ATTACHMENT_MAX_BYTES).toBe(20 * 65_536); // PRD F5 ≤20MB
+    expect(LIMITS.ATTACHMENT_MAX_BYTES).toBe(20 * 1024 * 1024); // PRD F5 ≤20MB（修正转录：20*65536=1.25MB 非 20MB；与 tp-shared-conformance 对齐）
     // G8 闭环：§1.3 WS ping=30s 与 §1.7 轮询 heartbeat=60s 已拆分为两个常量
     expect(LIMITS.HEARTBEAT_S).toBe(30);
     expect(LIMITS.POLL_HEARTBEAT_S).toBe(60);

@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { CLOSE_CODES, RegisterRequestSchema, LoginRequestSchema } from '@taskrelay/shared';
 import type Database from 'better-sqlite3';
 import {
+  listUsers as repo_listUsers,
   createUser,
   getUserByEmail,
   getUserById,
@@ -63,12 +64,14 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
       const db = req.server.db as Database.Database;
       if (getUserByEmail(db, parsed.data.email)) return reply.code(409).send({ error: 'email_registered' });
+      // 引导规则：系统首个注册用户为 admin+active（否则无人可审批，系统不可用）
+      const bootstrap = repo_listUsers(db).length === 0;
       const user = createUser(db, {
         email: parsed.data.email,
         password_hash: hashPassword(parsed.data.password),
         name: parsed.data.name,
-        role: 'user',
-        status: 'pending',
+        role: bootstrap ? 'admin' : 'user',
+        status: bootstrap ? 'active' : 'pending',
       });
       // register 无会话态：审计 actor 显式记新建用户
       insertAuditLog(db, { actor_id: user.id, actor_type: 'user', action: 'register', target: String(user.id), ip: req.ip });
