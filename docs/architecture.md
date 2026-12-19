@@ -49,7 +49,7 @@ taskRelay/
 │   │   ├── src/db/            # better-sqlite3+migration+repository((id,user_id) 双参)
 │   │   ├── src/routes/        # auth/users/agents/projects/tasks/messages/artifacts/schedules
 │   │   ├── src/ws/            # 用户推送(ticket+吊销关闭) / Agent 接入(单连接/对账/分帧)
-│   │   ├── src/scheduler/     # node-cron+时区+DST 语义+幂等护栏
+│   │   ├── src/scheduler/     # cron-parser ticker+时区+DST 语义+幂等护栏
 │   │   └── src/services/      # taskService(主表/守卫) markerService artifactService audit
 │   ├── agent/
 │   │   ├── src/runner/        # SDK query: started/abort/budget/sandbox/min-env/execPath

@@ -32,7 +32,7 @@
 - [ ] artifactService：配额/20MB/归属/realpath 限 workdir/魔数 vs kind 校验/服务端 mime/
       (task_id,sha256) UNIQUE 去重/attachment 白名单+nosniff/RFC5987/storage_path 服务端生成 +
       单测（../、符号链接、魔数不符、跨用户）
-- [ ] scheduler：node-cron+时区+⚙ DST 语义（不存在跳过/歧义取首次）+⚙ 幂等护栏（last_run_at 窗口）+
+- [ ] scheduler：cron-parser ticker+时区+⚙ DST 语义（不存在顺延同日有效时刻/歧义取首次，每日一次）+⚙ 幂等护栏（last_run_at 窗口）+
       调度/活跃任务上限+cron 最小间隔 + 单测（含 DST 切换日）
 - [ ] ⚙ 资源上限：重组 ≤5MB/每任务事件上限/task_events 保留策略（终态 N 天压缩）/
       event_batch 单事务批量写+写队列化 + 单测

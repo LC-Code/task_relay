@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import websocket from '@fastify/websocket';
 import type { WebSocket } from 'ws';
 import type Database from 'better-sqlite3';
-import { AGENT_UP_FRAME, CLOSE_CODES, HelloSchema, type TaskStatus } from '@taskrelay/shared';
+import { AGENT_UP_FRAME, CLOSE_CODES, HelloSchema, PERMISSION_MODES, type TaskStatus } from '@taskrelay/shared';
 import {
   appendTaskEvent,
   getAgentById,
@@ -27,6 +27,8 @@ export interface WsHub {
   invalidateUser(userId: number, code: number): void;
   agentConnected(agentId: number): boolean;
   dispatchForAgent(agentId: number): void;
+  closeAgentConnection(agentId: number, code: number): void;
+  dispatchProject(projectId: number): void;
 }
 
 const noop = (): void => {};
@@ -37,6 +39,8 @@ export const wsHub: WsHub = {
   invalidateUser: noop,
   agentConnected: () => false,
   dispatchForAgent: noop,
+  closeAgentConnection: noop,
+  dispatchProject: noop,
 };
 
 export interface GatewayOptions {
@@ -50,10 +54,16 @@ interface Conn {
   socket: WebSocket;
   userId?: number;
   agentId?: number;
-  ignoreInbound?: boolean;
+  superseded?: boolean;
+  queue?: string[];
+  drainScheduled?: boolean;
+  msgTimes?: number[];
+  tokenHash?: string;
+  inbound?: (raw: string) => void;
 }
 
 const PROTOCOL_VERSION = 1;
+const EVENT_CAP_PER_TASK = 10_000;
 const HANDSHAKE_WINDOW_MS = 60_000;
 const HANDSHAKE_MAX = 10;
 
@@ -81,7 +91,26 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
   wsHub.agentSend = (agentId, frame) => send(agentConns.get(agentId), frame);
   wsHub.invalidateUser = (userId, code) => wsHub.closeUser(userId, code);
   wsHub.agentConnected = (agentId) => agentConns.has(agentId);
+  // B7：被取代连接 drain——处理已入队帧后关闭（supersede 时即调度，不等新消息）
+  const scheduleDrain = (conn: Conn): void => {
+    if (conn.drainScheduled) return;
+    conn.drainScheduled = true;
+    setImmediate(() => {
+      const q = conn.queue?.splice(0) ?? [];
+      for (const r of q) conn.inbound?.(r);
+      conn.socket.close(CLOSE_CODES.SUPERSEDED, 'superseded');
+    });
+  };
   wsHub.dispatchForAgent = (agentId) => dispatchForAgent(agentId);
+  wsHub.dispatchProject = (projectId) => {
+    const agents = db.prepare("SELECT id FROM agents WHERE project_id = ? AND status = 'online'").all(projectId) as Array<{ id: number }>;
+    for (const a of agents) dispatchForAgent(a.id);
+  };
+  wsHub.closeAgentConnection = (agentId, code) => {
+    const conn = agentConns.get(agentId);
+    if (conn) conn.socket.close(code, 'agent_revoked');
+  };
+  const userHandshakeAttempts = new Map<number, number[]>();
 
   interface TaskRef {
     id: number;
@@ -136,6 +165,16 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
       socket.close(CLOSE_CODES.AUTH_INVALID, 'bad_ticket');
       return;
     }
+    // B5 用户 WS 握手桶（每 user 60s 10 次）
+    const hn = Date.now();
+    const attempts = (userHandshakeAttempts.get(consumed.userId) ?? []).filter((t) => hn - t < 60_000);
+    if (attempts.length >= 10) {
+      userHandshakeAttempts.set(consumed.userId, attempts);
+      socket.close(CLOSE_CODES.RATE_LIMITED, 'handshake_rate_limited');
+      return;
+    }
+    attempts.push(hn);
+    userHandshakeAttempts.set(consumed.userId, attempts);
     const conn: Conn = { socket, userId: consumed.userId };
     const set = userConns.get(consumed.userId) ?? new Set<Conn>();
     set.add(conn);
@@ -173,23 +212,39 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
     attempts.push(now);
     handshakeAttempts.set(agent.id, attempts);
 
-    const conn: Conn = { socket, agentId: agent.id };
-    // agentConns 注册移至 hello 成功后（仅升级未 hello 不注册、不 supersede）
-    updateAgentHeartbeat(db, agent.id, { status: 'online', last_seen_at: new Date(now).toISOString() });
-    offlineSince.delete(agent.id);
-    awaitingTerminal.set(agent.id, new Set());
+    const conn: Conn = { socket, agentId: agent.id, tokenHash: hashAgentToken(match[1]), queue: [], msgTimes: [] };
+    // agentConns 注册与 online 状态移至 hello 成功后（仅升级未 hello 不注册、不置 online、不 supersede）
 
-    socket.on('message', (raw) => {
-      if (conn.ignoreInbound) return;
+    const handleInbound = (c: Conn, raw: string): void => {
+      void c;
+      // B5 每连接消息限速（arch §6）：60s 窗口 120 帧 → 4429
+      const nowMs = Date.now();
+      c.msgTimes = (c.msgTimes ?? []).filter((t) => nowMs - t < 60_000);
+      if (c.msgTimes.length >= 120) {
+        c.socket.close(CLOSE_CODES.RATE_LIMITED, 'message_rate_limited');
+        return;
+      }
+      c.msgTimes.push(nowMs);
       let msg: unknown;
       try {
-        msg = JSON.parse(String(raw));
+        msg = JSON.parse(raw);
       } catch {
         return;
       }
       const parsed = AGENT_UP_FRAME.safeParse(msg);
       if (!parsed.success) return; // zod .strict() 强校验：非法帧丢弃
-      handleAgentFrame(conn, agent.id, parsed.data as Record<string, unknown>);
+      handleAgentFrame(c, agent.id, parsed.data as Record<string, unknown>);
+    };
+    conn.inbound = (raw: string) => handleInbound(conn, raw);
+
+    socket.on('message', (raw) => {
+      // B7 supersession drain：被取代连接先处理已收帧再关闭
+      if (conn.superseded) {
+        conn.queue?.push(String(raw));
+        scheduleDrain(conn);
+        return;
+      }
+      conn.inbound?.(String(raw));
     });
 
     socket.on('close', () => {
@@ -220,13 +275,16 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
           conn.socket.close(CLOSE_CODES.PROTOCOL_MISMATCH, 'protocol_mismatch');
           return;
         }
-        // 单连接：hello 证明身份后才 supersede 旧连接并注册（仅升级未 hello 不踢）
+        // 单连接：hello 证明身份后才 supersede 旧连接（B7：旧连接已收帧 drain 后关闭）
         const existing = agentConns.get(agent.id);
         if (existing && existing !== conn) {
-          existing.ignoreInbound = true;
-          existing.socket.close(CLOSE_CODES.SUPERSEDED, 'superseded');
+          existing.superseded = true;
+          scheduleDrain(existing);
         }
         agentConns.set(agent.id, conn);
+        offlineSince.delete(agent.id);
+        awaitingTerminal.set(agent.id, new Set());
+        updateAgentHeartbeat(db, agent.id, { status: 'online', last_seen_at: new Date().toISOString() });
         updateAgentHello(db, agent.id, {
           allowed_workdirs: hello.data.allowed_workdirs,
           max_concurrency: hello.data.max_concurrency,
@@ -254,7 +312,13 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
           return;
         }
         const res = taskService.handleStarted(db, taskId, String(frame.session_id));
-        if (res.ok) pushTaskStatus(taskId, 'running');
+        if (res.ok) {
+          if (typeof frame.permission_mode === 'string' && (PERMISSION_MODES as readonly string[]).includes(frame.permission_mode)) {
+            db.prepare('UPDATE tasks SET permission_mode = ? WHERE id = ?').run(frame.permission_mode, (taskRef(taskId) as { id: number }).id);
+          }
+          db.prepare('UPDATE agents SET done_count = done_count + 1 WHERE id = ?').run(agentId); // N6（complete/fail 同）
+          pushTaskStatus(taskId, 'running');
+        }
         return;
       }
       case 'event_batch': {
@@ -264,12 +328,27 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
           send(conn, { type: 'reconcile_reject', task_id: taskId, reason: 'ownership_mismatch' });
           return;
         }
-        for (const ev of frame.events as Array<{ seq: number; type: string; payload: Record<string, unknown> }>) {
-          try {
-            appendTaskEvent(db, row.id, ev.seq, ev.type, ev.payload);
-          } catch {
-            continue; // (task_id,seq) 幂等去重
+        // B4：单事务批量写 + 每任务事件上限（超限记 gap）
+        const capRow = db.prepare('SELECT COUNT(*) AS n FROM task_events WHERE task_id = ?').get(row.id) as { n: number };
+        db.transaction(() => {
+          for (const ev of frame.events as Array<{ seq: number; type: string; payload: Record<string, unknown> }>) {
+            if (capRow.n >= EVENT_CAP_PER_TASK) break;
+            try {
+              appendTaskEvent(db, row.id, ev.seq, ev.type, ev.payload);
+            } catch {
+              continue; // (task_id,seq) 幂等去重
+            }
+            capRow.n += 1;
           }
+          if ((frame.events as unknown[]).length > 0 && capRow.n >= EVENT_CAP_PER_TASK) {
+            try {
+              appendTaskEvent(db, row.id, EVENT_CAP_PER_TASK, 'gap', { dropped: 'event_cap' });
+            } catch {
+              /* 幂等 */
+            }
+          }
+        })();
+        for (const ev of frame.events as Array<{ seq: number; type: string; payload: Record<string, unknown> }>) {
           wsHub.pushUser(row.user_id, { type: 'task.event', task_id: taskId, seq: ev.seq, event_type: ev.type, payload: ev.payload });
         }
         return;
@@ -285,6 +364,7 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
         awaitingTerminal.get(agentId)?.delete(taskId);
         const res = taskService.handleComplete(db, taskId, frame as never);
         const row = taskRef(taskId);
+        if (res.ok) db.prepare('UPDATE agents SET done_count = done_count + 1 WHERE id = ?').run(agentId);
         if (row) wsHub.pushUser(row.user_id, { type: 'task.status', task_id: taskId, status: row.status as TaskStatus });
         if (!res.ok && res.code === 'terminal_state') {
           send(conn, { type: 'reconcile_reject', task_id: taskId, reason: 'terminal_state' });
@@ -305,7 +385,10 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
           send(conn, { type: 'reconcile_reject', task_id: taskId, reason: 'terminal_state' });
           return;
         }
-        if (failRes.ok) pushTaskStatus(taskId, 'failed');
+        if (failRes.ok) {
+          db.prepare('UPDATE agents SET done_count = done_count + 1 WHERE id = ?').run(agentId);
+          pushTaskStatus(taskId, 'failed');
+        }
         return;
       }
       case 'cancelled_ack':
@@ -402,8 +485,20 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
     awaitingTerminal.set(agentId, awaitSet);
   }
 
+  // B6 吊销时效：活连接 60s 周期重查 token_hash（cc §1.1）
+  const revokeTimer = setInterval(() => {
+    for (const [agentId, conn] of agentConns) {
+      const row = db.prepare('SELECT token_hash FROM agents WHERE id = ?').get(agentId) as { token_hash: string } | undefined;
+      if (!row || row.token_hash !== conn.tokenHash) {
+        conn.socket.close(CLOSE_CODES.REVOKED, 'revoked');
+      }
+    }
+  }, 60_000);
   const timer = setInterval(() => {
     scanWatchdog(db, Date.now(), wsHub.pushUser, offlineSince);
   }, opts.watchdogIntervalMs ?? 15_000);
-  app.addHook('onClose', () => clearInterval(timer));
+  app.addHook('onClose', () => {
+    clearInterval(timer);
+    clearInterval(revokeTimer);
+  });
 }

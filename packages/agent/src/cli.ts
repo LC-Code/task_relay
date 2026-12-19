@@ -98,7 +98,11 @@ async function main(): Promise<void> {
         void runTask(
           {
             send: (f) => {
-              if (f.type === 'started') activeSessions.set(String(f.task_id), String(f.session_id));
+              if (f.type === 'started') {
+                activeSessions.set(String(f.task_id), String(f.session_id));
+                conn.send({ ...f, permission_mode: cfg.permission_mode }); // N5 审计快照
+                return;
+              }
               conn.send(f);
             },
           },

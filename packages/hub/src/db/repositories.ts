@@ -277,6 +277,16 @@ export function appendTaskEvent(db: Database.Database, taskId: number, seq: numb
   db.prepare('INSERT INTO task_events (task_id, seq, type, payload) VALUES (?, ?, ?, ?)').run(taskId, seq, type, JSON.stringify(payload));
 }
 
+/** B4 保留策略：终态任务 finished_at 早于 cutoff 的事件删除 */
+export function pruneTaskEvents(db: Database.Database, cutoffIso: string): number {
+  const info = db
+    .prepare(
+      `DELETE FROM task_events WHERE task_id IN (SELECT id FROM tasks WHERE status IN ('done','failed','cancelled') AND finished_at IS NOT NULL AND finished_at < ?)`,
+    )
+    .run(cutoffIso);
+  return info.changes;
+}
+
 export function listTaskEvents(db: Database.Database, taskId: number, afterSeq: number): TaskEventRow[] {
   return db.prepare('SELECT * FROM task_events WHERE task_id = ? AND seq > ? ORDER BY seq ASC').all(taskId, afterSeq) as TaskEventRow[];
 }

@@ -10,6 +10,7 @@ import {
   TASK_STATUSES,
   TEXT_MAX,
   DIFF_MAX,
+  PERMISSION_MODES,
 } from './constants.js';
 
 /**
@@ -40,7 +41,12 @@ export const HelloSchema = z
 /* ---------- Agent 上行帧（含 type） ---------- */
 
 export const StartedSchema = z
-  .object({ type: z.literal('started'), task_id: PublicId, session_id: z.string().min(1).max(64) })
+  .object({
+    type: z.literal('started'),
+    task_id: PublicId,
+    session_id: z.string().min(1).max(64),
+    permission_mode: z.enum(PERMISSION_MODES).optional(), // N5 审计快照上报
+  })
   .strict();
 
 export const EventBatchSchema = z

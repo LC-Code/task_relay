@@ -1,6 +1,5 @@
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import cron from 'node-cron';
 import { z } from 'zod';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {
@@ -11,6 +10,8 @@ import {
   ScheduleRequestSchema,
 } from '@taskrelay/shared';
 import { authenticateBearer } from '../auth/middleware.js';
+import { randomBytes } from 'node:crypto';
+import { signSession } from '../auth/tokens.js';
 import { generateAgentToken, hashAgentToken } from '../auth/tokens.js';
 import * as repo from '../db/repositories.js';
 import type { ArtifactRow, CreateScheduleInput, ScheduleRow } from '../db/types.js';
@@ -19,6 +20,10 @@ import { downloadMeta, uploadArtifact } from '../services/artifact-service.js';
 import { isTerminal } from '@taskrelay/shared';
 import type { TaskStatus } from '@taskrelay/shared';
 import { wsHub } from '../ws/gateway.js';
+import { cronMinIntervalOk, cronValid } from '../scheduler/index.js';
+
+const SCHEDULE_PER_USER_CAP = 20;
+const ACTIVE_TASK_CAP = 200;
 
 const pre = async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
   await authenticateBearer(req, reply);
@@ -101,6 +106,16 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     return reply.code(201).send({ agent: { ...agent, token_hash: undefined }, token });
   });
 
+  app.post<{ Params: { id: string } }>('/api/agents/:id/reset-key', { preHandler: pre }, async (req, reply) => {
+    const db = req.server.db;
+    const agent = repo.getAgentById(db, Number(req.params.id));
+    if (!agent || agent.user_id !== req.user!.id) return notFound(reply);
+    const { token, hash, mask } = generateAgentToken();
+    db.prepare('UPDATE agents SET token_hash = ?, key_mask = ? WHERE id = ?').run(hash, mask, agent.id);
+    repo.insertAuditLog(db, { actor_id: req.user!.id, actor_type: 'user', action: 'agent_reset_key', target: String(agent.id), ip: req.ip });
+    return reply.code(201).send({ token }); // 一次性展示（PRD F2 轮换）
+  });
+
   app.delete<{ Params: { id: string } }>('/api/agents/:id', { preHandler: pre }, async (req, reply) => {
     const db = req.server.db;
     const id = Number(req.params.id);
@@ -115,6 +130,7 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     }
     // FK 悬空防护：先解除任务引用再删 agent
     db.prepare('UPDATE tasks SET agent_id = NULL WHERE agent_id = ?').run(id);
+    wsHub.closeAgentConnection(id, 4403); // B6 吊销即时关闭活连接
     db.prepare('DELETE FROM agents WHERE id = ?').run(id);
     repo.insertAuditLog(db, { actor_id: req.user!.id, actor_type: 'user', action: 'agent_delete', target: String(id), ip: req.ip });
     return reply.code(204).send();
@@ -139,10 +155,16 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
   app.post('/api/tasks', { preHandler: pre }, async (req, reply) => {
     const parsed = CreateTaskRequestSchema.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
+    const activeCount = (req.server.db
+      .prepare("SELECT COUNT(*) AS n FROM tasks WHERE user_id = ? AND status IN ('pending','assigned','running')")
+      .get(req.user!.id) as { n: number }).n;
+    if (activeCount >= ACTIVE_TASK_CAP) return reply.code(429).send({ error: 'active_task_cap' });
     const res = taskService.createTaskForUser(req.server.db, req.user!.id, parsed.data);
     if (!res.ok) {
       return reply.code(res.code === 'source_not_found' || res.code === 'project_not_found' ? 404 : 400).send({ error: res.code });
     }
+    wsHub.pushUser(req.user!.id, { type: 'task.created', task: res.task });
+    wsHub.dispatchProject(res.task.project_id); // 建任务即触发在线 Agent 派发
     return reply.code(201).send({ task: res.task });
   });
 
@@ -167,6 +189,8 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
   app.post<{ Params: { publicId: string } }>('/api/tasks/:publicId/requeue', { preHandler: pre }, async (req, reply) => {
     const res = taskService.requeueTask(req.server.db, req.params.publicId, req.user!.id);
     if (!res.ok) return reply.code(res.code === 'not_found' ? 404 : 409).send({ error: res.code });
+    const row = repo.getTaskByPublicId(req.server.db, req.params.publicId);
+    if (row) wsHub.dispatchProject(row.project_id);
     return { ok: true };
   });
 
@@ -284,6 +308,7 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     if (!task || task.user_id !== agent.user_id || task.agent_id !== agent.id) return reply.code(403).send({ error: 'forbidden' });
     const res = uploadArtifact(req.server.db, { task_public_id: taskId, user_id: agent.user_id, filename, kind, buf: fileBuf, declaredMime });
     if (!res.ok) return reply.code(res.code === 'quota_exceeded' ? 429 : 400).send({ error: res.code });
+    wsHub.pushUser(agent.user_id, { type: 'task.artifact', task_id: taskId, artifact: res.artifact });
     const target = join(req.server.dataDir, res.artifact.storage_path);
     await mkdir(join(target, '..'), { recursive: true });
     await writeFile(target, fileBuf);
@@ -302,7 +327,9 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
       const agent = repo.getAgentById(req.server.db, parsed.data.agent_id);
       if (!agent || agent.user_id !== req.user!.id) return notFound(reply);
     }
-    if (!cron.validate(parsed.data.cron)) return reply.code(400).send({ error: 'invalid_cron' });
+    if (!cronValid(parsed.data.cron)) return reply.code(400).send({ error: 'invalid_cron' });
+    if (!cronMinIntervalOk(parsed.data.cron)) return reply.code(400).send({ error: 'cron_min_interval' });
+    if (repo.listSchedules(req.server.db, req.user!.id).length >= SCHEDULE_PER_USER_CAP) return reply.code(429).send({ error: 'schedule_cap' });
     const s = repo.createSchedule(req.server.db, { user_id: req.user!.id, ...parsed.data, agent_id: parsed.data.agent_id ?? null, enabled: 1 } as CreateScheduleInput);
     return reply.code(201).send({ schedule: s });
   });
@@ -314,7 +341,8 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     if (!existing) return notFound(reply);
     const parsed = ScheduleRequestSchema.partial().extend({ enabled: z.boolean().optional() }).safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
-    if (parsed.data.cron && !cron.validate(parsed.data.cron)) return reply.code(400).send({ error: 'invalid_cron' });
+    if (parsed.data.cron && !cronValid(parsed.data.cron)) return reply.code(400).send({ error: 'invalid_cron' });
+    if (parsed.data.cron && !cronMinIntervalOk(parsed.data.cron)) return reply.code(400).send({ error: 'cron_min_interval' });
     // IDOR 总规则覆盖 PUT body 引用
     if (parsed.data.project_id !== undefined && !repo.getProject(db, parsed.data.project_id, req.user!.id)) return notFound(reply);
     if (parsed.data.agent_id !== undefined && parsed.data.agent_id !== null) {
@@ -345,9 +373,43 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
   /* ---------- 健康检查（Docker HEALTHCHECK） ---------- */
   app.get('/api/health', async () => ({ status: 'ok', ts: Date.now() }));
 
-  /* ---------- 微信小程序预留（契约占位） ---------- */
-  app.post('/api/auth/wechat', async (_req, reply) => reply.code(501).send({ error: 'not_implemented' }));
-  app.post('/api/auth/wechat/bind', async (_req, reply) => reply.code(501).send({ error: 'not_implemented' }));
+  /* ---------- 微信小程序契约（B8）：code2session 可注入桩；bind 须已认证 JWT ---------- */
+  const pendingBinds = new Map<string, { openid: string; expires: number }>();
+  app.post<{ Body: unknown }>('/api/auth/wechat', async (req, reply) => {
+    const parsed = z.object({ code: z.string().min(1).max(512) }).strict().safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
+    const url = process.env.WECHAT_CODE2SESSION_URL;
+    if (!url) return reply.code(501).send({ error: 'not_implemented' });
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: parsed.data.code }),
+    });
+    const body = (await res.json()) as { openid?: string };
+    if (!body.openid) return reply.code(502).send({ error: 'code2session_failed' });
+    const db = req.server.db;
+    const binding = repo.getWechatBindingByOpenid(db, body.openid);
+    if (binding) {
+      const user = repo.getUserById(db, binding.user_id);
+      if (!user || user.status !== 'active') return reply.code(403).send({ error: 'account_disabled' });
+      const token = await signSession(req.server.jwtSecret as string, { id: user.id, role: user.role, tv: user.token_version });
+      return { token, user: { id: user.id, email: user.email, name: user.name, role: user.role } };
+    }
+    const ticket = `wxb_${randomBytes(16).toString('base64url')}`;
+    pendingBinds.set(ticket, { openid: body.openid, expires: Date.now() + 5 * 60_000 });
+    return reply.code(409).send({ need_bind: true, bind_ticket: ticket });
+  });
+  app.post<{ Body: unknown }>('/api/auth/wechat/bind', { preHandler: pre }, async (req, reply) => {
+    const parsed = z.object({ bind_ticket: z.string().min(1).max(200) }).strict().safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
+    const entry = pendingBinds.get(parsed.data.bind_ticket);
+    if (!entry || entry.expires < Date.now()) return reply.code(401).send({ error: 'invalid_bind_ticket' });
+    pendingBinds.delete(parsed.data.bind_ticket); // 单次-use
+    const db = req.server.db;
+    repo.insertWechatBinding(db, { user_id: req.user!.id, openid: entry.openid });
+    repo.insertAuditLog(db, { actor_id: req.user!.id, actor_type: 'user', action: 'wechat_bind', target: entry.openid, ip: req.ip });
+    return reply.code(201).send({ ok: true });
+  });
 }
 
 export type { ScheduleRow };

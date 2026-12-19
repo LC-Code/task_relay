@@ -79,3 +79,40 @@ describe('Scheduler（node-cron 接线 + tick 回调）', () => {
     sched.stop();
   });
 });
+describe('DST 语义（cron-parser 实测，B9）', () => {
+  function mkSchedule(cron: string, timezone: string) {
+    const u = createUser(db, { email: `dst-${cron.replace(/\s/g, '')}@b.co`, password_hash: 'h', name: 'n', role: 'user', status: 'active' });
+    const p = createProject(db, { user_id: u.id, name: 'p', repo_path: '/w', base_branch: 'm' });
+    return createSchedule(db, { user_id: u.id, project_id: p.id, agent_id: null, name: 'dst', cron, timezone, prompt_template: 'p', enabled: 1 });
+  }
+
+  it('春季向前：不存在的 02:30 顺延为同日偏移后首个有效时刻（07:30Z），每日仅一次', () => {
+    const s = mkSchedule('30 2 * * *', 'America/New_York');
+    const fired: Date[] = [];
+    const sched = new Scheduler(db, (id, at) => fired.push(at));
+    sched.sync(Date.parse('2026-03-07T12:00:00Z'));
+    const next = sched.nextFireFor(s.id, Date.parse('2026-03-07T12:00:00Z'));
+    expect(next?.toISOString()).toBe('2026-03-08T07:30:00.000Z');
+    sched.tick(Date.parse('2026-03-08T07:29:00Z'));
+    expect(fired).toHaveLength(0);
+    sched.tick(Date.parse('2026-03-08T07:30:00Z'));
+    expect(fired).toHaveLength(1);
+    sched.tick(Date.parse('2026-03-08T09:00:00Z')); // 同日不双触发
+    expect(fired).toHaveLength(1);
+    sched.stop();
+  });
+
+  it('秋季向后：歧义 01:30 取首次出现（05:30Z），第二次出现不双触发', () => {
+    const s = mkSchedule('30 1 * * *', 'America/New_York');
+    const fired: Date[] = [];
+    const sched = new Scheduler(db, (id, at) => fired.push(at));
+    sched.sync(Date.parse('2026-10-31T12:00:00Z'));
+    const next = sched.nextFireFor(s.id, Date.parse('2026-10-31T12:00:00Z'));
+    expect(next?.toISOString()).toBe('2026-11-01T05:30:00.000Z');
+    sched.tick(Date.parse('2026-11-01T05:30:00Z'));
+    expect(fired).toHaveLength(1);
+    sched.tick(Date.parse('2026-11-01T06:30:00Z')); // 第二次出现（EST）不双触发
+    expect(fired).toHaveLength(1);
+    sched.stop();
+  });
+});

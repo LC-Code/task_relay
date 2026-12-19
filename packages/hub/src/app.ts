@@ -74,7 +74,10 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       title: `[sched] ${s.name}`,
       description: s.prompt_template,
     });
-    if (res.ok && s.agent_id) wsHub.dispatchForAgent(s.agent_id);
+    if (res.ok) {
+      wsHub.pushUser(s.user_id, { type: 'schedule.fired', schedule_id: s.id, task_id: res.task.public_id });
+      if (s.agent_id) wsHub.dispatchForAgent(s.agent_id);
+    }
   });
   scheduler.start();
   app.addHook('onClose', () => scheduler.stop());
