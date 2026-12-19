@@ -316,7 +316,6 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
           if (typeof frame.permission_mode === 'string' && (PERMISSION_MODES as readonly string[]).includes(frame.permission_mode)) {
             db.prepare('UPDATE tasks SET permission_mode = ? WHERE id = ?').run(frame.permission_mode, (taskRef(taskId) as { id: number }).id);
           }
-          db.prepare('UPDATE agents SET done_count = done_count + 1 WHERE id = ?').run(agentId); // N6（complete/fail 同）
           pushTaskStatus(taskId, 'running');
         }
         return;
@@ -385,10 +384,7 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
           send(conn, { type: 'reconcile_reject', task_id: taskId, reason: 'terminal_state' });
           return;
         }
-        if (failRes.ok) {
-          db.prepare('UPDATE agents SET done_count = done_count + 1 WHERE id = ?').run(agentId);
-          pushTaskStatus(taskId, 'failed');
-        }
+        if (failRes.ok) pushTaskStatus(taskId, 'failed'); // done_count 仅计完成数（fail/cancelled 不计）
         return;
       }
       case 'cancelled_ack':
