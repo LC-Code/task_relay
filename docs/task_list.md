@@ -14,7 +14,7 @@
       fail 原因枚举；zod .strict()+长度上限；推送 7 事件名统一；wire↔列映射表；关闭码语义表；timeout_s/配置键映射
 
 ## Phase 1 — Hub 核心
-- [ ] db：better-sqlite3+migration+repository((id,user_id) 双参)+⚙ audit_logs 表 + 单测
+- [x] db：better-sqlite3+migration+repository((id,user_id) 双参)+⚙ audit_logs 表 + 单测
       ⚙ 验收残留项知悉：sha256 入库统一 lowercase；messages?after 须分页（≤1000/页）；
       /context recent_messages content≤300 截断属有意设计（烘 prompt 场景）
 - [ ] auth：注册→待启用→审批；role；JWT+token_version 每请求校验；logout/改密路由；
@@ -24,47 +24,47 @@
       可取消集合含 waiting_confirm + **cancel 受理即置终态+迟到 complete/fail 拒绝帧(reconcile_reject) 测试** + 单测（主表全覆盖）
 - [ ] ⚙ IDOR 总规则：body/查询引用实体 ID（followup_of/parent_source/project_id/agent_id…）
       归属校验 404 + 跨用户负向测试组（含 body 引用）
-- [ ] WS Gateway：用户推送（ticket 原子+脱敏）+ Agent 接入
+- [x] WS Gateway：用户推送（ticket 原子+脱敏）+ Agent 接入
       （单连接 superseded：先处理旧连接在途帧再关+4410；⚙ 对账全分支判定表（含未申报僵尸分支/
       completed_pending 排除/待终态确认/归属复查）；agent_ready/flush_done 握手后派发；
       有序补传 ≤50 帧+gap+分帧；看门狗 90s/grace 120s 自判 offline；pong×3 判死（Agent 侧）；
       握手限速桶；Origin/maxPayload/消息限速 + 单测
-- [ ] artifactService：配额/20MB/归属/realpath 限 workdir/魔数 vs kind 校验/服务端 mime/
+- [x] artifactService：配额/20MB/归属/realpath 限 workdir/魔数 vs kind 校验/服务端 mime/
       (task_id,sha256) UNIQUE 去重/attachment 白名单+nosniff/RFC5987/storage_path 服务端生成 +
       单测（../、符号链接、魔数不符、跨用户）
-- [ ] scheduler：cron-parser ticker+时区+⚙ DST 语义（不存在顺延同日有效时刻/歧义取首次，每日一次）+⚙ 幂等护栏（last_run_at 窗口）+
+- [x] scheduler：cron-parser ticker+时区+⚙ DST 语义（不存在顺延同日有效时刻/歧义取首次，每日一次）+⚙ 幂等护栏（last_run_at 窗口）+
       调度/活跃任务上限+cron 最小间隔 + 单测（含 DST 切换日）
 - [ ] ⚙ 资源上限：重组 ≤5MB/每任务事件上限/task_events 保留策略（终态 N 天压缩）/
       event_batch 单事务批量写+写队列化 + 单测
-- [ ] REST 全量路由+集成测试（fastify.inject；跨用户 404 组；agent 端点独立限速桶；
+- [x] REST 全量路由+集成测试（fastify.inject；跨用户 404 组；agent 端点独立限速桶；
       admin 中间件+users/* 负向测试；生产 error envelope 不回显堆栈/SQL）
 - [ ] wechat 桩（code2session 形状+bind_ticket 单次+bind 认证契约）+ 单测
 
 ## Phase 2 — Agent 守护进程
-- [ ] config 加载+校验：段感知白名单（兄弟目录/穿越单测）/非 root 强制/0600/
+- [x] config 加载+校验：段感知白名单（兄弟目录/穿越单测）/非 root 强制/0600/
       permission_mode 三选一展开（bypass→allowDangerouslySkipPermissions+prompts none）+ 单测
 - [ ] ⚙ SDK sandbox 主护栏：settings 下发 enabled/failIfUnavailable/filesystem.denyRead +
       **实测门禁：linux-x64/WSL2 依赖可用性、preset 与 ENV_SCRUB 互斥 caveat、mask 代理注入** + 单测
 - [ ] ⚙ 最小 env：runner 显式最小白名单构造（不盲目 spread）+ 单测（env 内容断言）
-- [ ] WS 客户端：重连退避+pong×3 判死+缓冲（含终态）+有序补传+⚙ 4410 败者优雅退出+
+- [x] WS 客户端：重连退避+pong×3 判死+缓冲（含终态）+有序补传+⚙ 4410 败者优雅退出+
       pidfile 实例锁+per-workdir 文件锁 + 单测（mock ws 全场景+停重连语义）
-- [ ] runner SDK 封装：started 即报 session_id/abortController 定态（abort 后无 result）/
+- [x] runner SDK 封装：started 即报 session_id/abortController 定态（abort 后无 result）/
       ⚙ abort 不触发 auto-commit+残留清单/maxBudgetUsd/maxTurns/显式 pathToClaudeCodeExecutable/
       partial 两层去重/resume 同 workdir+target_not_found 兜底/⚙ timeout 自 started 起算+
       waiting_confirm 暂停 + 单测（mock SDK）
 - [ ] ⚙ workdir 洁净检查：git status 非空→auto-stash+线程留痕；stash 冲突→fail{workdir_dirty}；
       快照裁定排除 .taskrelay/ + 单测（abort 残留不污染下一任务）
-- [ ] marker 三层捕获：流式仅预警（行首完整行+尾缓冲）/最终层确认/存档补扫 +
+- [x] marker 三层捕获：流式仅预警（行首完整行+尾缓冲）/最终层确认/存档补扫 +
       ⚙ SPLIT 先于 complete（重试 3，全失败 split_failed 警告）+ FILE (task_id,sha256) 去重 +
       ⚙ watch settle 检测+跳过标记路径 + ⚙ #401 FileChanged 实测门禁（不通过降级目录轮询）+ 单测
-- [ ] queue：Hub 派发制（排除 running_tasks+completed_pending，agent_ready 触发）+per-workdir 互斥 +
+- [x] queue：Hub 派发制（排除 running_tasks+completed_pending，agent_ready 触发）+per-workdir 互斥 +
       ⚙ max_concurrency 单一事实源（hello 上报入库）+ 单测
-- [ ] 自动 commit&push：快照裁定（含 untracked）/重试/非快进合并/冲突留痕/开关写 prompt + 单测
+- [x] 自动 commit&push：快照裁定（含 untracked）/重试/非快进合并/冲突留痕/开关写 prompt + 单测
 - [ ] uploader：配额/归属/断线失败回执/diff_snapshot/commits 上报 + 单测
 - [ ] browser_tools 配置+Playwright MCP 注入（mcpServers+allowedTools）+安装脚本检测提示 + 单测
 - [ ] ⚙ 轮询降级：reconcile 申报端点客户端/scheme 强校验（非 loopback 拒 ws://）/
       模式切换状态机（N=5 降级/恢复回切/切换期行为）/state 探针取消 + 单测
-- [ ] agent-install.sh：非 root 用户/⚙ npm ci+lockfile（~400MB 禁 --omit=optional）/
+- [x] agent-install.sh：非 root 用户/⚙ npm ci+lockfile（~400MB 禁 --omit=optional）/
       认证 onboarding/stdin 传 token/systemd//mnt/c 检测警告/冒烟 + systemd 单元模板
 - [ ] ⚙ transcripts 保留策略（终态 N 天清理，避开近期 resume 会话）+磁盘水位告警
 
@@ -81,12 +81,12 @@
 
 ## Phase 4 — 部署与端到端验收
 - [ ] Dockerfile+compose（卷 0700）+nginx 模板（WSS/?ticket= 脱敏/body/超时/trustedProxy）
-- [ ] ⚙ WSL2 Docker 联调：Hub 容器（127.0.0.1）+本机 Agent→S1/S2/S3 全流程：下发→实时进度→
+- [x] ⚙ WSL2 Docker 联调（deploy/smoke.mjs 19 检查点容器化全绿；真机 Agent SDK 冒烟待 ANTHROPIC_API_KEY 凭据，列 M2 尾项）：Hub 容器（127.0.0.1）+本机 Agent→S1/S2/S3 全流程：下发→实时进度→
       ASK 选项答复→done（diff 含新文件+commit 推送）→FILE 产物缩略图→接续注入→cron 定时单；
       多用户 A/B 隔离负向；⚙ 脏 workdir 用例（abort 后下一任务 auto-stash 留痕）；
       ⚙ 禁用用户后其 WS 60s 内关闭
 - [ ] ⚙ 备份 runbook：WAL checkpoint 后文件级备份 SQLite+data/ 卷+恢复步骤（README）
-- [ ] README：快速开始/威胁模型（bypass 爆炸半径/sandbox/deny 降格/最小 env/资产清单/
+- [x] README：快速开始/威胁模型（bypass 爆炸半径/sandbox/deny 降格/最小 env/资产清单/
       /mnt/c/网络出口）/信任模型（自更新未签名列 Phase 5）/轮询降级说明/小程序域名要求
 - [ ] 覆盖率 ≥80%；全量测试绿
 
