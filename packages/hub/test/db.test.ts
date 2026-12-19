@@ -231,3 +231,15 @@ describe('schedules / audit_logs / wechat_bindings', () => {
     expect(() => insertWechatBinding(db, { user_id: u2.id, openid: 'ox1' })).toThrow();
   });
 });
+describe('schema 幂等（重启/既有卷不崩溃）', () => {
+  it('同一文件库二次 openDatabase 不抛错', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tr-idem-'));
+    const file = join(dir, 'hub.sqlite');
+    const h1 = openDatabase(file);
+    h1.close();
+    const h2 = openDatabase(file);
+    expect(() => h2.db.prepare('SELECT COUNT(*) AS n FROM users').get()).not.toThrow();
+    h2.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+});

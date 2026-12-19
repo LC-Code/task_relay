@@ -1,0 +1,62 @@
+import { useEffect, useState } from 'react';
+
+export type Route =
+  | { name: 'board' }
+  | { name: 'login' }
+  | { name: 'register' }
+  | { name: 'task'; params: { publicId: string } }
+  | { name: 'agents' }
+  | { name: 'projects' }
+  | { name: 'schedules' }
+  | { name: 'admin' }
+  | { name: 'notfound' };
+
+const PUBLIC_ID_SHAPE = /^T-\d{1,9}$/;
+
+/** hash → 路由（纯函数，可单测） */
+export function parseRoute(hash: string): Route {
+  const raw = hash.startsWith('#') ? hash.slice(1) : hash;
+  const path = raw === '' || raw === '/' ? '/board' : raw;
+  const segments = path.split('/').filter((s) => s !== '');
+  if (segments.length === 0) return { name: 'board' };
+  const [head, param] = segments as [string, string | undefined];
+  switch (head) {
+    case 'board':
+      return segments.length === 1 ? { name: 'board' } : { name: 'notfound' };
+    case 'login':
+      return segments.length === 1 ? { name: 'login' } : { name: 'notfound' };
+    case 'register':
+      return segments.length === 1 ? { name: 'register' } : { name: 'notfound' };
+    case 'agents':
+      return segments.length === 1 ? { name: 'agents' } : { name: 'notfound' };
+    case 'projects':
+      return segments.length === 1 ? { name: 'projects' } : { name: 'notfound' };
+    case 'schedules':
+      return segments.length === 1 ? { name: 'schedules' } : { name: 'notfound' };
+    case 'admin':
+      return segments.length === 1 ? { name: 'admin' } : { name: 'notfound' };
+    case 'task':
+      if (segments.length === 2 && param && PUBLIC_ID_SHAPE.test(param)) {
+        return { name: 'task', params: { publicId: param } };
+      }
+      return { name: 'notfound' };
+    default:
+      return { name: 'notfound' };
+  }
+}
+
+/** 订阅 location.hash 的路由 hook */
+export function useHashRoute(): Route {
+  const [route, setRoute] = useState<Route>(() => parseRoute(window.location.hash));
+  useEffect(() => {
+    const onChange = (): void => setRoute(parseRoute(window.location.hash));
+    window.addEventListener('hashchange', onChange);
+    return () => window.removeEventListener('hashchange', onChange);
+  }, []);
+  return route;
+}
+
+/** 编程式导航（hash 路由） */
+export function navigate(hash: string): void {
+  window.location.hash = hash;
+}

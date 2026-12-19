@@ -1,0 +1,104 @@
+import { useState, type ReactElement } from 'react';
+import { formatDateTime, parseJsonSafe } from '../format';
+import type { Message } from '../api/types';
+
+export interface MessageThreadProps {
+  messages: Message[];
+  /** 终止态（done/failed/cancelled）：禁写（后端 409 terminal_state 守卫） */
+  terminal: boolean;
+  /** question 选项点选答复：POST messages {content: option} */
+  onAnswer: (message: Message, option: string) => Promise<void>;
+  /** 普通发送：返回 true 表示成功（清空输入框） */
+  onSend: (content: string) => Promise<boolean>;
+}
+
+function optionsOf(message: Message): string[] {
+  const parsed = parseJsonSafe<unknown[]>(message.options_json, null);
+  return Array.isArray(parsed) ? parsed.filter((o): o is string => typeof o === 'string') : [];
+}
+
+function answeredOf(message: Message): { answered: boolean; answer?: string } {
+  const meta = parseJsonSafe<{ answered?: boolean; answer?: string }>(message.meta_json, null);
+  return { answered: meta?.answered === true, answer: meta?.answer };
+}
+
+/** 任务消息线程：system/user/agent 气泡 + question 选项按钮 + 写入框（终止态禁用） */
+export function MessageThread({ messages, terminal, onAnswer, onSend }: MessageThreadProps): ReactElement {
+  const [draft, setDraft] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const send = async (): Promise<void> => {
+    const content = draft.trim();
+    if (!content || busy) return;
+    setBusy(true);
+    try {
+      const ok = await onSend(content);
+      if (ok) setDraft('');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="message-thread-section" aria-label="消息线程">
+      <div className="message-thread" data-testid="message-thread">
+        {messages.length === 0 ? <p className="empty">暂无消息</p> : null}
+        {messages.map((m) => {
+          const answered = answeredOf(m);
+          const options = optionsOf(m);
+          return (
+            <div key={m.id} className={`msg msg-${m.author_type} kind-${m.kind}`} data-testid={`msg-${m.id}`} data-author={m.author_type}>
+              <div className="msg-head">
+                <span className="msg-author">{m.author_type === 'system' ? '系统' : m.author_type === 'user' ? '我' : 'Agent'}</span>
+                <span className="msg-time">{formatDateTime(m.created_at)}</span>
+              </div>
+              <div className="msg-content">{m.content}</div>
+              {m.kind === 'question' ? (
+                <div className="msg-options">
+                  {answered.answered ? (
+                    <span className="answered-mark" data-testid={`answered-${m.id}`}>
+                      已答复{answered.answer ? `：${answered.answer}` : ''}
+                    </span>
+                  ) : (
+                    options.map((opt, i) => (
+                      <button
+                        key={`${m.id}-${i}`}
+                        type="button"
+                        data-testid={`qopt-${i}`}
+                        disabled={terminal || busy}
+                        onClick={() => void onAnswer(m, opt)}
+                      >
+                        {opt}
+                      </button>
+                    ))
+                  )}
+                  {options.length === 0 && !answered.answered ? <span className="hint">（等待输入答复）</span> : null}
+                </div>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+
+      {terminal ? (
+        <p className="form-error" data-testid="terminal-hint">
+          任务已终止（done/failed/cancelled），不能再发送消息。
+        </p>
+      ) : (
+        <div className="composer">
+          <textarea
+            aria-label="消息内容"
+            data-testid="message-input"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder={busy ? '发送中…' : '输入消息…'}
+            rows={2}
+          />
+          <button type="button" data-testid="message-send" disabled={busy || draft.trim() === ''} onClick={() => void send()}>
+            发送
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}

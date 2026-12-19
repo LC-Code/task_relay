@@ -1,7 +1,7 @@
 /** 数据模型 DDL（architecture §3 v2.2）。索引服务于：用户隔离查询、事件 seq 幂等、消息游标、产物去重。 */
 
 export const SCHEMA_SQL = `
-CREATE TABLE users (
+CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   email TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
@@ -12,7 +12,7 @@ CREATE TABLE users (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
-CREATE TABLE projects (
+CREATE TABLE IF NOT EXISTS projects (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL REFERENCES users(id),
   name TEXT NOT NULL,
@@ -22,9 +22,9 @@ CREATE TABLE projects (
   description TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
-CREATE INDEX idx_projects_user ON projects(user_id);
+CREATE INDEX IF NOT EXISTS idx_projects_user ON projects(user_id);
 
-CREATE TABLE agents (
+CREATE TABLE IF NOT EXISTS agents (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL REFERENCES users(id),
   project_id INTEGER NOT NULL REFERENCES projects(id),
@@ -42,9 +42,9 @@ CREATE TABLE agents (
   done_count INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
-CREATE INDEX idx_agents_user ON agents(user_id);
+CREATE INDEX IF NOT EXISTS idx_agents_user ON agents(user_id);
 
-CREATE TABLE tasks (
+CREATE TABLE IF NOT EXISTS tasks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   public_id TEXT NOT NULL UNIQUE,
   user_id INTEGER NOT NULL REFERENCES users(id),
@@ -79,9 +79,9 @@ CREATE TABLE tasks (
   started_at TEXT,
   finished_at TEXT
 );
-CREATE INDEX idx_tasks_user_status ON tasks(user_id, status);
+CREATE INDEX IF NOT EXISTS idx_tasks_user_status ON tasks(user_id, status);
 
-CREATE TABLE messages (
+CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   task_id INTEGER NOT NULL REFERENCES tasks(id),
   author_type TEXT NOT NULL,
@@ -92,9 +92,9 @@ CREATE TABLE messages (
   meta_json TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
-CREATE INDEX idx_messages_task_id ON messages(task_id, id);
+CREATE INDEX IF NOT EXISTS idx_messages_task_id ON messages(task_id, id);
 
-CREATE TABLE task_events (
+CREATE TABLE IF NOT EXISTS task_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   task_id INTEGER NOT NULL REFERENCES tasks(id),
   seq INTEGER NOT NULL,
@@ -103,9 +103,9 @@ CREATE TABLE task_events (
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE(task_id, seq)
 );
-CREATE INDEX idx_events_task_seq ON task_events(task_id, seq);
+CREATE INDEX IF NOT EXISTS idx_events_task_seq ON task_events(task_id, seq);
 
-CREATE TABLE artifacts (
+CREATE TABLE IF NOT EXISTS artifacts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   task_id INTEGER NOT NULL REFERENCES tasks(id),
   user_id INTEGER NOT NULL REFERENCES users(id),
@@ -120,7 +120,7 @@ CREATE TABLE artifacts (
   UNIQUE(task_id, sha256)
 );
 
-CREATE TABLE schedules (
+CREATE TABLE IF NOT EXISTS schedules (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL REFERENCES users(id),
   project_id INTEGER NOT NULL REFERENCES projects(id),
@@ -135,14 +135,14 @@ CREATE TABLE schedules (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
-CREATE TABLE wechat_bindings (
+CREATE TABLE IF NOT EXISTS wechat_bindings (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL REFERENCES users(id),
   openid TEXT NOT NULL UNIQUE,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
-CREATE TABLE audit_logs (
+CREATE TABLE IF NOT EXISTS audit_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   actor_id INTEGER,
   actor_type TEXT NOT NULL,
@@ -151,5 +151,5 @@ CREATE TABLE audit_logs (
   ip TEXT,
   ts TEXT NOT NULL DEFAULT (datetime('now'))
 );
-CREATE INDEX idx_audit_actor ON audit_logs(actor_id, ts);
+CREATE INDEX IF NOT EXISTS idx_audit_actor ON audit_logs(actor_id, ts);
 `;

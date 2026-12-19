@@ -1,0 +1,96 @@
+import { describe, expect, it } from 'vitest';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { AdminPage } from '../../src/pages/AdminPage';
+import { AuthProvider } from '../../src/state/auth';
+import { ApiClient } from '../../src/api/client';
+import { SocketProvider } from '../../src/ws/context';
+import { fakeApi, routeTable, type FakeHandler } from '../helpers/fakeApi';
+import { auditLog } from '../helpers/fixtures';
+
+const pendingUser = { id: 2, email: 'pend@b.co', name: 'P', role: 'user' as const, status: 'pending' as const };
+
+function adminRoutes(over: { users?: FakeHandler | { status?: number; body?: unknown } } = {}): FakeHandler {
+  const base = routeTable({
+    'GET /api/audit-logs': { body: { logs: [auditLog({ action: 'login', target: '1' })] } },
+    'GET /api/users': { body: { users: [pendingUser] } },
+    'POST /api/users/2/approve': { body: { user: { id: 2, status: 'active' } } },
+    'POST /api/users/2/role': { body: { user: { id: 2, role: 'admin' } } },
+    'POST /api/users/2/reset-password': { status: 204 },
+  });
+  return (call) => {
+    if (call.method === 'GET' && call.path === '/api/users') {
+      if (typeof over.users === 'function') return over.users(call);
+      return over.users ?? base(call);
+    }
+    return base(call);
+  };
+}
+
+function renderAdmin(routes: FakeHandler) {
+  fakeApi(routes);
+  return render(
+    <SocketProvider store={null}>
+      <AuthProvider client={new ApiClient()}>
+        <AdminPage />
+      </AuthProvider>
+    </SocketProvider>,
+  );
+}
+
+describe('AdminPage', () => {
+  it('用户审批列表：pending 用户行 + approve/disable/role/reset-password 操作', async () => {
+    const user = userEvent.setup();
+    const { calls } = fakeApi(adminRoutes());
+    render(
+      <SocketProvider store={null}>
+        <AuthProvider client={new ApiClient()}>
+          <AdminPage />
+        </AuthProvider>
+      </SocketProvider>,
+    );
+    const row = await screen.findByTestId('user-row-2');
+    expect(row).toHaveTextContent('pend@b.co');
+    expect(row).toHaveTextContent('pending');
+
+    await user.click(within(row).getByTestId('user-approve-2'));
+    await waitFor(() => {
+      const c = calls.find((x) => x.path === '/api/users/2/approve');
+      expect(c?.body).toEqual({ status: 'active' });
+    });
+
+    await user.click(within(row).getByTestId('user-disable-2'));
+    await waitFor(() => {
+      const c = calls.find((x) => x.path.endsWith('/approve') && (x.body as { status?: string })?.status === 'disabled');
+      expect(c).toBeDefined();
+    });
+
+    await user.click(within(row).getByTestId('user-role-2'));
+    await waitFor(() => {
+      const c = calls.find((x) => x.path === '/api/users/2/role');
+      expect(c?.body).toEqual({ role: 'admin' });
+    });
+
+    await user.type(within(row).getByTestId('user-resetpw-input-2'), 'newpassword1');
+    await user.click(within(row).getByTestId('user-resetpw-2'));
+    await waitFor(() => {
+      const c = calls.find((x) => x.path === '/api/users/2/reset-password');
+      expect(c?.body).toEqual({ password: 'newpassword1' });
+    });
+  });
+
+  it('GET /api/users 404（后端接口缺失）→ 优雅降级提示，不崩溃；审计日志仍渲染', async () => {
+    renderAdmin(adminRoutes({ users: { status: 404, body: { error: 'not_found' } } }));
+    await waitFor(() => expect(screen.getByTestId('users-unavailable')).toBeInTheDocument());
+    const table = await screen.findByTestId('audit-table');
+    expect(table).toHaveTextContent('login');
+  });
+
+  it('审计日志渲染 action/target/ts', async () => {
+    renderAdmin(adminRoutes());
+    const table = await screen.findByTestId('audit-table');
+    const row = within(table).getByTestId('audit-row-0');
+    expect(row).toHaveTextContent('login');
+    expect(row).toHaveTextContent('127.0.0.1');
+  });
+});

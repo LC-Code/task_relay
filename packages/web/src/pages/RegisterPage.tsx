@@ -1,0 +1,80 @@
+import { useState, type FormEvent, type ReactElement } from 'react';
+import { ApiError } from '../api/client';
+import { authErrorText, useAuth } from '../state/auth';
+
+const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PASSWORD_MIN = 10;
+
+/** 注册页：注册后账号 status=pending，提示「待管理员启用」（后端 register 不发放会话） */
+export function RegisterPage(): ReactElement {
+  const { register } = useAuth();
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    setError(null);
+    if (!name.trim()) {
+      setError('请填写昵称');
+      return;
+    }
+    if (!EMAIL_SHAPE.test(email)) {
+      setError('邮箱格式不正确');
+      return;
+    }
+    if (password.length < PASSWORD_MIN) {
+      setError(`密码至少 ${PASSWORD_MIN} 位`);
+      return;
+    }
+    setBusy(true);
+    try {
+      await register(email, password, name.trim());
+      setPending(true);
+    } catch (err) {
+      setError(authErrorText(err instanceof ApiError ? err.code : 'register_failed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (pending) {
+    return (
+      <div className="auth-page">
+        <div data-testid="register-pending">
+          <h1>注册成功</h1>
+          <p>账号待管理员启用，启用后即可登录。</p>
+          <a href="#/login">返回登录</a>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="auth-page">
+      <h1>注册 TaskRelay</h1>
+      <form onSubmit={(e) => void submit(e)} noValidate>
+        <label htmlFor="reg-name">昵称</label>
+        <input id="reg-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={100} />
+        <label htmlFor="reg-email">邮箱</label>
+        <input id="reg-email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+        <label htmlFor="reg-password">密码</label>
+        <input id="reg-password" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+        {error ? (
+          <p role="alert" className="form-error">
+            {error}
+          </p>
+        ) : null}
+        <button type="submit" disabled={busy}>
+          {busy ? '注册中…' : '注册'}
+        </button>
+      </form>
+      <p>
+        已有账号？<a href="#/login">返回登录</a>
+      </p>
+    </div>
+  );
+}

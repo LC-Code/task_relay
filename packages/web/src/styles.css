@@ -1,0 +1,638 @@
+/* TaskRelay Web — 暗色主题（手写 CSS 变量，无 UI 库） */
+
+:root {
+  --bg: #0f172a;
+  --bg-soft: #1e293b;
+  --panel: #1e293b;
+  --panel-2: #273449;
+  --border: #334155;
+  --text: #e2e8f0;
+  --muted: #94a3b8;
+  --accent: #38bdf8;
+  --accent-soft: #0ea5e933;
+  --danger: #f87171;
+  --warn: #fbbf24;
+  --ok: #4ade80;
+  --radius: 8px;
+  --font: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  --mono: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+h1 {
+  font-size: 20px;
+  margin: 0 0 12px;
+}
+h2 {
+  font-size: 16px;
+  margin: 0 0 8px;
+}
+h3 {
+  font-size: 14px;
+  margin: 0 0 6px;
+  color: var(--muted);
+}
+
+button {
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 12px;
+  cursor: pointer;
+  font: inherit;
+}
+button:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+input,
+select,
+textarea {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 8px;
+  font: inherit;
+  width: 100%;
+}
+input:focus,
+select:focus,
+textarea:focus {
+  outline: 1px solid var(--accent);
+}
+
+label {
+  color: var(--muted);
+  font-size: 13px;
+  margin-top: 8px;
+}
+
+form {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 560px;
+}
+
+.form-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.form-error {
+  color: var(--danger);
+  margin: 8px 0;
+}
+
+.hint {
+  color: var(--muted);
+}
+.empty {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.app-hint {
+  padding: 24px;
+}
+
+/* ---------- 布局/导航 ---------- */
+
+.app-shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.topnav {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 16px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+
+.topnav .brand {
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.nav-spacer {
+  flex: 1;
+}
+
+.nav-user {
+  color: var(--muted);
+}
+
+.app-main {
+  flex: 1;
+  padding: 16px;
+}
+
+.ws-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.ws-indicator::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.ws-open::before {
+  background: var(--ok);
+}
+.ws-connecting::before,
+.ws-closed::before {
+  background: var(--warn);
+}
+.ws-idle::before {
+  background: var(--danger);
+}
+
+/* ---------- 认证页 ---------- */
+
+.auth-page {
+  max-width: 420px;
+  margin: 48px auto;
+  padding: 24px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+/* ---------- 看板 ---------- */
+
+.board-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.board-grid {
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  align-items: flex-start;
+}
+
+.board-project {
+  min-width: 260px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px;
+}
+
+.color-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  margin-right: 6px;
+}
+
+.board-lane {
+  margin-top: 10px;
+  padding: 8px;
+  background: var(--bg-soft);
+  border-radius: var(--radius);
+  min-height: 48px;
+}
+
+.task-card {
+  display: block;
+  margin-top: 8px;
+  padding: 8px 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text);
+}
+.task-card:hover {
+  border-color: var(--accent);
+}
+
+.task-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.task-pid {
+  font-family: var(--mono);
+  color: var(--accent);
+}
+
+.task-title {
+  margin: 4px 0;
+  font-weight: 600;
+}
+
+.task-meta {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: var(--muted);
+  font-size: 12px;
+  align-items: center;
+}
+
+.priority {
+  font-size: 12px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+}
+.priority-low {
+  color: var(--muted);
+}
+.priority-medium {
+  color: var(--accent);
+}
+.priority-high {
+  color: var(--warn);
+}
+.priority-urgent {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.mark {
+  font-size: 11px;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* ---------- 模态 ---------- */
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: #000a;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 48px 16px;
+  z-index: 100;
+  overflow-y: auto;
+}
+
+.modal-panel {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px;
+  width: 100%;
+  max-width: 560px;
+}
+
+/* ---------- 任务详情 ---------- */
+
+.task-detail {
+  max-width: 960px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.detail-header h1 {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.detail-meta {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  color: var(--muted);
+  margin: 8px 0;
+  align-items: center;
+}
+
+.status-badge {
+  padding: 2px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+.status-running,
+.status-waiting_confirm {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+.status-done {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+.status-failed,
+.status-cancelled,
+.status-interrupted {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.detail-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.message-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px;
+}
+
+.msg {
+  max-width: 78%;
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+}
+.msg-user {
+  align-self: flex-end;
+  border-color: var(--accent);
+}
+.msg-agent {
+  align-self: flex-start;
+}
+.msg-system,
+.msg.kind-status {
+  align-self: center;
+  background: transparent;
+  border-style: dashed;
+  color: var(--muted);
+  font-size: 12px;
+  max-width: 100%;
+}
+
+.msg-head {
+  display: flex;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.msg-options {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.answered-mark {
+  color: var(--ok);
+  font-size: 12px;
+}
+
+.composer {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.status-timeline ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-left: 2px solid var(--border);
+}
+.status-timeline li {
+  display: flex;
+  gap: 10px;
+  padding: 4px 0 4px 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.tl-text {
+  color: var(--text);
+}
+
+.events-panel details {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 10px;
+  margin-top: 6px;
+}
+.events-panel summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+.event-body {
+  margin-top: 6px;
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.artifacts-gallery ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.artifact-item {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+}
+.artifact-thumb {
+  max-width: 180px;
+  max-height: 120px;
+  border-radius: 4px;
+  cursor: zoom-in;
+}
+.artifact-meta {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.lightbox {
+  position: fixed;
+  inset: 0;
+  background: #000d;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: center;
+  justify-content: center;
+  z-index: 200;
+}
+.lightbox img {
+  max-width: 90vw;
+  max-height: 80vh;
+}
+
+.diff-panel pre {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px;
+  overflow-x: auto;
+  font-family: var(--mono);
+  font-size: 12px;
+  max-height: 320px;
+}
+
+.commits-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.commits-list li {
+  padding: 4px 0;
+  border-bottom: 1px dashed var(--border);
+}
+.commits-list code {
+  font-family: var(--mono);
+  color: var(--accent);
+  margin-right: 8px;
+}
+
+/* ---------- token 面板 ---------- */
+
+.token-panel {
+  background: var(--panel);
+  border: 1px solid var(--warn);
+  border-radius: var(--radius);
+  padding: 12px;
+  margin-bottom: 16px;
+}
+.token-warning {
+  color: var(--warn);
+  margin: 0 0 8px;
+}
+.token-value {
+  display: block;
+  font-family: var(--mono);
+  background: var(--bg);
+  padding: 8px;
+  border-radius: 4px;
+  word-break: break-all;
+  margin-bottom: 8px;
+}
+.token-actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* ---------- 表格 ---------- */
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+th,
+td {
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+th {
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 12px;
+}
+tr:last-child td {
+  border-bottom: none;
+}
+
+.truncate {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.user-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.user-actions input {
+  width: 160px;
+}
+
+/* ---------- 页面区块 ---------- */
+
+.agents-page,
+.projects-page,
+.schedules-page,
+.admin-page {
+  max-width: 1080px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.agent-form,
+.project-form,
+.schedule-form {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 16px;
+}
+
+section[aria-label='用户审批'],
+section[aria-label='审计日志'] {
+  background: transparent;
+}

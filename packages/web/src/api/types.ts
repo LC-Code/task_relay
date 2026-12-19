@@ -1,0 +1,221 @@
+import type { Priority, TaskStatus } from '@taskrelay/shared';
+
+export type { Priority, TaskStatus };
+
+export interface AuthUser {
+  id: number;
+  email: string;
+  name: string;
+  role: 'admin' | 'user';
+}
+
+export interface RegisteredUser extends AuthUser {
+  status: 'pending' | 'active' | 'disabled';
+}
+
+export interface LoginResponse {
+  token: string;
+  user: AuthUser;
+}
+
+/** 行类型镜像 hub db/types.ts（REST 原样下发） */
+export interface Project {
+  id: number;
+  user_id: number;
+  name: string;
+  repo_path: string;
+  base_branch: string;
+  color: string;
+  description: string | null;
+  created_at: string;
+}
+
+export interface Agent {
+  id: number;
+  user_id: number;
+  project_id: number;
+  name: string;
+  description: string | null;
+  location: string | null;
+  executor_type: string;
+  key_mask: string;
+  allowed_workdirs: string;
+  max_concurrency: number;
+  status: 'online' | 'offline';
+  last_seen_at: string | null;
+  version: string | null;
+  done_count: number;
+  created_at: string;
+}
+
+export interface Task {
+  id: number;
+  public_id: string;
+  user_id: number;
+  project_id: number;
+  agent_id: number | null;
+  schedule_id: number | null;
+  followup_of: number | null;
+  parent_source: number | null;
+  kind: string;
+  title: string;
+  description: string | null;
+  priority: Priority;
+  status: TaskStatus;
+  timeout_s: number | null;
+  max_budget_usd: number | null;
+  auto_commit_push: number;
+  session_id: string | null;
+  result_summary: string | null;
+  error: string | null;
+  tokens_in: number | null;
+  tokens_out: number | null;
+  cost_usd: number | null;
+  num_turns: number | null;
+  model_usage_json: string | null;
+  diff_snapshot: string | null;
+  commits_json: string | null;
+  archived_at: string | null;
+  starred_at: string | null;
+  created_at: string;
+  assigned_at: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface Message {
+  id: number;
+  task_id: number;
+  author_type: 'system' | 'user' | 'agent';
+  author_id: number | null;
+  kind: 'comment' | 'question' | 'result' | 'status';
+  content: string;
+  options_json: string | null;
+  meta_json: string | null;
+  created_at: string;
+}
+
+export interface TaskEvent {
+  id: number;
+  task_id: number;
+  seq: number;
+  type: string;
+  payload: string; // JSON 字符串
+  created_at: string;
+}
+
+export interface Artifact {
+  id: number;
+  task_id: number;
+  user_id: number;
+  filename: string;
+  title: string | null;
+  kind: string;
+  mime_type: string;
+  size: number;
+  storage_path: string;
+  sha256: string;
+  created_at: string;
+}
+
+export interface Schedule {
+  id: number;
+  user_id: number;
+  project_id: number;
+  agent_id: number | null;
+  name: string;
+  cron: string;
+  timezone: string;
+  prompt_template: string;
+  enabled: number;
+  last_run_at: string | null;
+  next_run_at: string | null;
+  created_at: string;
+}
+
+export interface AuditLog {
+  id: number;
+  actor_id: number | null;
+  actor_type: string;
+  action: string;
+  target: string | null;
+  ip: string | null;
+  ts: string;
+}
+
+export interface TaskDetail {
+  task: Task;
+  messages: Message[];
+  artifacts: Artifact[];
+}
+
+export interface MessagesPage {
+  messages: Message[];
+  last_id: number | null;
+}
+
+/* ---------- 请求 DTO（与 hub zod schema 对齐，.strict() → 只发送提供的键） ---------- */
+
+export interface CreateTaskInput {
+  project_id: number;
+  title: string;
+  description?: string;
+  priority?: Priority;
+  timeout_s?: number;
+  max_budget_usd?: number;
+  auto_commit_push?: boolean;
+  followup_of?: string;
+  parent_source?: string;
+}
+
+export interface ProjectInput {
+  name: string;
+  repo_path: string;
+  base_branch: string;
+  color?: string;
+  description?: string;
+}
+
+export interface AgentInput {
+  name: string;
+  project_id: number;
+  description?: string;
+  location?: string;
+}
+
+export interface ScheduleInput {
+  name: string;
+  cron: string;
+  timezone: string;
+  prompt_template: string;
+  project_id: number;
+  agent_id?: number | null;
+}
+
+export interface MessageReplyInput {
+  content: string;
+  option?: string;
+}
+
+export type PostMessageResult = { message: Message } | { answered: true };
+
+/* ---------- 用户 WS 推送帧（protocol.ts USER_PUSH 的手写镜像） ---------- */
+
+export type UserPushFrame =
+  | { type: 'task.created'; task: { id: number; public_id: string; title: string; status: TaskStatus } }
+  | { type: 'task.status'; task_id: string; status: TaskStatus }
+  | {
+      type: 'task.message';
+      task_id: string;
+      // Hub 实推完整 MessageRow（options_json/meta_json 均在）；轮询降级路径才是 MessageSummary 投影
+      message: Message;
+    }
+  | { type: 'task.event'; task_id: string; seq: number; event_type: string; payload: Record<string, unknown> }
+  | { type: 'task.artifact'; task_id: string; artifact: { id: number; filename: string; kind: string; size: number } }
+  | { type: 'agent.status'; agent_id: string; status: 'online' | 'offline'; last_seen_at: string | null }
+  | { type: 'schedule.fired'; schedule_id: number; task_id: string };
+
+export interface WsTicket {
+  ticket: string;
+  expires_in: number;
+}

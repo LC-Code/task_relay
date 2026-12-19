@@ -1,0 +1,303 @@
+import type {
+  Agent,
+  AgentInput,
+  Artifact,
+  AuditLog,
+  AuthUser,
+  CreateTaskInput,
+  LoginResponse,
+  Message,
+  MessageReplyInput,
+  MessagesPage,
+  PostMessageResult,
+  Project,
+  ProjectInput,
+  RegisteredUser,
+  Schedule,
+  ScheduleInput,
+  Task,
+  TaskDetail,
+  TaskEvent,
+  WsTicket,
+} from './types';
+
+export const TOKEN_KEY = 'taskrelay_token';
+export const UNAUTHORIZED_EVENT = 'taskrelay:unauthorized';
+
+export function getStoredToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredToken(token: string): void {
+  try {
+    localStorage.setItem(TOKEN_KEY, token);
+  } catch {
+    /* 隐私模式等存储不可用：会话仅存内存 */
+  }
+}
+
+export function clearStoredToken(): void {
+  try {
+    localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code: string,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+export interface ApiClientOptions {
+  /** 默认同源（dev 走 vite proxy /api → Hub）；可用 VITE_API_BASE 覆盖 */
+  baseUrl?: string;
+}
+
+interface RequestOpts {
+  /** 登录/注册等公开端点：401 不触发会话清除与跳转 */
+  noAuthRedirect?: boolean;
+}
+
+/** 剔除 undefined/null/'' 键（后端 DTO 全部 .strict()，多余键会 400） */
+function compact<T extends Record<string, unknown>>(input: T): Partial<T> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(input)) {
+    if (value !== undefined && value !== null && value !== '') out[key] = value;
+  }
+  return out as Partial<T>;
+}
+
+export class ApiClient {
+  private readonly baseUrl: string;
+
+  constructor(opts: ApiClientOptions = {}) {
+    const envBase = (import.meta.env.VITE_API_BASE as string | undefined) ?? '';
+    this.baseUrl = opts.baseUrl ?? envBase;
+  }
+
+  private async request<T>(method: string, path: string, body?: unknown, opts: RequestOpts = {}): Promise<T> {
+    const headers: Record<string, string> = {};
+    const token = getStoredToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const res = await fetch(`${this.baseUrl}${path}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    if (res.status === 204) return undefined as T;
+    if (!res.ok) {
+      let code = String(res.status);
+      try {
+        const data = (await res.json()) as { error?: unknown };
+        if (typeof data?.error === 'string' && data.error) code = data.error;
+      } catch {
+        /* 非 JSON 错误体：用 status 兜底 */
+      }
+      if (res.status === 401 && !opts.noAuthRedirect) {
+        clearStoredToken();
+        window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT));
+      }
+      throw new ApiError(code, res.status, code);
+    }
+    const text = await res.text();
+    if (!text) return undefined as T;
+    return JSON.parse(text) as T;
+  }
+
+  /* ---------- auth ---------- */
+
+  async login(email: string, password: string): Promise<LoginResponse> {
+    return this.request<LoginResponse>('POST', '/api/auth/login', { email, password }, { noAuthRedirect: true });
+  }
+
+  async register(email: string, password: string, name: string): Promise<{ user: RegisteredUser }> {
+    return this.request<{ user: RegisteredUser }>('POST', '/api/auth/register', { email, password, name }, { noAuthRedirect: true });
+  }
+
+  async me(): Promise<AuthUser> {
+    const res = await this.request<{ user: AuthUser }>('GET', '/api/auth/me');
+    return res.user;
+  }
+
+  async logout(): Promise<void> {
+    await this.request<void>('POST', '/api/auth/logout', {});
+  }
+
+  /* ---------- ws ticket ---------- */
+
+  async wsTicket(): Promise<WsTicket> {
+    return this.request<WsTicket>('POST', '/api/ws/ticket', {});
+  }
+
+  /* ---------- projects ---------- */
+
+  async listProjects(): Promise<Project[]> {
+    const res = await this.request<{ projects: Project[] }>('GET', '/api/projects');
+    return res.projects;
+  }
+
+  async createProject(input: ProjectInput): Promise<Project> {
+    const res = await this.request<{ project: Project }>('POST', '/api/projects', compact({ ...input }));
+    return res.project;
+  }
+
+  /* ---------- agents ---------- */
+
+  async listAgents(): Promise<Agent[]> {
+    const res = await this.request<{ agents: Agent[] }>('GET', '/api/agents');
+    return res.agents;
+  }
+
+  async createAgent(input: AgentInput): Promise<{ agent: Agent; token: string }> {
+    return this.request<{ agent: Agent; token: string }>('POST', '/api/agents', compact({ ...input }));
+  }
+
+  async deleteAgent(id: number): Promise<void> {
+    await this.request<void>('DELETE', `/api/agents/${id}`);
+  }
+
+  /* ---------- tasks ---------- */
+
+  async listTasks(): Promise<Task[]> {
+    const res = await this.request<{ tasks: Task[] }>('GET', '/api/tasks');
+    return res.tasks;
+  }
+
+  async createTask(input: CreateTaskInput): Promise<Task> {
+    const res = await this.request<{ task: Task }>('POST', '/api/tasks', compact({ ...input }));
+    return res.task;
+  }
+
+  async getTask(publicId: string): Promise<TaskDetail> {
+    return this.request<TaskDetail>('GET', `/api/tasks/${encodeURIComponent(publicId)}`);
+  }
+
+  async cancelTask(publicId: string): Promise<{ wasRunning: boolean }> {
+    return this.request<{ wasRunning: boolean }>('POST', `/api/tasks/${encodeURIComponent(publicId)}/cancel`, {});
+  }
+
+  async requeueTask(publicId: string): Promise<{ ok: boolean }> {
+    return this.request<{ ok: boolean }>('POST', `/api/tasks/${encodeURIComponent(publicId)}/requeue`, {});
+  }
+
+  async followupTask(publicId: string, input: { title?: string; description?: string } = {}): Promise<Task> {
+    const res = await this.request<{ task: Task }>('POST', `/api/tasks/${encodeURIComponent(publicId)}/followup`, compact({ ...input }));
+    return res.task;
+  }
+
+  async postMessage(publicId: string, input: MessageReplyInput): Promise<PostMessageResult> {
+    return this.request<PostMessageResult>('POST', `/api/tasks/${encodeURIComponent(publicId)}/messages`, compact({ ...input }));
+  }
+
+  async listMessages(publicId: string, after?: number, limit?: number): Promise<MessagesPage> {
+    const query = new URLSearchParams();
+    if (after !== undefined) query.set('after', String(after));
+    if (limit !== undefined) query.set('limit', String(limit));
+    const qs = query.toString();
+    return this.request<MessagesPage>('GET', `/api/tasks/${encodeURIComponent(publicId)}/messages${qs ? `?${qs}` : ''}`);
+  }
+
+  async listEvents(publicId: string, afterSeq?: number): Promise<TaskEvent[]> {
+    const qs = afterSeq !== undefined ? `?after_seq=${afterSeq}` : '';
+    const res = await this.request<{ events: TaskEvent[] }>('GET', `/api/tasks/${encodeURIComponent(publicId)}/events${qs}`);
+    return res.events;
+  }
+
+  /* ---------- artifacts ---------- */
+
+  async listArtifacts(publicId: string): Promise<Artifact[]> {
+    const res = await this.request<{ artifacts: Artifact[] }>('GET', `/api/artifacts?task_id=${encodeURIComponent(publicId)}`);
+    return res.artifacts;
+  }
+
+  /** 认证下载（img/a 标签无法带 Authorization 头 → 前端取 blob 再 objectURL） */
+  async fetchArtifact(id: number): Promise<Blob> {
+    const headers: Record<string, string> = {};
+    const token = getStoredToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(`${this.baseUrl}/api/artifacts/${id}`, { headers });
+    if (!res.ok) {
+      let code = String(res.status);
+      try {
+        const data = (await res.json()) as { error?: unknown };
+        if (typeof data?.error === 'string' && data.error) code = data.error;
+      } catch {
+        /* ignore */
+      }
+      throw new ApiError(code, res.status, code);
+    }
+    return res.blob();
+  }
+
+  /* ---------- schedules ---------- */
+
+  async listSchedules(): Promise<Schedule[]> {
+    const res = await this.request<{ schedules: Schedule[] }>('GET', '/api/schedules');
+    return res.schedules;
+  }
+
+  async createSchedule(input: ScheduleInput): Promise<Schedule> {
+    const res = await this.request<{ schedule: Schedule }>('POST', '/api/schedules', compact({ ...input }));
+    return res.schedule;
+  }
+
+  async updateSchedule(id: number, patch: Partial<ScheduleInput> & { enabled?: boolean }): Promise<Schedule> {
+    const res = await this.request<{ schedule: Schedule }>('PUT', `/api/schedules/${id}`, patch);
+    return res.schedule;
+  }
+
+  async deleteSchedule(id: number): Promise<void> {
+    await this.request<void>('DELETE', `/api/schedules/${id}`);
+  }
+
+  /* ---------- admin ---------- */
+
+  /** 后端当前未提供 GET /api/users（见交付报告偏差项）；404 由调用方降级处理 */
+  async listUsers(): Promise<Array<AuthUser & { status: 'pending' | 'active' | 'disabled' }>> {
+    const res = await this.request<{ users: Array<AuthUser & { status: 'pending' | 'active' | 'disabled' }> }>('GET', '/api/users');
+    return res.users;
+  }
+
+  async approveUser(id: number, status: 'active' | 'disabled'): Promise<void> {
+    await this.request<void>('POST', `/api/users/${id}/approve`, { status });
+  }
+
+  async setUserRole(id: number, role: 'admin' | 'user'): Promise<void> {
+    await this.request<void>('POST', `/api/users/${id}/role`, { role });
+  }
+
+  async resetUserPassword(id: number, password: string): Promise<void> {
+    await this.request<void>('POST', `/api/users/${id}/reset-password`, { password });
+  }
+
+  async listAuditLogs(opts: { limit?: number; actor?: number } = {}): Promise<AuditLog[]> {
+    const query = new URLSearchParams();
+    if (opts.limit !== undefined) query.set('limit', String(opts.limit));
+    if (opts.actor !== undefined) query.set('actor', String(opts.actor));
+    const qs = query.toString();
+    const res = await this.request<{ logs: AuditLog[] }>('GET', `/api/audit-logs${qs ? `?${qs}` : ''}`);
+    return res.logs;
+  }
+}
+
+/** 模块级单例（AuthProvider 缺省 client；组件独立渲染时使用） */
+let singleton: ApiClient | null = null;
+export function getDefaultClient(): ApiClient {
+  singleton ??= new ApiClient();
+  return singleton;
+}
+
+/** 消息线程渲染用轻量类型再导出（避免页面重复 import） */
+export type { Message };

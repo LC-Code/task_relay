@@ -1,0 +1,168 @@
+import { describe, expect, it } from 'vitest';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { TaskDetailPage } from '../../src/pages/TaskDetailPage';
+import { AuthProvider } from '../../src/state/auth';
+import { ApiClient } from '../../src/api/client';
+import { SocketProvider } from '../../src/ws/context';
+import { fakeApi, routeTable, type FakeCall, type FakeHandler, type FakeRouteResult } from '../helpers/fakeApi';
+import { artifact, message, task } from '../helpers/fixtures';
+
+function renderDetail(routes: FakeHandler) {
+  fakeApi(routes);
+  return render(
+    <SocketProvider store={null}>
+      <AuthProvider client={new ApiClient()}>
+        <TaskDetailPage publicId="T-1" />
+      </AuthProvider>
+    </SocketProvider>,
+  );
+}
+
+function baseRoutes(over: { task?: Partial<ReturnType<typeof task>>; extra?: (call: FakeCall) => FakeRouteResult | undefined } = {}): FakeHandler {
+  const base = routeTable({
+    'GET /api/tasks/T-1': {
+      body: { task: task({ public_id: 'T-1', ...over.task }), messages: [], artifacts: [] },
+    },
+    'GET /api/tasks/T-1/events': { body: { events: [] } },
+  });
+  return (call) => over.extra?.(call) ?? base(call);
+}
+
+describe('TaskDetailPage 任务操作', () => {
+  it('running 任务显示 cancel；点击 → POST cancel 并刷新状态', async () => {
+    const user = userEvent.setup();
+    const routes = baseRoutes({
+      task: { status: 'running' },
+      extra: (c) => (c.path === '/api/tasks/T-1/cancel' ? { body: { wasRunning: true } } : undefined),
+    });
+    const { calls } = fakeApi(routes);
+    renderDetail(routes);
+    const cancel = await screen.findByTestId('cancel-task');
+    await user.click(cancel);
+    await waitFor(() => expect(calls.some((c) => c.path === '/api/tasks/T-1/cancel')).toBe(true));
+  });
+
+  it('cancel 409（不可取消态）→ 显示错误', async () => {
+    const user = userEvent.setup();
+    fakeApi(
+      baseRoutes({
+        task: { status: 'pending' },
+        extra: (c) => (c.path.endsWith('/cancel') ? { status: 409, body: { error: 'bad_transition' } } : undefined),
+      }),
+    );
+    renderDetail(baseRoutes({ task: { status: 'pending' } }));
+    await user.click(await screen.findByTestId('cancel-task'));
+    await waitFor(() => expect(screen.getByTestId('detail-error')).toBeInTheDocument());
+  });
+
+  it('done 任务不显示 cancel/requeue', async () => {
+    renderDetail(baseRoutes({ task: { status: 'done' } }));
+    await screen.findByTestId('task-status');
+    expect(screen.queryByTestId('cancel-task')).toBeNull();
+    expect(screen.queryByTestId('requeue-task')).toBeNull();
+  });
+
+  it('interrupted 任务显示 requeue；点击 → POST requeue', async () => {
+    const user = userEvent.setup();
+    const routes = baseRoutes({
+      task: { status: 'interrupted' },
+      extra: (c) => (c.path.endsWith('/requeue') ? { body: { ok: true } } : undefined),
+    });
+    const { calls } = fakeApi(routes);
+    renderDetail(routes);
+    const btn = await screen.findByTestId('requeue-task');
+    await user.click(btn);
+    await waitFor(() => expect(calls.some((c) => c.path === '/api/tasks/T-1/requeue')).toBe(true));
+  });
+
+  it('followup → 对话框提交 → POST followup 并跳转新任务', async () => {
+    const user = userEvent.setup();
+    const routes = baseRoutes({
+      task: { status: 'done' },
+      extra: (c) =>
+        c.path.endsWith('/followup') ? { status: 201, body: { task: task({ public_id: 'T-2', title: '接续 T-1' }) } } : undefined,
+    });
+    fakeApi(routes);
+    renderDetail(routes);
+    await user.click(await screen.findByTestId('followup-task'));
+    const dialog = await screen.findByTestId('followup-dialog');
+    await user.type(within(dialog).getByTestId('followup-title'), '继续修 bug');
+    await user.click(within(dialog).getByRole('button', { name: '创建接续' }));
+    await waitFor(() => expect(window.location.hash).toBe('#/task/T-2'));
+  });
+});
+
+describe('TaskDetailPage 附件画廊', () => {
+  it('inline 图片（image/png）→ 缩略图 <img>（认证 blob objectURL），点击放大 → 灯箱', async () => {
+    const user = userEvent.setup();
+    const png = artifact({ id: 300, filename: 'shot.png', mime_type: 'image/png', kind: 'screenshot' });
+    const routes = routeTable({
+      'GET /api/tasks/T-1': { body: { task: task({ public_id: 'T-1', status: 'done' }), messages: [], artifacts: [png] } },
+      'GET /api/tasks/T-1/events': { body: { events: [] } },
+      'GET /api/artifacts/300': {
+        raw: new Response(new Uint8Array([137, 80, 78, 71]), { status: 200, headers: { 'Content-Type': 'image/png' } }),
+      },
+    });
+    fakeApi(routes);
+    render(
+      <SocketProvider store={null}>
+        <AuthProvider client={new ApiClient()}>
+          <TaskDetailPage publicId="T-1" />
+        </AuthProvider>
+      </SocketProvider>,
+    );
+    const img = await screen.findByTestId('artifact-img-300');
+    expect(img).toHaveAttribute('src', 'blob:mock-object-url');
+    expect(img).toHaveAttribute('alt', 'shot.png');
+    await user.click(img);
+    const lightbox = screen.getByTestId('lightbox');
+    expect(within(lightbox).getByRole('img')).toBeInTheDocument();
+    await user.click(within(lightbox).getByRole('button', { name: '关闭' }));
+    await waitFor(() => expect(screen.queryByTestId('lightbox')).toBeNull());
+  });
+
+  it('attachment（application/pdf）→ 下载按钮，不渲染 <img>', async () => {
+    const user = userEvent.setup();
+    const pdf = artifact({ id: 301, filename: 'report.pdf', mime_type: 'application/pdf', kind: 'document' });
+    const { calls } = fakeApi(
+      routeTable({
+        'GET /api/tasks/T-1': { body: { task: task({ public_id: 'T-1', status: 'done' }), messages: [], artifacts: [pdf] } },
+        'GET /api/tasks/T-1/events': { body: { events: [] } },
+        'GET /api/artifacts/301': {
+          raw: new Response(new Uint8Array([37, 80, 68, 70]), { status: 200, headers: { 'Content-Type': 'application/pdf' } }),
+        },
+      }),
+    );
+    render(
+      <SocketProvider store={null}>
+        <AuthProvider client={new ApiClient()}>
+          <TaskDetailPage publicId="T-1" />
+        </AuthProvider>
+      </SocketProvider>,
+    );
+    const dl = await screen.findByTestId('artifact-download-301');
+    expect(screen.queryByTestId('artifact-img-301')).toBeNull();
+    expect(dl).toHaveTextContent('report.pdf');
+    await user.click(dl);
+    await waitFor(() => expect(calls.some((c) => c.path === '/api/artifacts/301')).toBe(true));
+  });
+
+  it('WS task.artifact 帧 → 画廊实时新增', async () => {
+    // store 版画廊测试放在 socket 集成里；此处验证初始渲染即可
+    const routes = routeTable({
+      'GET /api/tasks/T-1': { body: { task: task({ public_id: 'T-1', status: 'running' }), messages: [message()], artifacts: [] } },
+      'GET /api/tasks/T-1/events': { body: { events: [] } },
+    });
+    fakeApi(routes);
+    render(
+      <SocketProvider store={null}>
+        <AuthProvider client={new ApiClient()}>
+          <TaskDetailPage publicId="T-1" />
+        </AuthProvider>
+      </SocketProvider>,
+    );
+    await screen.findByTestId('message-thread');
+    expect(screen.getByTestId('artifacts-gallery')).toBeInTheDocument();
+  });
+});
