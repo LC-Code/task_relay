@@ -6,6 +6,7 @@ import { AgentConnection, type Transport } from './ws-client.js';
 import { runTask, type AssignFrame, type RunnerDeps } from './runner.js';
 import { captureChanges, commitAndPush } from './git.js';
 import { WorkdirLock, ensureLockDir } from './queue.js';
+import { uploadArtifactFile } from './uploader.js';
 
 /**
  * Agent 守护进程入口（deploy/agent-install.sh 安装为 systemd 服务）。
@@ -47,6 +48,7 @@ async function main(): Promise<void> {
     followups,
     captureChanges,
     commitAndPush,
+    uploadArtifact: (input) => uploadArtifactFile({ hubHttpBase: httpBaseOf(cfg.hub_url), agentToken: cfg.agent_token }, input),
   });
 
   const conn: AgentConnection = new AgentConnection({

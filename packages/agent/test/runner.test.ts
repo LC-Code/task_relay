@@ -137,3 +137,32 @@ describe('resolveOutcome 与 parseMarkers 联动（runner 语义同源）', () =
     expect(resolveOutcome(m).kind).toBe('ask');
   });
 });
+describe('FILE 标记产物上传（PRD F5）', () => {
+  it('complete 结局的 FILE 触发上传；kind 按扩展名推断', async () => {
+    const uploads: Array<{ filePath: string; kind: string }> = [];
+    const deps = makeDeps({
+      query: fakeQuery([assistantText('TASK_RELAY_FILE: /w/shot.png\nTASK_RELAY_FILE: /w/page.html\n结果'), resultMsg()]) as unknown as RunnerDeps['query'],
+      uploadArtifact: async (input) => {
+        uploads.push({ filePath: input.filePath, kind: input.kind });
+        return { ok: true };
+      },
+    });
+    await runTask(conn(deps), assign, deps);
+    expect(uploads).toEqual([
+      { filePath: '/w/shot.png', kind: 'screenshot' },
+      { filePath: '/w/page.html', kind: 'html' },
+    ]);
+    expect(deps.sent.find((f) => f.type === 'complete')).toBeTruthy();
+  });
+
+  it('上传失败不阻断 complete，记 error 事件', async () => {
+    const deps = makeDeps({
+      query: fakeQuery([assistantText('TASK_RELAY_FILE: /w/x.png\n结果'), resultMsg()]) as unknown as RunnerDeps['query'],
+      uploadArtifact: async () => ({ ok: false, code: 'quota_exceeded' }),
+    });
+    await runTask(conn(deps), assign, deps);
+    const events = deps.sent.filter((f) => f.type === 'event_batch').flatMap((f) => (f as { events: Array<{ type: string; payload: Record<string, unknown> }> }).events);
+    expect(events.some((e) => e.type === 'status' && (e.payload as { phase?: string }).phase === 'artifact_upload_failed')).toBe(true);
+    expect(deps.sent.find((f) => f.type === 'complete')).toBeTruthy();
+  });
+});

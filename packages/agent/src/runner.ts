@@ -24,6 +24,8 @@ export interface RunnerDeps {
   followups: (publicId: string, items: SplitSpec[]) => Promise<void>;
   captureChanges: (workdir: string) => Promise<{ diff: string; commits: Array<{ sha: string; message: string }> } | null>;
   commitAndPush?: (workdir: string, message: string) => Promise<{ ok: boolean; reason?: string; sha?: string }>;
+  /** FILE 标记产物上传（PRD F5）；缺省不上传（测试替身注入） */
+  uploadArtifact?: (input: { taskId: string; workdir: string; filePath: string; kind: string }) => Promise<{ ok: boolean; code?: string }>;
   now?: () => number;
 }
 
@@ -114,6 +116,20 @@ export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: Runne
           settled = true;
           conn.send({ type: 'question', task_id: assign.task_id, content: outcome.question, options: outcome.options.length >= 2 ? outcome.options : undefined });
           return;
+        }
+        // FILE 标记产物上传（PRD F5）；上传失败记 error 事件不阻断 complete
+        if (outcome.kind === 'complete') {
+          for (const file of outcome.files) {
+            const kind = file.endsWith('.png') || file.endsWith('.jpg') || file.endsWith('.jpeg') || file.endsWith('.gif') || file.endsWith('.webp')
+              ? 'screenshot'
+              : file.endsWith('.html') || file.endsWith('.htm')
+                ? 'html'
+                : 'document';
+            const up = deps.uploadArtifact
+              ? await deps.uploadArtifact({ taskId: assign.task_id, workdir: assign.workdir, filePath: file, kind })
+              : { ok: false, code: 'uploader_unavailable' };
+            if (!up.ok) sendEvent('status', { phase: 'artifact_upload_failed', file, code: up.code });
+          }
         }
         // plain/complete 均落 complete（无标记=正常完成）；SPLIT 先于 complete
         if (outcome.kind === 'complete' && outcome.splits.length > 0) {
