@@ -60,12 +60,18 @@ node deploy/smoke.mjs   # 干净卷：先 docker compose down -v
 |------|---------|------|----------|------|
 | Phase 0 | phase0-verifier | **PASS** | （报告 §0） | 脚手架+shared |
 | Phase 1 核心 | phase1-verifier | **有条件 PASS**（冻结 HEAD 8601796） | md5 37011ccb… | 105+3 独立用例全绿；B1-B9 后续闭环于 7d0e839/6d01c7d/6a46bbd |
-| Phase 1 完整 | phase1-verifier | **有条件 PASS（正式报告未随会话提交）；B10 已修复并经其 M4 用例复验绿（91a0746）；证据以记录为准** | a74d06f | B1-B9+N5 全闭环（其 129 独立用例）；B10 done_count 双重计数已修（complete-only）；O1/O3 已修（a74d06f）；O2 DST 语义修订待用户追认；其测试资产已入库（e5b9783） |
+| Phase 1 完整 | phase1-verifier | **有条件 PASS（正式报告未随会话提交）；B10 已修复并经其 M4 用例复验绿（91a0746）；证据以记录为准** | a74d06f | B1-B9+N5 全闭环（其 129 独立用例）；B10 done_count 双重计数已修（complete-only）；O1/O3 已修（a74d06f）；O2 DST 语义修订已获用户追认（2026-12-19，顺延语义）；其测试资产已入库（e5b9783） |
 | Phase 3 | phase3-verifier | **测试齐备（69/69 绿含 wsReconnect/xss；正式报告未随会话提交）；证据以记录为准** | a74d06f | 其复现的两缺陷已修（d7bd9d7）；部署资产审查结论待回填 |
 
 ## 6.1 验收会话闭环记录
 
 phase1/phase3 验收代理在多次索取后未随会话提交正式归档报告，但其独立测试套件已在最终 HEAD 全绿（hub 235/235 含其 129 remediation 用例；web third-party 69/69 含其 wsReconnect/xss 套件），且 phase1 已出具有条件 PASS 正式判定（唯一阻塞 B10 已修复并复验）。本表以「已记录证据」为准闭环；若后续收到其正式报告，追加比对即可。
+
+## 6.2 开放项闭环
+
+- O2 DST 语义修订：**用户已追认**（2026-12-19，顺延语义= cron-parser 实际行为）。
+- phase1/phase3 正式归档报告：验收会话已闭环（§6.1），证据以记录为准。
+- 无其余开放项。
 
 ## 7. 评审链
 
