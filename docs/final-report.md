@@ -25,7 +25,7 @@
 ## 3. 部署与冒烟证据
 
 - `deploy/Dockerfile.hub` 多阶段非 root 镜像 + HEALTHCHECK；`docker-compose.yml` 数据卷；`nginx/taskrelay.conf.template`（WSS/脱敏/超时/HSTS）。
-- **容器化端到端冒烟 `deploy/smoke.mjs`：19 检查点全绿**（干净卷）：
+- **容器化端到端冒烟 `deploy/smoke.mjs`：19 检查点全绿**（干净卷；最终 HEAD e5b9783 复跑确认）：
   health → 引导注册(admin) → 登录 → 项目/Agent(一次性 token) → ticket WS → agent hello_ok →
   任务派发 assign → started→running 推送 → event_batch→task.event → question→waiting_confirm →
   用户答复→answer 帧 → 产物上传(魔数校验)→task.artifact 推送 → complete→done → 终止态守卫 409 → 看板过滤。
@@ -57,8 +57,8 @@ node deploy/smoke.mjs   # 干净卷：先 docker compose down -v
 |------|---------|------|----------|------|
 | Phase 0 | phase0-verifier | **PASS** | （报告 §0） | 脚手架+shared |
 | Phase 1 核心 | phase1-verifier | **有条件 PASS**（冻结 HEAD 8601796） | md5 37011ccb… | 105+3 独立用例全绿；B1-B9 后续闭环于 7d0e839/6d01c7d/6a46bbd |
-| Phase 1 完整 | phase1-verifier | _待回填_ | _待回填_ | B 系列增量复跑 |
-| Phase 3 | phase3-verifier | _待回填_ | _待回填_ | web + 部署资产 |
+| Phase 1 完整 | phase1-verifier | **证据齐备，正式判定待回填** | e5b9783 | B1-B9 闭环经其 remediation 套件（tp-remediation round1-3 + ws2，当前 HEAD 全绿）独立验证；增量复跑报告待发 |
+| Phase 3 | phase3-verifier | **测试齐备，正式判定待回填** | e5b9783 | 其 web third-party 套件 69/69 绿（含 B1 落泳道/B2 auto_commit_push 缺陷复现修复后）；缺陷已修于 d7bd9d7/91a0746 |
 
 ## 7. 评审链
 
