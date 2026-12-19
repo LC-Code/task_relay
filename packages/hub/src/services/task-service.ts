@@ -1,0 +1,238 @@
+import type Database from 'better-sqlite3';
+import { canCancel, canTransition, isTerminal, type TaskStatus } from '@taskrelay/shared';
+import {
+  assignTask,
+  createTask,
+  getAgentById,
+  getProject,
+  getTask,
+  getTaskByPublicId,
+  listMessages,
+  listTaskEvents,
+  updateTaskStatus,
+} from '../db/repositories.js';
+import type { TaskRow } from '../db/types.js';
+
+/**
+ * 任务服务层：状态机唯一执行点（主表=shared TASK_TRANSITIONS）、终止态守卫、
+ * 上下文烘入、并发派发。IDOR：所有入口先做 user 归属校验（404 语义=not_found）。
+ */
+
+export type ServiceResult<T = object> = { ok: true } & T | { ok: false; code: string };
+
+export interface CreateTaskForUserInput {
+  project_id: number;
+  title: string;
+  description?: string | null;
+  priority?: string;
+  timeout_s?: number | null;
+  max_budget_usd?: number | null;
+  auto_commit_push?: boolean;
+  followup_of?: string | null;
+  parent_source?: string | null;
+}
+
+export interface AssignPayload {
+  task_id: string;
+  prompt: string;
+  workdir: string;
+  session_id?: string;
+  timeout_s?: number;
+  max_budget_usd?: number;
+}
+
+const SUMMARY_MAX = 800;
+const MSG_CONTENT_MAX = 300;
+const MSG_RECENT_MAX = 10;
+
+export function createTaskForUser(
+  db: Database.Database,
+  userId: number,
+  input: CreateTaskForUserInput,
+): ServiceResult<{ task: TaskRow }> {
+  if (!getProject(db, input.project_id, userId)) return { ok: false, code: 'project_not_found' };
+  for (const ref of [input.followup_of, input.parent_source]) {
+    if (ref) {
+      const src = getTaskByPublicId(db, ref);
+      if (!src || src.user_id !== userId) return { ok: false, code: 'source_not_found' };
+    }
+  }
+  const row = createTask(db, {
+    user_id: userId,
+    project_id: input.project_id,
+    title: input.title,
+    description: input.description ?? null,
+    priority: input.priority ?? 'medium',
+    permission_mode: null,
+    timeout_s: input.timeout_s ?? null,
+    max_budget_usd: input.max_budget_usd ?? null,
+    auto_commit_push: input.auto_commit_push === false ? 0 : 1,
+    followup_of: null,
+    parent_source: null,
+  });
+  // followup_of/parent_source 存内部 id（public_id 已由服务层校验归属）
+  if (input.followup_of) {
+    const src = getTaskByPublicId(db, input.followup_of);
+    db.prepare('UPDATE tasks SET followup_of = ? WHERE id = ?').run(src!.id, row.id);
+  }
+  if (input.parent_source) {
+    const src = getTaskByPublicId(db, input.parent_source);
+    db.prepare('UPDATE tasks SET parent_source = ? WHERE id = ?').run(src!.id, row.id);
+  }
+  return { ok: true, task: getTask(db, row.id, userId) as TaskRow };
+}
+
+/** 上下文烘入（接续主机制）：源摘要≤800 + 源线程最近 10 条≤300/条 + 上层链路 */
+export function buildAssignPrompt(db: Database.Database, task: TaskRow): string {
+  const body = task.description ?? '';
+  const refPublicId = task.followup_of ?? task.parent_source;
+  if (refPublicId === null) return body;
+  const refRow = db.prepare('SELECT id FROM tasks WHERE id = ?').get(refPublicId) as { id: number } | undefined;
+  if (!refRow) return body;
+  const source = getTask(db, refRow.id, task.user_id);
+  if (!source) return body;
+  const parts: string[] = [`【源任务摘要 · 自动生成】#${source.public_id} · ${source.title} · ${source.status}`];
+  const summary = (source.result_summary ?? source.description ?? '').slice(0, SUMMARY_MAX);
+  if (summary) parts.push(summary);
+  const { messages } = listMessages(db, source.id, -1, MSG_RECENT_MAX);
+  if (messages.length > 0) {
+    parts.push('【最近线程消息】');
+    for (const m of messages) {
+      parts.push(`- [${m.author_type} ${m.kind}] ${m.content.slice(0, MSG_CONTENT_MAX)}`);
+    }
+  }
+  return `${parts.join('\n')}\n\n【本次要做】\n${body}`;
+}
+
+/** 并发派发：agent 的 assigned+running 计数 < max_concurrency 时派最旧 pending（同项目） */
+export function dispatchNext(db: Database.Database, agentId: number): AssignPayload | null {
+  const agent = getAgentById(db, agentId);
+  if (!agent) return null;
+  const active = db
+    .prepare("SELECT COUNT(*) AS n FROM tasks WHERE agent_id = ? AND status IN ('assigned','running')")
+    .get(agentId) as { n: number };
+  if (active.n >= agent.max_concurrency) return null;
+  const next = db
+    .prepare("SELECT * FROM tasks WHERE project_id = ? AND status = 'pending' AND archived_at IS NULL ORDER BY id ASC LIMIT 1")
+    .get(agent.project_id) as TaskRow | undefined;
+  if (!next) return null;
+  const changes = assignTask(db, next.id, next.user_id, agentId);
+  if (changes !== 1) return null;
+  const project = getProject(db, next.project_id, next.user_id);
+  return {
+    task_id: next.public_id,
+    prompt: buildAssignPrompt(db, next),
+    workdir: project?.repo_path ?? '',
+    session_id: next.session_id ?? undefined,
+    timeout_s: next.timeout_s ?? undefined,
+    max_budget_usd: next.max_budget_usd ?? undefined,
+  };
+}
+
+function byPublicId(db: Database.Database, publicId: string, userId?: number): TaskRow | null {
+  const task = getTaskByPublicId(db, publicId);
+  if (!task) return null;
+  if (userId !== undefined && task.user_id !== userId) return null;
+  return task;
+}
+
+/** started：仅 assigned→running（对账分支由 reconcile 服务单独处理） */
+export function handleStarted(db: Database.Database, publicId: string, sessionId: string): ServiceResult {
+  const task = byPublicId(db, publicId);
+  if (!task) return { ok: false, code: 'not_found' };
+  if (task.status !== 'assigned' || !canTransition(task.status as TaskStatus, 'running')) {
+    return { ok: false, code: 'bad_transition' };
+  }
+  updateTaskStatus(db, task.id, task.user_id, ['assigned'], 'running');
+  db.prepare('UPDATE tasks SET session_id = ? WHERE id = ?').run(sessionId, task.id);
+  return { ok: true };
+}
+
+/** complete：running/waiting_confirm→done（waiting_confirm 收 complete=问题作废）；终止态守卫 */
+export function handleComplete(
+  db: Database.Database,
+  publicId: string,
+  payload: { session_id: string; result: string; cost_usd?: number; model_usage?: Record<string, unknown>; num_turns?: number; diff?: string; commits?: Array<{ sha: string; message: string }> },
+): ServiceResult {
+  const task = byPublicId(db, publicId);
+  if (!task) return { ok: false, code: 'not_found' };
+  if (isTerminal(task.status as TaskStatus) || !canTransition(task.status as TaskStatus, 'done')) {
+    return { ok: false, code: 'terminal_state' };
+  }
+  updateTaskStatus(db, task.id, task.user_id, [task.status], 'done');
+  db.prepare(
+    'UPDATE tasks SET result_summary = ?, cost_usd = ?, model_usage_json = ?, num_turns = ?, diff_snapshot = ?, commits_json = ? WHERE id = ?',
+  ).run(
+    payload.result,
+    payload.cost_usd ?? null,
+    payload.model_usage ? JSON.stringify(payload.model_usage) : null,
+    payload.num_turns ?? null,
+    payload.diff ?? null,
+    payload.commits ? JSON.stringify(payload.commits) : null,
+    task.id,
+  );
+  return { ok: true };
+}
+
+/** fail：非终止态→failed（reason 入 error 列） */
+export function handleFail(db: Database.Database, publicId: string, reason: string, detail?: string): ServiceResult {
+  const task = byPublicId(db, publicId);
+  if (!task) return { ok: false, code: 'not_found' };
+  if (isTerminal(task.status as TaskStatus) || !canTransition(task.status as TaskStatus, 'failed')) {
+    return { ok: false, code: 'terminal_state' };
+  }
+  updateTaskStatus(db, task.id, task.user_id, [task.status], 'failed');
+  db.prepare('UPDATE tasks SET error = ? WHERE id = ?').run(detail ? `${reason}: ${detail}` : reason, task.id);
+  return { ok: true };
+}
+
+/** cancel：可取消集合→cancelled；返回 wasRunning/agent_id 供 WS 层发 cancel 帧 */
+export function cancelTask(db: Database.Database, publicId: string, userId: number): ServiceResult<{ wasRunning: boolean; agent_id: number | null }> {
+  const task = byPublicId(db, publicId, userId);
+  if (!task) return { ok: false, code: 'not_found' };
+  if (!canCancel(task.status as TaskStatus)) return { ok: false, code: 'not_cancellable' };
+  updateTaskStatus(db, task.id, task.user_id, [task.status], 'cancelled');
+  return { ok: true, wasRunning: task.status === 'running', agent_id: task.agent_id };
+}
+
+/** answer：waiting_confirm→running；question 消息标记 answered */
+export function answerQuestion(
+  db: Database.Database,
+  publicId: string,
+  userId: number,
+  messageId: number,
+  option?: string,
+): ServiceResult {
+  const task = byPublicId(db, publicId, userId);
+  if (!task) return { ok: false, code: 'not_found' };
+  if (task.status !== 'waiting_confirm') return { ok: false, code: 'not_waiting' };
+  const msg = db.prepare('SELECT * FROM messages WHERE id = ? AND task_id = ?').get(messageId, task.id) as
+    | { id: number; kind: string; meta_json: string | null }
+    | undefined;
+  if (!msg || msg.kind !== 'question') return { ok: false, code: 'message_not_found' };
+  const meta = msg.meta_json ? (JSON.parse(msg.meta_json) as Record<string, unknown>) : {};
+  if (meta.answered === true) return { ok: false, code: 'already_answered' };
+  db.prepare('UPDATE messages SET meta_json = ? WHERE id = ?').run(
+    JSON.stringify({ ...meta, answered: true, answered_option: option ?? null }),
+    msg.id,
+  );
+  updateTaskStatus(db, task.id, task.user_id, ['waiting_confirm'], 'running');
+  return { ok: true };
+}
+
+/** requeue：interrupted→pending（同任务回队；重派=新建任务走 createTaskForUser+parent_source） */
+export function requeueTask(db: Database.Database, publicId: string, userId: number): ServiceResult {
+  const task = byPublicId(db, publicId, userId);
+  if (!task) return { ok: false, code: 'not_found' };
+  if (!canTransition(task.status as TaskStatus, 'pending')) return { ok: false, code: 'bad_transition' };
+  updateTaskStatus(db, task.id, task.user_id, [task.status], 'pending');
+  db.prepare('UPDATE tasks SET agent_id = NULL WHERE id = ?').run(task.id);
+  return { ok: true };
+}
+
+/** 事件补传游标（Web after_seq / Agent 重放共用） */
+export function listEventsAfter(db: Database.Database, publicId: string, afterSeq: number) {
+  const task = getTaskByPublicId(db, publicId);
+  if (!task) return [];
+  return listTaskEvents(db, task.id, afterSeq);
+}

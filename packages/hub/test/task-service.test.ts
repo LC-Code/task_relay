@@ -1,0 +1,252 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type Database from 'better-sqlite3';
+import {
+  appendTaskEvent,
+  createAgent,
+  createProject,
+  createTask,
+  createUser,
+  insertMessage,
+  openDatabase,
+  updateTaskStatus,
+  type HubDb,
+} from '../src/db/index.js';
+import {
+  answerQuestion,
+  buildAssignPrompt,
+  cancelTask,
+  createTaskForUser,
+  dispatchNext,
+  handleComplete,
+  handleFail,
+  handleStarted,
+  listEventsAfter,
+  requeueTask,
+} from '../src/services/task-service.js';
+
+let hub: HubDb;
+let db: Database.Database;
+
+beforeEach(() => {
+  const dir = mkdtempSync(join(tmpdir(), 'tr-ts-'));
+  hub = openDatabase(join(dir, 'hub.sqlite'));
+  db = hub.db;
+});
+afterEach(() => hub.close());
+
+function stack() {
+  const u = createUser(db, { email: 'u@b.co', password_hash: 'h', name: 'u', role: 'user', status: 'active' });
+  const other = createUser(db, { email: 'o@b.co', password_hash: 'h', name: 'o', role: 'user', status: 'active' });
+  const p = createProject(db, { user_id: u.id, name: 'proj', repo_path: '/home/u/proj', base_branch: 'main' });
+  const agent = createAgent(db, {
+    user_id: u.id, project_id: p.id, name: 'a1', token_hash: 'h1', key_mask: 'm',
+    allowed_workdirs: ['/home/u'], max_concurrency: 1,
+  });
+  return { u, other, p, agent };
+}
+
+const mk = (userId: number, projectId: number, title = 't', extra: Parameters<typeof createTask>[1] = {}) =>
+  createTask(db, {
+    user_id: userId, project_id: projectId, title, description: '描述正文', priority: 'medium',
+    permission_mode: null, timeout_s: 600, max_budget_usd: 2, auto_commit_push: 1,
+    followup_of: null, parent_source: null, ...extra,
+  });
+
+describe('createTaskForUser（IDOR 总规则）', () => {
+  it('合法创建；项目非本人 404 语义；followup 非本人 404 语义', () => {
+    const { u, other, p } = stack();
+    const ok = createTaskForUser(db, u.id, { project_id: p.id, title: 'x' });
+    expect(ok.ok).toBe(true);
+    if (ok.ok) expect(ok.task.public_id).toMatch(/^T-/);
+    const badProject = createTaskForUser(db, other.id, { project_id: p.id, title: 'x' });
+    expect(badProject).toEqual({ ok: false, code: 'project_not_found' });
+    const src = mk(u.id, p.id, 'src');
+    // other 自有项目才能独立触发 source 归属检查（项目检查在前）
+    const pOther = createProject(db, { user_id: other.id, name: 'po', repo_path: '/o', base_branch: 'm' });
+    const badFollowup = createTaskForUser(db, other.id, { project_id: pOther.id, title: 'y', followup_of: src.public_id });
+    expect(badFollowup).toEqual({ ok: false, code: 'source_not_found' });
+    const goodFollowup = createTaskForUser(db, u.id, { project_id: p.id, title: 'y', followup_of: src.public_id });
+    expect(goodFollowup.ok).toBe(true);
+  });
+});
+
+describe('buildAssignPrompt（上下文烘入）', () => {
+  it('无接续时=描述；有 followup 时含源摘要与最近消息', () => {
+    const { u, p } = stack();
+    const plain = mk(u.id, p.id);
+    expect(buildAssignPrompt(db, plain)).toBe('描述正文');
+    const src = mk(u.id, p.id, 'src');
+    updateTaskStatus(db, src.id, u.id, ['pending'], 'done');
+    db.prepare('UPDATE tasks SET result_summary = ? WHERE id = ?').run('源任务完成总结'.repeat(100), src.id);
+    insertMessage(db, { task_id: src.id, author_type: 'agent', author_id: null, kind: 'result', content: '源线程最近消息', options: null, meta: null });
+    const child = mk(u.id, p.id, 'child', { followup_of: src.id }); // followup_of 列为内部 id（FK）
+    const prompt = buildAssignPrompt(db, child);
+    expect(prompt).toContain('描述正文');
+    expect(prompt).toContain(src.public_id);
+    expect(prompt).toContain('源线程最近消息');
+    expect(prompt.length).toBeLessThan(4000); // 截断生效
+  });
+});
+
+describe('dispatchNext（并发派发 + workdir 来源）', () => {
+  it('并发 1：首派成功；running 后不再派；fail 释放后可派下一单', () => {
+    const { u, p, agent } = stack();
+    const t1 = mk(u.id, p.id, 'one');
+    const t2 = mk(u.id, p.id, 'two');
+    const first = dispatchNext(db, agent.id);
+    expect(first?.task_id).toBe(t1.public_id);
+    expect(first?.workdir).toBe('/home/u/proj');
+    expect(first?.prompt).toContain('描述正文');
+    expect(first?.timeout_s).toBe(600);
+    expect(first?.max_budget_usd).toBe(2);
+    expect(dispatchNext(db, agent.id)).toBeNull(); // 并发 1 占满
+    expect(handleStarted(db, t1.public_id, 'sid-1')).toEqual({ ok: true });
+    expect(dispatchNext(db, agent.id)).toBeNull();
+    expect(handleFail(db, t1.public_id, 'timeout')).toEqual({ ok: true });
+    const second = dispatchNext(db, agent.id);
+    expect(second?.task_id).toBe(t2.public_id);
+  });
+
+  it('并发 2：可连派两单', () => {
+    const { u, p } = stack();
+    const a2 = createAgent(db, { user_id: u.id, project_id: p.id, name: 'a2', token_hash: 'h2', key_mask: 'm', allowed_workdirs: ['/home/u'], max_concurrency: 2 });
+    mk(u.id, p.id, 'one');
+    mk(u.id, p.id, 'two');
+    expect(dispatchNext(db, a2.id)?.task_id).toMatch(/^T-/);
+    expect(dispatchNext(db, a2.id)?.task_id).toMatch(/^T-/);
+    expect(dispatchNext(db, a2.id)).toBeNull();
+  });
+
+  it('跨项目不派：agent 项目与任务项目不同时 null', () => {
+    const { u, agent } = stack();
+    const p2 = createProject(db, { user_id: u.id, name: 'other', repo_path: '/home/u/other', base_branch: 'm' });
+    mk(u.id, p2.id);
+    expect(dispatchNext(db, agent.id)).toBeNull();
+  });
+});
+
+describe('handleStarted/Complete/Fail（主表+终止守卫）', () => {
+  it('started 仅 assigned 可转；pending 转拒', () => {
+    const { u, p, agent } = stack();
+    const t = mk(u.id, p.id);
+    expect(handleStarted(db, t.public_id, 'sid')).toEqual({ ok: false, code: 'bad_transition' });
+    dispatchNext(db, agent.id);
+    expect(handleStarted(db, t.public_id, 'sid')).toEqual({ ok: true });
+    expect(handleStarted(db, t.public_id, 'sid2')).toEqual({ ok: false, code: 'bad_transition' });
+  });
+
+  it('complete 落 done 并写 result/cost/usage/diff/commits；terminal 后拒绝', () => {
+    const { u, p, agent } = stack();
+    const t = mk(u.id, p.id);
+    dispatchNext(db, agent.id);
+    handleStarted(db, t.public_id, 'sid');
+    const done = handleComplete(db, t.public_id, {
+      session_id: 'sid', result: '正文', cost_usd: 0.5, model_usage: { m: 1 }, num_turns: 3,
+      diff: 'diff --git', commits: [{ sha: 'abcdef1', message: 'm' }],
+    });
+    expect(done).toEqual({ ok: true });
+    const row = db.prepare('SELECT status, result_summary, cost_usd, model_usage_json, num_turns, diff_snapshot, commits_json, finished_at FROM tasks WHERE public_id = ?').get(t.public_id) as Record<string, unknown>;
+    expect(row.status).toBe('done');
+    expect(row.result_summary).toBe('正文');
+    expect(row.cost_usd).toBe(0.5);
+    expect(JSON.parse(row.model_usage_json as string)).toEqual({ m: 1 });
+    expect(row.num_turns).toBe(3);
+    expect(row.diff_snapshot).toBe('diff --git');
+    expect(row.finished_at).toBeTruthy();
+    expect(handleComplete(db, t.public_id, { session_id: 'sid', result: 'late' })).toEqual({ ok: false, code: 'terminal_state' });
+  });
+
+  it('waiting_confirm 收 complete → done（问题作废）', () => {
+    const { u, p, agent } = stack();
+    const t = mk(u.id, p.id);
+    dispatchNext(db, agent.id);
+    handleStarted(db, t.public_id, 'sid');
+    updateTaskStatus(db, t.id, u.id, ['running'], 'waiting_confirm');
+    expect(handleComplete(db, t.public_id, { session_id: 'sid', result: 'r' })).toEqual({ ok: true });
+    expect((db.prepare('SELECT status FROM tasks WHERE id = ?').get(t.id) as { status: string }).status).toBe('done');
+  });
+
+  it('fail 写 reason/error；中断态可 fail', () => {
+    const { u, p, agent } = stack();
+    const t = mk(u.id, p.id);
+    dispatchNext(db, agent.id);
+    handleStarted(db, t.public_id, 'sid');
+    expect(handleFail(db, t.public_id, 'workdir_dirty', '详情')).toEqual({ ok: true });
+    const row = db.prepare('SELECT status, error FROM tasks WHERE id = ?').get(t.id) as { status: string; error: string };
+    expect(row.status).toBe('failed');
+    expect(row.error).toContain('workdir_dirty');
+  });
+
+  it('不存在任务 → not_found', () => {
+    expect(handleStarted(db, 'T-99999', 's')).toEqual({ ok: false, code: 'not_found' });
+    expect(handleComplete(db, 'T-99999', { session_id: 's', result: 'r' })).toEqual({ ok: false, code: 'not_found' });
+  });
+});
+
+describe('cancel / answer / requeue', () => {
+  it('cancel：running→cancelled 且 wasRunning；done→not_cancellable；跨用户→not_found', () => {
+    const { u, other, p, agent } = stack();
+    const t = mk(u.id, p.id);
+    dispatchNext(db, agent.id);
+    handleStarted(db, t.public_id, 'sid');
+    const c = cancelTask(db, t.public_id, u.id);
+    expect(c).toEqual({ ok: true, wasRunning: true, agent_id: agent.id });
+    const t2 = mk(u.id, p.id, 't2');
+    dispatchNext(db, agent.id);
+    handleStarted(db, t2.public_id, 's');
+    updateTaskStatus(db, t2.id, u.id, ['running'], 'done');
+    expect(cancelTask(db, t2.public_id, u.id)).toEqual({ ok: false, code: 'not_cancellable' });
+    const t3 = mk(u.id, p.id, 't3');
+    expect(cancelTask(db, t3.public_id, other.id)).toEqual({ ok: false, code: 'not_found' });
+  });
+
+  it('answer：waiting_confirm→running 且消息标记 answered；非等待态拒绝', () => {
+    const { u, p, agent } = stack();
+    const t = mk(u.id, p.id);
+    dispatchNext(db, agent.id);
+    handleStarted(db, t.public_id, 'sid');
+    const q = insertMessage(db, { task_id: t.id, author_type: 'agent', author_id: null, kind: 'question', content: '选哪个', options: ['A', 'B'], meta: null });
+    updateTaskStatus(db, t.id, u.id, ['running'], 'waiting_confirm');
+    // 等待态下 bogus 消息 id → message_not_found（先于成功答复检查，此时仍在等待态）
+    expect(answerQuestion(db, t.public_id, u.id, q.id + 100)).toEqual({ ok: false, code: 'message_not_found' });
+    expect(answerQuestion(db, t.public_id, u.id, q.id, 'A')).toEqual({ ok: true });
+    const row = db.prepare('SELECT status FROM tasks WHERE id = ?').get(t.id) as { status: string };
+    expect(row.status).toBe('running');
+    const msg = db.prepare('SELECT meta_json FROM messages WHERE id = ?').get(q.id) as { meta_json: string };
+    expect(JSON.parse(msg.meta_json)).toMatchObject({ answered: true, answered_option: 'A' });
+  });
+
+  it('answer 非 waiting_confirm 态拒绝', () => {
+    const { u, p } = stack();
+    const t = mk(u.id, p.id);
+    const q = insertMessage(db, { task_id: t.id, author_type: 'agent', author_id: null, kind: 'question', content: 'q', options: null, meta: null });
+    expect(answerQuestion(db, t.public_id, u.id, q.id)).toEqual({ ok: false, code: 'not_waiting' });
+  });
+
+  it('requeue：interrupted→pending；running→拒绝', () => {
+    const { u, p, agent } = stack();
+    const t = mk(u.id, p.id);
+    dispatchNext(db, agent.id);
+    handleStarted(db, t.public_id, 'sid');
+    expect(requeueTask(db, t.public_id, u.id)).toEqual({ ok: false, code: 'bad_transition' });
+    updateTaskStatus(db, t.id, u.id, ['running'], 'interrupted');
+    expect(requeueTask(db, t.public_id, u.id)).toEqual({ ok: true });
+    expect((db.prepare('SELECT status FROM tasks WHERE id = ?').get(t.id) as { status: string }).status).toBe('pending');
+  });
+});
+
+describe('事件补传游标', () => {
+  it('listEventsAfter 按 seq 有序且过滤 after', () => {
+    const { u, p } = stack();
+    const t = mk(u.id, p.id);
+    appendTaskEvent(db, t.id, 0, 'text', { text: 'a' });
+    appendTaskEvent(db, t.id, 1, 'tool_use', { tool: 'Bash' });
+    appendTaskEvent(db, t.id, 2, 'text', { text: 'c' });
+    expect(listEventsAfter(db, t.public_id, 1).map((e) => e.seq)).toEqual([2]);
+    expect(listEventsAfter(db, t.public_id, -1).map((e) => e.type)).toEqual(['text', 'tool_use', 'text']);
+    expect(listEventsAfter(db, 'T-99999', -1)).toEqual([]);
+  });
+});
