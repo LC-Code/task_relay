@@ -51,7 +51,7 @@ describe('AdminPage', () => {
     );
     const row = await screen.findByTestId('user-row-2');
     expect(row).toHaveTextContent('pend@b.co');
-    expect(row).toHaveTextContent('pending');
+    expect(row).toHaveTextContent('待启用');
 
     await user.click(within(row).getByTestId('user-approve-2'));
     await waitFor(() => {

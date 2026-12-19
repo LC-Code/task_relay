@@ -14,6 +14,7 @@ function makeTestStore(): UserSocketStore {
   return new UserSocketStore({
     fetchTicket: async () => 'tk',
     socketFactory: (url) => new MockWebSocket(url) as unknown as WebSocket,
+    backoffBaseMs: 5, // 真实计时器下重连立即发生（避免与 waitFor 1s 超时竞态）
   });
 }
 

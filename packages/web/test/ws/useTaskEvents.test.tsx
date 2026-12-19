@@ -7,15 +7,16 @@ import { MockWebSocket, lastSocket } from '../helpers/mockSocket';
 import { fakeApi } from '../helpers/fakeApi';
 import { taskEvent } from '../helpers/fixtures';
 
-function setup(eventsAfter: Record<string, unknown[]> = {}) {
+function setup() {
   MockWebSocket.reset();
   vi.stubGlobal('WebSocket', MockWebSocket);
   const store = new UserSocketStore({
     fetchTicket: async () => 'tk',
     socketFactory: (url) => new MockWebSocket(url) as unknown as WebSocket,
+    backoffBaseMs: 5, // 真实计时器下重连立即发生（避免与 waitFor 超时竞态）
   });
   const client = new ApiClient();
-  const { hook } = renderHook(() => useTaskEvents('T-1', client, store));
+  const hook = renderHook(() => useTaskEvents('T-1', client, store));
   return { store, hook };
 }
 
@@ -57,7 +58,7 @@ describe('useTaskEvents（断线→重连→after_seq 校准补传）', () => {
   it('重连 → 以 maxSeq 调 after_seq 补传，去重追加', async () => {
     const seenPaths: string[] = [];
     fakeApi((call) => {
-      if (call.path === '/api/tasks/T-1/events') {
+      if (call.path.startsWith('/api/tasks/T-1/events')) {
         seenPaths.push(call.path);
         if (call.path.includes('after_seq=2')) {
           return { body: { events: [taskEvent({ id: 903, seq: 3, payload: JSON.stringify({ text: 'new' }) })] } };

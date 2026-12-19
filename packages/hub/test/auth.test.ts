@@ -93,6 +93,13 @@ describe('auth 路由（inject）', () => {
     expect((await reg('a@b.co')).statusCode).toBe(409);
   });
 
+  it('存量卷仅有 pending 用户时：下一次注册提升为 admin（无人可审批场景修复）', async () => {
+    createUser(db, { email: 'old-pending@b.co', password_hash: 'h', name: 'o', role: 'user', status: 'pending' });
+    const r = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { email: 'new@b.co', password: 'longenough1', name: 'n' } });
+    expect(r.statusCode).toBe(201);
+    expect(r.json().user).toMatchObject({ role: 'admin', status: 'active' });
+  });
+
   it('pending 登录 403 待启用；disabled 403', async () => {
     await reg('a@b.co'); // 首注册 admin
     await reg('pend@b.co'); // 第二注册 pending

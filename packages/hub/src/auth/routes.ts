@@ -2,7 +2,6 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { CLOSE_CODES, RegisterRequestSchema, LoginRequestSchema } from '@taskrelay/shared';
 import type Database from 'better-sqlite3';
 import {
-  listUsers as repo_listUsers,
   createUser,
   getUserByEmail,
   getUserById,
@@ -64,8 +63,10 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
       const db = req.server.db as Database.Database;
       if (getUserByEmail(db, parsed.data.email)) return reply.code(409).send({ error: 'email_registered' });
-      // 引导规则：系统首个注册用户为 admin+active（否则无人可审批，系统不可用）
-      const bootstrap = repo_listUsers(db).length === 0;
+      // 引导规则：库中不存在任何 admin 时，本次注册提升为 admin+active
+      // （覆盖首部署与存量卷仅有 pending 用户两种场景——否则无人可审批，系统不可用）
+      const adminCount = (db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'").get() as { n: number }).n;
+      const bootstrap = adminCount === 0;
       const user = createUser(db, {
         email: parsed.data.email,
         password_hash: hashPassword(parsed.data.password),

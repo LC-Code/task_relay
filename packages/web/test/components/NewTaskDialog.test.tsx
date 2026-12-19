@@ -5,10 +5,11 @@ import { NewTaskDialog } from '../../src/components/NewTaskDialog';
 import { fakeApi } from '../helpers/fakeApi';
 import { project, task } from '../helpers/fixtures';
 
-function renderDialog(onCreated = (id: string): void => {
-  created.push(id);
-}): { created: string[]; calls: ReturnType<typeof fakeApi>['calls'] } {
+function renderDialog(): { created: string[]; calls: ReturnType<typeof fakeApi>['calls'] } {
   const created: string[] = [];
+  const onCreated = (id: string): void => {
+    created.push(id);
+  };
   const { calls } = fakeApi((call) =>
     call.method === 'POST' && call.path === '/api/tasks'
       ? { status: 201, body: { task: task({ public_id: 'T-77' }) } }

@@ -57,9 +57,11 @@ export function AuthProvider({ children, client }: AuthProviderProps): ReactElem
     };
   }, [api]);
 
-  // 全局 401：任何已认证请求被拒 → 会话清空（App 据此跳登录）
+  // 全局 401：任何已认证请求被拒 → 会话清空（App 据此跳登录）。
+  // token 清除是双保险：client 401 路径已清，此处兜底手工派发/第三方触发。
   useEffect(() => {
     const onUnauthorized = (): void => {
+      clearStoredToken();
       setUser(null);
       setStatus('anon');
     };

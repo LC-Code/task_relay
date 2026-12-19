@@ -29,14 +29,20 @@ export const PRIORITY_LABELS: Record<Priority, string> = {
   urgent: '紧急',
 };
 
-const FALLBACK_TIMEZONES = ['UTC', 'Asia/Shanghai', 'Asia/Tokyo', 'Europe/London', 'America/New_York'];
+/** 核心时区（Intl.supportedValuesOf 不含 'UTC' 别名，必须显式兜底） */
+const CORE_TIMEZONES = ['UTC', 'Asia/Shanghai', 'Asia/Tokyo', 'Europe/London', 'America/New_York'];
 
-/** 时区选项：优先 Intl 全量，环境不支持时回退常用列表 */
+/** 时区选项：核心列表 + Intl 全量（去重）；环境不支持 Intl 时回退核心列表 */
 export function timezoneOptions(): string[] {
+  let intlList: string[] = [];
   try {
-    const all = Intl.supportedValuesOf('timeZone');
-    return all.length > 0 ? all : FALLBACK_TIMEZONES;
+    intlList = Intl.supportedValuesOf('timeZone');
   } catch {
-    return FALLBACK_TIMEZONES;
+    intlList = [];
   }
+  const merged = [...CORE_TIMEZONES];
+  for (const tz of intlList) {
+    if (!merged.includes(tz)) merged.push(tz);
+  }
+  return merged;
 }

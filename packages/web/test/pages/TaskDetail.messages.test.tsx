@@ -14,6 +14,7 @@ function makeTestStore(): UserSocketStore {
   return new UserSocketStore({
     fetchTicket: async () => 'tk',
     socketFactory: (url) => new MockWebSocket(url) as unknown as WebSocket,
+    backoffBaseMs: 5, // 真实计时器下重连立即发生（避免与 waitFor 1s 超时竞态）
   });
 }
 
@@ -78,7 +79,9 @@ describe('TaskDetailPage 消息线程', () => {
 
   it('question 消息渲染选项按钮；点选 → POST messages {content: option}', async () => {
     const user = userEvent.setup();
-    const { calls } = fakeApi(detailRoutes({ postMessage: { body: { answered: true } } }));
+    const { calls } = fakeApi(
+      detailRoutes({ messages: [questionMessage()], postMessage: { body: { answered: true } } }),
+    );
     render(
       <SocketProvider store={null}>
         <AuthProvider client={new ApiClient()}>
@@ -97,18 +100,19 @@ describe('TaskDetailPage 消息线程', () => {
     });
   });
 
-  it('已答复的 question（meta.answered）→ 选项禁用', async () => {
+  it('已答复的 question（meta.answered）→ 选项不再可点，显示已答复标记', async () => {
     renderDetail(
       detailRoutes({
         messages: [questionMessage({ meta_json: JSON.stringify({ answered: true, answer: '方案A' }) })],
       }),
     );
     const q = await screen.findByTestId('msg-501');
-    expect(within(q).getByTestId('qopt-0')).toBeDisabled();
     expect(q).toHaveTextContent('已答复');
+    expect(q).toHaveTextContent('方案A');
+    expect(within(q).queryByTestId('qopt-0')).toBeNull();
   });
 
-  it('终止态（done）→ 输入框禁用并提示；question 选项不可点', async () => {
+  it('终止态（done）→ 写入框移除并提示；question 选项禁用', async () => {
     renderDetail(
       detailRoutes({
         task: { status: 'done' },
@@ -116,7 +120,7 @@ describe('TaskDetailPage 消息线程', () => {
       }),
     );
     await screen.findByTestId('message-thread');
-    expect(screen.getByTestId('message-input')).toBeDisabled();
+    expect(screen.queryByTestId('message-input')).toBeNull();
     expect(screen.getByTestId('terminal-hint')).toHaveTextContent('终止');
     expect(within(screen.getByTestId('msg-501')).getByTestId('qopt-0')).toBeDisabled();
   });

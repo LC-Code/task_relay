@@ -9,14 +9,15 @@ import { fakeApi, routeTable, type FakeCall, type FakeHandler, type FakeRouteRes
 import { artifact, message, task } from '../helpers/fixtures';
 
 function renderDetail(routes: FakeHandler) {
-  fakeApi(routes);
-  return render(
+  const fa = fakeApi(routes);
+  render(
     <SocketProvider store={null}>
       <AuthProvider client={new ApiClient()}>
         <TaskDetailPage publicId="T-1" />
       </AuthProvider>
     </SocketProvider>,
   );
+  return fa;
 }
 
 function baseRoutes(over: { task?: Partial<ReturnType<typeof task>>; extra?: (call: FakeCall) => FakeRouteResult | undefined } = {}): FakeHandler {
@@ -36,8 +37,7 @@ describe('TaskDetailPage 任务操作', () => {
       task: { status: 'running' },
       extra: (c) => (c.path === '/api/tasks/T-1/cancel' ? { body: { wasRunning: true } } : undefined),
     });
-    const { calls } = fakeApi(routes);
-    renderDetail(routes);
+    const { calls } = renderDetail(routes);
     const cancel = await screen.findByTestId('cancel-task');
     await user.click(cancel);
     await waitFor(() => expect(calls.some((c) => c.path === '/api/tasks/T-1/cancel')).toBe(true));
@@ -69,8 +69,7 @@ describe('TaskDetailPage 任务操作', () => {
       task: { status: 'interrupted' },
       extra: (c) => (c.path.endsWith('/requeue') ? { body: { ok: true } } : undefined),
     });
-    const { calls } = fakeApi(routes);
-    renderDetail(routes);
+    const { calls } = renderDetail(routes);
     const btn = await screen.findByTestId('requeue-task');
     await user.click(btn);
     await waitFor(() => expect(calls.some((c) => c.path === '/api/tasks/T-1/requeue')).toBe(true));

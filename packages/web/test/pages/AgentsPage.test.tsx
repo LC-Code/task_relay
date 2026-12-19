@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AgentsPage } from '../../src/pages/AgentsPage';
@@ -37,24 +37,20 @@ function renderAgents(routes: FakeHandler) {
 }
 
 describe('AgentsPage', () => {
-  beforeEach(() => {
-    Object.defineProperty(navigator, 'clipboard', {
-      value: { writeText: vi.fn(async () => undefined) },
-      configurable: true,
-    });
-  });
-
   it('列表展示掩码/在线状态/last_seen/done_count', async () => {
     renderAgents(agentsRoutes());
     const row = await screen.findByTestId('agent-row-10');
     expect(row).toHaveTextContent('agent-one');
-    expect(row).toHaveTextContent('tr_abc…9000');
+    expect(row).toHaveTextContent('tr_abc…cdef');
     expect(row).toHaveTextContent('在线');
     expect(row).toHaveTextContent('3');
   });
 
   it('创建 Agent → 一次性 token 面板：明文 token + 复制按钮 + 「仅展示一次」警告', async () => {
     const user = userEvent.setup();
+    // 注意：userEvent.setup() 会替换 navigator.clipboard → spy 必须在 setup 之后安装
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
     renderAgents(agentsRoutes());
     await screen.findByTestId('agent-row-10');
     await user.type(screen.getByTestId('agent-name'), 'new-agent');
@@ -64,7 +60,7 @@ describe('AgentsPage', () => {
     expect(within(panel).getByTestId('agent-token-value')).toHaveTextContent(TOKEN);
     expect(panel).toHaveTextContent('仅展示一次');
     await user.click(within(panel).getByTestId('agent-token-copy'));
-    await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith(TOKEN));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(TOKEN));
   });
 
   it('token 不持久化：卸载重挂载（模拟刷新）后不再显示，列表仍显示掩码', async () => {
