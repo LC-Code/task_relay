@@ -1,0 +1,221 @@
+/** 行类型（architecture §3 数据模型） */
+
+export interface UserRow {
+  id: number;
+  email: string;
+  password_hash: string;
+  name: string;
+  role: 'admin' | 'user';
+  status: 'pending' | 'active' | 'disabled';
+  token_version: number;
+  created_at: string;
+}
+
+export interface ProjectRow {
+  id: number;
+  user_id: number;
+  name: string;
+  repo_path: string;
+  base_branch: string;
+  color: string;
+  description: string | null;
+  created_at: string;
+}
+
+export interface AgentRow {
+  id: number;
+  user_id: number;
+  project_id: number;
+  name: string;
+  description: string | null;
+  location: string | null;
+  executor_type: string;
+  token_hash: string;
+  key_mask: string;
+  allowed_workdirs: string; // JSON
+  max_concurrency: number;
+  status: 'online' | 'offline';
+  last_seen_at: string | null;
+  version: string | null;
+  done_count: number;
+  created_at: string;
+}
+
+export interface TaskRow {
+  id: number;
+  public_id: string;
+  user_id: number;
+  project_id: number;
+  agent_id: number | null;
+  schedule_id: number | null;
+  followup_of: number | null;
+  parent_source: number | null;
+  kind: string;
+  title: string;
+  description: string | null;
+  priority: string;
+  status: string;
+  permission_mode: string | null;
+  timeout_s: number | null;
+  max_budget_usd: number | null;
+  auto_commit_push: number;
+  session_id: string | null;
+  result_summary: string | null;
+  error: string | null;
+  tokens_in: number | null;
+  tokens_out: number | null;
+  cost_usd: number | null;
+  num_turns: number | null;
+  model_usage_json: string | null;
+  diff_snapshot: string | null;
+  commits_json: string | null;
+  archived_at: string | null;
+  starred_at: string | null;
+  created_at: string;
+  assigned_at: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface MessageRow {
+  id: number;
+  task_id: number;
+  author_type: 'system' | 'user' | 'agent';
+  author_id: number | null;
+  kind: 'comment' | 'question' | 'result' | 'status';
+  content: string;
+  options_json: string | null;
+  meta_json: string | null;
+  created_at: string;
+}
+
+export interface TaskEventRow {
+  id: number;
+  task_id: number;
+  seq: number;
+  type: string;
+  payload: string; // JSON
+  created_at: string;
+}
+
+export interface ArtifactRow {
+  id: number;
+  task_id: number;
+  user_id: number;
+  filename: string;
+  title: string | null;
+  kind: string;
+  mime_type: string;
+  size: number;
+  storage_path: string;
+  sha256: string;
+  created_at: string;
+}
+
+export interface ScheduleRow {
+  id: number;
+  user_id: number;
+  project_id: number;
+  agent_id: number | null;
+  name: string;
+  cron: string;
+  timezone: string;
+  prompt_template: string;
+  enabled: number;
+  last_run_at: string | null;
+  next_run_at: string | null;
+  created_at: string;
+}
+
+export interface AuditLogRow {
+  id: number;
+  actor_id: number | null;
+  actor_type: string;
+  action: string;
+  target: string | null;
+  ip: string | null;
+  ts: string;
+}
+
+export interface WechatBindingRow {
+  id: number;
+  user_id: number;
+  openid: string;
+  created_at: string;
+}
+
+export interface CreateTaskInput {
+  user_id: number;
+  project_id: number;
+  title: string;
+  description: string | null;
+  priority: string;
+  permission_mode: string | null;
+  timeout_s: number | null;
+  max_budget_usd: number | null;
+  auto_commit_push: number;
+  followup_of: number | null;
+  parent_source: number | null;
+}
+
+export interface CreateAgentInput {
+  user_id: number;
+  project_id: number;
+  name: string;
+  token_hash: string;
+  key_mask: string;
+  allowed_workdirs: string[];
+  max_concurrency: number;
+  description?: string | null;
+  location?: string | null;
+}
+
+export interface CreateProjectInput {
+  user_id: number;
+  name: string;
+  repo_path: string;
+  base_branch: string;
+  color?: string;
+  description?: string | null;
+}
+
+export interface CreateScheduleInput {
+  user_id: number;
+  project_id: number;
+  agent_id: number | null;
+  name: string;
+  cron: string;
+  timezone: string;
+  prompt_template: string;
+  enabled: number;
+}
+
+export interface InsertMessageInput {
+  task_id: number;
+  author_type: 'system' | 'user' | 'agent';
+  author_id: number | null;
+  kind: 'comment' | 'question' | 'result' | 'status';
+  content: string;
+  options: string[] | null;
+  meta: Record<string, unknown> | null;
+}
+
+export interface InsertArtifactInput {
+  task_id: number;
+  user_id: number;
+  filename: string;
+  title: string | null;
+  kind: string;
+  mime_type: string;
+  size: number;
+  storage_path: string;
+  sha256: string;
+}
+
+export interface InsertAuditLogInput {
+  actor_id: number | null;
+  actor_type: string;
+  action: string;
+  target: string | null;
+  ip: string | null;
+}

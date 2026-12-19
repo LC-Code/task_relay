@@ -15,6 +15,8 @@
 
 ## Phase 1 — Hub 核心
 - [ ] db：better-sqlite3+migration+repository((id,user_id) 双参)+⚙ audit_logs 表 + 单测
+      ⚙ 验收残留项知悉：sha256 入库统一 lowercase；messages?after 须分页（≤1000/页）；
+      /context recent_messages content≤300 截断属有意设计（烘 prompt 场景）
 - [ ] auth：注册→待启用→审批；role；JWT+token_version 每请求校验；logout/改密路由；
       scrypt 参数显式；限速（IP+邮箱）；统一文案 + 单测
 - [ ] ⚙ 用户 WS 吊销：user_id→连接映射+token_version 变更主动关闭(4401)+WS 最大寿命 + 单测

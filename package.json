@@ -7,12 +7,16 @@
     "node": ">=20"
   },
   "workspaces": [
-    "packages/shared"
+    "packages/shared",
+    "packages/hub"
   ],
   "scripts": {
     "build": "npm run build --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "test:coverage": "npm run test:coverage --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present"
+  },
+  "allowScripts": {
+    "better-sqlite3@13.2.0": true
   }
 }
