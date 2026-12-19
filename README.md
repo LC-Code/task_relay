@@ -1,0 +1,64 @@
+# TaskRelay · 任务中继站
+
+多机 Claude Code 任务中继系统：Web/小程序下发任务 → Hub 调度 → 各机器 Agent 用 Claude Agent SDK 无头执行 → 线程消息/进度流/产物/diff/自动提交推送回传。支持接续链、提问-答复环、定时调度、多用户隔离。
+
+规划与评审文档：`docs/`（PRD / architecture / client-connection / task_list / reference-platform-analysis / review-findings-v1/v2）。
+
+## 架构一览
+
+```
+Web/小程序 ──HTTPS+WSS──► Hub（云服务器/WSL2 Docker）──WSS（Agent 反向连接，NAT 友好）──► Agent×N
+                          SQLite + cron 调度 + 产物存储        Claude Agent SDK 无头执行
+```
+
+- **Hub**：Fastify REST + WS 网关 + 调度器；SQLite(WAL)；多用户 JWT（token_version 吊销）
+- **Agent**：零第三方 CLI 依赖（SDK 自带原生 CLI，linux-x64 ~400MB）；断线缓冲+重连对账；per-workdir 文件锁
+- **协议**：`packages/shared` 为单一事实源（状态机主表/WS 帧/DTO/标记行解析）
+
+## 快速开始
+
+### 1. Hub（云服务器或本机 Docker）
+```bash
+cp .env.example .env   # 填 HUB_JWT_SECRET（≥32 字符随机）
+cd deploy && docker compose up -d --build
+# 测试期默认绑 127.0.0.1:8080；云服务器改 HUB_BIND=0.0.0.0 并前置 nginx（deploy/nginx/）
+```
+
+### 2. Agent（目标机器）
+```bash
+# 前置：Node ≥18.14、ANTHROPIC_API_KEY（或 claude login，无人值守不推荐）
+sudo bash deploy/agent-install.sh --hub wss://your-domain --token tr_xxx --project-id 1 --workdir /home/u/proj
+# 脚本：建专用非 root 用户 → npm ci → 0600 配置 → systemd 单元 → /mnt/c 可读性警告
+```
+
+### 3. Web
+浏览器访问 Hub 地址 → 注册（待启用）→ 管理员在「用户管理」启用 → 登录 → 建项目/Agent/任务。
+Agent 管理页创建后**一次性展示 token**（之后仅掩码；重置轮换）。
+
+### 4. 定时任务
+调度管理页建 cron 计划（时区显式配置；DST 语义：不存在时刻跳过/歧义取首次；50s 幂等护栏防双触发）。
+
+## 安全注意事项（威胁模型摘要）
+
+- **bypassPermissions 不是沙箱**：workdir 白名单只约束目录选择，不限制 Claude 文件/命令访问面；任务仓库内提示注入可读取/外传 Agent 机器凭据。缓解：专用非 root 用户 + 静态 deny 规则 + SDK sandbox 配置 + 容器部署（推荐）+ maxBudgetUsd 熔断。**README 必须随部署分发此节**（PRD F9）。
+- executor 同用户可读资产：ANTHROPIC_API_KEY（env）、agent_token（config 0600）、git 凭据、WSL2 /mnt/c Windows 凭据。
+- 传输：生产强制 HTTPS/WSS；测试期 `ws://` 仅允许 loopback（Agent 侧 scheme 强校验）。
+- 备份 runbook：WAL checkpoint 后文件级备份 SQLite + data/ 卷（卷属主 0700）；恢复=停服→拷回→起服。
+- 密钥轮换：HUB_JWT_SECRET 轮换=全员重登；agent token 重置即失效。
+
+## 微信小程序（Phase 5 预留）
+
+域名要求：`wss://` + HTTPS 证书 + **ICP 备案** + 小程序后台 socket 合法域名白名单。
+契约：`POST /api/auth/wechat`（code2session）+ `bind`（须有效 JWT 或密码+邮箱验证码，openid 永不客户端传入）。
+
+## 轮询降级模式
+
+WS 不可用时 Agent `--poll`：heartbeat/claim/messages/status/attachments/followups/reconcile（与 v8 同构）；传输安全要求不降级。
+
+## 开发
+
+```bash
+npm install && npm run test          # 全 workspace 测试
+npm run test:coverage -w @taskrelay/hub   # 覆盖率门槛 80/75/80/80 硬编码
+npm run typecheck
+```

@@ -1,0 +1,49 @@
+# TaskRelay nginx 反代模板（docs/architecture.md §7 / security M2/M6）
+# 替换 {{DOMAIN}}；日志脱敏 ?ticket=/?token=；WSS 升级；上传 body 上限 20MB+
+map $http_upgrade $connection_upgrade {
+  default upgrade;
+  ''      close;
+}
+
+# 访问日志脱敏：隐藏 query 中的凭据
+log_format taskrelay_masked '$remote_addr - $remote_user [$time_local] '
+  '"$request_method $scheme://$host$request_uri_no_query $status" '
+  'rt=$request_time urt=$upstream_response_time';
+map $request_uri $request_uri_no_query {
+  default $request_uri;
+  ~^(?<base>[^?]*)\?.*$ $base;
+}
+
+server {
+  listen 443 ssl;
+  http2 on;
+  server_name {{DOMAIN}};
+
+  ssl_certificate     /etc/letsencrypt/live/{{DOMAIN}}/fullchain.pem;
+  ssl_certificate_key /etc/letsencrypt/live/{{DOMAIN}}/privkey.pem;
+  add_header Strict-Transport-Security "max-age=63072000; includeSubDomains" always;
+  add_header X-Content-Type-Options nosniff always;
+  add_header X-Frame-Options DENY always;
+
+  client_max_body_size 21m;  # 附件 ≤20MB + 余量
+
+  location / {
+    access_log /var/log/nginx/taskrelay.access.log taskrelay_masked;
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 300s;   # > 心跳 30s ×3 + 宽限
+    proxy_send_timeout 300s;
+  }
+}
+
+server {
+  listen 80;
+  server_name {{DOMAIN}};
+  return 301 https://$host$request_uri;
+}

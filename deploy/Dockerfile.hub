@@ -1,0 +1,27 @@
+# TaskRelay Hub 镜像（多阶段：builder 编译 TS + 原生模块，runtime 精简）
+FROM node:24-bookworm-slim AS builder
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && rm -rf /var/lib/apt/lists/*
+COPY package.json package-lock.json ./
+COPY packages/shared/package.json packages/shared/
+COPY packages/hub/package.json packages/hub/
+RUN npm ci --workspace @taskrelay/shared --workspace @taskrelay/hub --include-workspace-root
+COPY tsconfig.base.json ./
+COPY packages/shared packages/shared
+COPY packages/hub packages/hub
+RUN npm run build -w @taskrelay/shared && npm run build -w @taskrelay/hub
+
+FROM node:24-bookworm-slim AS runtime
+WORKDIR /app
+ENV NODE_ENV=production HUB_DATA_DIR=/data
+COPY --from=builder /app/package.json ./
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/packages/shared/dist ./packages/shared/dist
+COPY --from=builder /app/packages/shared/package.json ./packages/shared/
+COPY --from=builder /app/packages/hub/dist ./packages/hub/dist
+COPY --from=builder /app/packages/hub/package.json ./packages/hub/
+RUN mkdir -p /data && chown -R node:node /data
+USER node
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s CMD node -e "fetch('http://127.0.0.1:8080/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+CMD ["node", "packages/hub/dist/index.js"]

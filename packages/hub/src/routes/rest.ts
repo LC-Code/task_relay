@@ -342,6 +342,9 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     return reply.code(204).send();
   });
 
+  /* ---------- 健康检查（Docker HEALTHCHECK） ---------- */
+  app.get('/api/health', async () => ({ status: 'ok', ts: Date.now() }));
+
   /* ---------- 微信小程序预留（契约占位） ---------- */
   app.post('/api/auth/wechat', async (_req, reply) => reply.code(501).send({ error: 'not_implemented' }));
   app.post('/api/auth/wechat/bind', async (_req, reply) => reply.code(501).send({ error: 'not_implemented' }));

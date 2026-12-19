@@ -1,0 +1,18 @@
+# TaskRelay Hub 部署（云服务器/WSL2 测试期均可；测试期端口建议绑 127.0.0.1）
+services:
+  hub:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.hub
+    ports:
+      - "${HUB_BIND:-127.0.0.1}:${HUB_PORT:-8080}:8080"
+    environment:
+      HUB_JWT_SECRET: ${HUB_JWT_SECRET:?set HUB_JWT_SECRET in .env}
+      HUB_DATA_DIR: /data
+      HUB_PORT: "8080"
+    volumes:
+      - hub-data:/data
+    restart: unless-stopped
+    # 数据卷权限/备份 runbook：docs/architecture.md §7
+volumes:
+  hub-data:
