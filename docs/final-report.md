@@ -57,8 +57,8 @@ node deploy/smoke.mjs   # 干净卷：先 docker compose down -v
 |------|---------|------|----------|------|
 | Phase 0 | phase0-verifier | **PASS** | （报告 §0） | 脚手架+shared |
 | Phase 1 核心 | phase1-verifier | **有条件 PASS**（冻结 HEAD 8601796） | md5 37011ccb… | 105+3 独立用例全绿；B1-B9 后续闭环于 7d0e839/6d01c7d/6a46bbd |
-| Phase 1 完整 | phase1-verifier | **证据齐备，正式判定待回填** | e5b9783 | B1-B9 闭环经其 remediation 套件（tp-remediation round1-3 + ws2，当前 HEAD 全绿）独立验证；增量复跑报告待发 |
-| Phase 3 | phase3-verifier | **测试齐备，正式判定待回填** | e5b9783 | 其 web third-party 套件 69/69 绿（含 B1 落泳道/B2 auto_commit_push 缺陷复现修复后）；缺陷已修于 d7bd9d7/91a0746 |
+| Phase 1 完整 | phase1-verifier | **有条件 PASS → B10 已修复并复验绿（91a0746）；归档复跑在途** | a74d06f | B1-B9+N5 全闭环（其 129 独立用例）；B10 done_count 双重计数已修（complete-only）；O1/O3 已修（a74d06f）；O2 DST 语义修订待用户追认；其测试资产已入库（e5b9783） |
+| Phase 3 | phase3-verifier | **测试齐备（69/69 绿含 wsReconnect/xss），正式判定在途** | a74d06f | 其复现的两缺陷已修（d7bd9d7）；部署资产审查结论待回填 |
 
 ## 7. 评审链
 
