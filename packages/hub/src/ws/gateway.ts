@@ -327,8 +327,9 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
           send(conn, { type: 'reconcile_reject', task_id: taskId, reason: 'ownership_mismatch' });
           return;
         }
-        // B4：单事务批量写 + 每任务事件上限（超限记 gap）
+        // B4：单事务批量写 + 每任务事件上限（超限记 gap）；O1：push 仅含实际落库事件
         const capRow = db.prepare('SELECT COUNT(*) AS n FROM task_events WHERE task_id = ?').get(row.id) as { n: number };
+        const appended: Array<{ seq: number; type: string; payload: Record<string, unknown> }> = [];
         db.transaction(() => {
           for (const ev of frame.events as Array<{ seq: number; type: string; payload: Record<string, unknown> }>) {
             if (capRow.n >= EVENT_CAP_PER_TASK) break;
@@ -338,6 +339,7 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
               continue; // (task_id,seq) 幂等去重
             }
             capRow.n += 1;
+            appended.push(ev);
           }
           if ((frame.events as unknown[]).length > 0 && capRow.n >= EVENT_CAP_PER_TASK) {
             try {
@@ -347,7 +349,7 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
             }
           }
         })();
-        for (const ev of frame.events as Array<{ seq: number; type: string; payload: Record<string, unknown> }>) {
+        for (const ev of appended) {
           wsHub.pushUser(row.user_id, { type: 'task.event', task_id: taskId, seq: ev.seq, event_type: ev.type, payload: ev.payload });
         }
         return;

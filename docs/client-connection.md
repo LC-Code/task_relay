@@ -151,7 +151,7 @@ Web: 「下达接续」→POST tasks{followup_of}→新任务注入前情→闭�
 ## 6. shared 协议 schema 交付清单（Phase 0）
 - **迁移主表**（architecture §3 全枚举）+终止态守卫常量+单测
 - WS 帧穷举：下行 hello_ok/assign/cancel/answer/pong/reconcile_reject；
-  上行 hello/started/event_batch/complete/fail/cancelled_ack/ignored/ping/agent_ready/flush_done/reconcile；
+  上行 hello/started/event_batch/complete/fail/question/cancelled_ack/ignored/ping/agent_ready/flush_done/reconcile；
   关闭码 4401/4403/4409/4410/4429
 - 轮询降级 DTO（12 端点含 reconcile/state/context）
 - 用户推送 union（7 事件名）
