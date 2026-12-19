@@ -156,10 +156,10 @@ Web: 「下达接续」→POST tasks{followup_of}→新任务注入前情→闭�
 - 轮询降级 DTO（12 端点含 reconcile/state/context）
 - 用户推送 union（7 事件名）
 - 标记行解析 parseMarkers(text)→{ask?,options[],files[],splits[]}（三层共用+去重键+顺序保证）
-- fail 原因枚举：workdir_not_allowed/workdir_dirty/timeout/budget/resume_not_found/split_failed…
+- fail 原因枚举：workdir_not_allowed/workdir_dirty/timeout/budget_exceeded/resume_not_found/split_failed/executor_error/internal_error（与 shared FAIL_REASONS 一致）
 - API DTO：CreateTask(来源任务/timeout/priority/auto_commit_push/max_budget_usd)、Followup、
   Message(options)、Artifact(title/kind/sha256)、Schedule(timezone)、WechatBind(bind_ticket)
 - 全部 zod .strict()+长度上限；**architecture §4.2 帧概览非穷举，穷举以本清单为准**
-- **wire↔列映射**：complete 帧 {session_id,result,cost,model_usage,diff,commits} ↔ tasks{session_id, result_summary, cost_usd, model_usage_json, diff_snapshot, commits_json}（shared 统一命名）
+- **wire↔列映射**（shared COMPLETE_FRAME_TO_TASK_COLUMNS 为单一事实源）：complete 帧 {session_id,result,cost_usd,model_usage,num_turns,diff,commits} ↔ tasks{session_id, result_summary, cost_usd, model_usage_json, num_turns, diff_snapshot, commits_json}（wire 侧 cost 字段名=cost_usd，与列同名；原写 cost 系笔误）
 - **命名统一**：wire/DTO timeout_s；配置键 task_timeout_s（映射在 shared schema 注明）
 - **关闭码语义**：4401=认证缺失/无效；4403=已吊销/无权；4409=协议版本不兼容；4410=被新连接取代（败者优雅退出）；4429=限速；升级后断连按握手失败原因用 4401/4403

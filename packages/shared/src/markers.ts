@@ -67,11 +67,13 @@ function isFenceLine(line: string): boolean {
 }
 
 function finalize(acc: Accumulator): MarkerSet {
+  // 验收 G11 修复：先截断再去重（去重在截断后会产生重复按钮）
   const dedupOptions: string[] = [];
   for (const o of acc.rawOptions) {
-    if (!dedupOptions.includes(o)) dedupOptions.push(o);
+    const t = o.slice(0, OPTION_MAX_LEN);
+    if (!dedupOptions.includes(t)) dedupOptions.push(t);
   }
-  const options = dedupOptions.slice(0, OPTIONS_MAX).map((o) => o.slice(0, OPTION_MAX_LEN));
+  const options = dedupOptions.slice(0, OPTIONS_MAX);
   const files: string[] = [];
   for (const f of acc.rawFiles) {
     if (!files.includes(f)) files.push(f);

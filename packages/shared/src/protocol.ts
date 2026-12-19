@@ -1,9 +1,11 @@
 import { z } from 'zod';
 import {
+  ARTIFACT_KINDS,
   EXECUTOR_TYPES,
   FAIL_REASONS,
   IGNORED_REASONS,
   LIMITS,
+  PRIORITIES,
   PUBLIC_ID_RE,
   TASK_STATUSES,
   TEXT_MAX,
@@ -184,13 +186,19 @@ export const AGENT_DOWN_FRAME = z.discriminatedUnion('type', [
 const TaskSummary = z
   .object({ id: z.number().int(), public_id: PublicId, title: z.string().max(500), status: TaskStatusEnum })
   .strict();
-const MessageSummary = z
+/** 线程消息（验收 G3：导出为单一事实源，Web 补传/Agent 轮询共用） */
+export const MessageSummarySchema = z
   .object({
     id: z.number().int(),
     kind: z.enum(['comment', 'question', 'result', 'status']),
     content: z.string().max(TEXT_MAX),
     author_type: z.enum(['system', 'user', 'agent']),
   })
+  .strict();
+const MessageSummary = MessageSummarySchema;
+/** GET messages?after 响应（含 watch 续接游标 last_id） */
+export const MessagesResponseSchema = z
+  .object({ messages: z.array(MessageSummarySchema).max(1000), last_id: z.number().int().nullable() })
   .strict();
 const ArtifactSummary = z
   .object({ id: z.number().int(), filename: z.string().max(500), kind: z.string().min(1).max(32), size: z.number().int().nonnegative() })
@@ -225,8 +233,65 @@ export const HeartbeatResponseSchema = z
   .strict();
 
 export const TaskListItemSchema = z
-  .object({ public_id: PublicId, title: z.string().max(500), status: TaskStatusEnum, project_id: z.number().int(), priority: z.string().max(20) })
+  .object({ public_id: PublicId, title: z.string().max(500), status: TaskStatusEnum, project_id: z.number().int(), priority: z.enum(PRIORITIES) })
   .strict();
+
+/** 产物元数据（验收 G2：(task_id,sha256) 唯一去重的 sha256 契约） */
+export const ArtifactMetaSchema = z
+  .object({
+    id: z.number().int(),
+    task_id: PublicId,
+    filename: z.string().min(1).max(500),
+    title: z.string().max(500),
+    kind: z.enum(ARTIFACT_KINDS),
+    mime_type: z.string().min(1).max(100),
+    size: z.number().int().nonnegative().max(LIMITS.ATTACHMENT_MAX_BYTES),
+    sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  })
+  .strict();
+
+/** GET /tasks/:pubId/context 响应（验收 G1：接续前情注入，轮询降级拉取；WS 主路径由 Hub 烘进 assign.prompt） */
+export const ContextResponseSchema = z
+  .object({
+    source: z
+      .object({
+        public_id: PublicId,
+        title: z.string().max(500),
+        summary: z.string().max(800),
+        recent_messages: z
+          .array(
+            z
+              .object({
+                id: z.number().int(),
+                kind: z.enum(['comment', 'question', 'result', 'status']),
+                content: z.string().max(300),
+                author_type: z.enum(['system', 'user', 'agent']),
+              })
+              .strict(),
+          )
+          .max(10),
+      })
+      .strict()
+      .nullable(),
+    ancestors: z
+      .array(z.object({ public_id: PublicId, title: z.string().max(500), summary: z.string().max(800) }).strict())
+      .max(5),
+  })
+  .strict();
+
+/**
+ * wire↔列映射（验收 G4；client-connection §6）。裁定：wire 侧 cost 字段名 = cost_usd（与列同名），
+ * 文档 §6 原写 cost 系笔误已同步修正。
+ */
+export const COMPLETE_FRAME_TO_TASK_COLUMNS: Readonly<Record<string, string>> = {
+  session_id: 'session_id',
+  result: 'result_summary',
+  cost_usd: 'cost_usd',
+  model_usage: 'model_usage_json',
+  num_turns: 'num_turns',
+  diff: 'diff_snapshot',
+  commits: 'commits_json',
+};
 
 export const ClaimRequestSchema = z.object({ public_id: PublicId }).strict();
 

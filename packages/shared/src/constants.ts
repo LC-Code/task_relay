@@ -113,7 +113,10 @@ export const LIMITS = {
   REASSEMBLED_MAX_BYTES: 5 * 1024 * 1024,
   TASK_BUFFER_MAX: 10_000,
   TICKET_TTL_S: 30,
+  /** WS 主通道 ping 间隔（client-connection §1.3） */
   HEARTBEAT_S: 30,
+  /** 轮询降级模式 heartbeat 间隔（§1.7，v8 借鉴）——与 WS ping 拆分（验收 G8） */
+  POLL_HEARTBEAT_S: 60,
   PONG_DEAD_CYCLES: 3,
   OFFLINE_AFTER_S: 90,
   GRACE_S: 120,
@@ -135,3 +138,11 @@ export const PasswordPolicy = { MIN: 10, MAX: 128 } as const;
 
 /** 人读任务编号（参考平台 T-xxxx 借鉴） */
 export const PUBLIC_ID_RE = /^T-[0-9]{1,9}$/;
+
+/**
+ * Agent 配置键 → wire/DTO 字段映射（client-connection §6 命名统一，验收 G5）。
+ * 配置用 task_timeout_s，wire/DTO 用 timeout_s；其余键同名。
+ */
+export const AGENT_CONFIG_TO_WIRE: Readonly<Record<string, string>> = {
+  task_timeout_s: 'timeout_s',
+};
