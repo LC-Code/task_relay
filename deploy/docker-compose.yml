@@ -14,5 +14,16 @@ services:
       - hub-data:/data
     restart: unless-stopped
     # 数据卷权限/备份 runbook：docs/architecture.md §7
+
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.web
+    ports:
+      - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8081}:80"
+    depends_on:
+      - hub
+    restart: unless-stopped
+
 volumes:
   hub-data:

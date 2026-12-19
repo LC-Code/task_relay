@@ -1,0 +1,17 @@
+# Web 前端镜像：多阶段构建 vite dist + nginx 静态服务（含 /api 代理，deploy/nginx/web.conf）
+FROM node:24-bookworm-slim AS builder
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY packages/shared/package.json packages/shared/
+COPY packages/web/package.json packages/web/
+RUN npm ci --workspace @taskrelay/shared --workspace @taskrelay/web --include-workspace-root
+COPY tsconfig.base.json ./
+COPY packages/shared packages/shared
+COPY packages/web packages/web
+RUN npm run build -w @taskrelay/shared && npm run build -w @taskrelay/web
+
+FROM nginx:alpine AS runtime
+COPY deploy/nginx/web.conf /etc/nginx/conf.d/default.conf
+COPY --from=builder /app/packages/web/dist /usr/share/nginx/html
+EXPOSE 80
+HEALTHCHECK --interval=30s --timeout=5s CMD wget -qO- http://127.0.0.1/ >/dev/null || exit 1

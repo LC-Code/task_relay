@@ -15,6 +15,19 @@ Web/小程序 ──HTTPS+WSS──► Hub（云服务器/WSL2 Docker）──WS
 - **Agent**：零第三方 CLI 依赖（SDK 自带原生 CLI，linux-x64 ~400MB）；断线缓冲+重连对账；per-workdir 文件锁
 - **协议**：`packages/shared` 为单一事实源（状态机主表/WS 帧/DTO/标记行解析）
 
+## 访问方式（交付产物如何打开）
+
+| 入口 | 地址 | 说明 |
+|------|------|------|
+| **Web UI（主入口）** | `http://localhost:8081`（本机部署） | nginx 静态服务 + `/api`/`/ws` 代理到 Hub；注册首个用户即 admin |
+| Hub 直连（调试） | `http://localhost:8080` | REST/WS 直连 Hub，绕过 web 代理 |
+| Agent 接入 | `ws://<host>:8081`（或直连 8080） | Agent 的 `hub_url`；WS 路径 `/api/agent/ws` 经 web 代理或直连均可 |
+| 代码/文档 | `/home/lc/workspace/taskRelay`（本仓库） | `docs/` 规划与验收证据；`packages/` 四工作区 |
+
+本机一键起全栈：`cd deploy && docker compose up -d --build`（hub 8080 + web 8081）。
+云服务器：nginx 模板（`deploy/nginx/taskrelay.conf.template`，TLS/备案域名）+ compose 的
+`HUB_BIND=0.0.0.0`/`WEB_BIND=0.0.0.0` 或反代到 web 服务。
+
 ## 快速开始
 
 ### 1. Hub（云服务器或本机 Docker）
