@@ -25,7 +25,7 @@
 ## 3. 部署与冒烟证据
 
 - `deploy/Dockerfile.hub` 多阶段非 root 镜像 + HEALTHCHECK；`docker-compose.yml` 数据卷；`nginx/taskrelay.conf.template`（WSS/脱敏/超时/HSTS）。
-- **容器化端到端冒烟 `deploy/smoke.mjs`：19 检查点全绿**（干净卷；最终 HEAD e5b9783 复跑确认）：
+- **容器化端到端冒烟 `deploy/smoke.mjs`：19 检查点全绿**（干净卷；最终 HEAD 0a3b83c 复跑确认）：
   health → 引导注册(admin) → 登录 → 项目/Agent(一次性 token) → ticket WS → agent hello_ok →
   任务派发 assign → started→running 推送 → event_batch→task.event → question→waiting_confirm →
   用户答复→answer 帧 → 产物上传(魔数校验)→task.artifact 推送 → complete→done → 终止态守卫 409 → 看板过滤。
