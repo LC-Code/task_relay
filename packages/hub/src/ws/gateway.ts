@@ -24,6 +24,7 @@ export interface WsHub {
   agentSend(agentId: number, frame: Record<string, unknown>): void;
   invalidateUser(userId: number, code: number): void;
   agentConnected(agentId: number): boolean;
+  dispatchForAgent(agentId: number): void;
 }
 
 const noop = (): void => {};
@@ -33,6 +34,7 @@ export const wsHub: WsHub = {
   agentSend: noop,
   invalidateUser: noop,
   agentConnected: () => false,
+  dispatchForAgent: noop,
 };
 
 export interface GatewayOptions {
@@ -77,6 +79,7 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
   wsHub.agentSend = (agentId, frame) => send(agentConns.get(agentId), frame);
   wsHub.invalidateUser = (userId, code) => wsHub.closeUser(userId, code);
   wsHub.agentConnected = (agentId) => agentConns.has(agentId);
+  wsHub.dispatchForAgent = (agentId) => dispatchForAgent(agentId);
 
   interface TaskRef {
     id: number;

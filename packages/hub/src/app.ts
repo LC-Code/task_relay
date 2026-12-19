@@ -1,9 +1,14 @@
 import Fastify, { type FastifyBaseLogger, type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
+import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
 import type Database from 'better-sqlite3';
 import { authRoutes, type EmailBuckets } from './auth/routes.js';
-import { wsGateway, type GatewayOptions } from './ws/gateway.js';
+import { wsGateway, wsHub, type GatewayOptions } from './ws/gateway.js';
+import { restRoutes } from './routes/rest.js';
+import { Scheduler } from './scheduler/index.js';
+import * as taskService from './services/task-service.js';
+import type { ScheduleRow } from './db/types.js';
 import type { UserRow } from './db/types.js';
 
 declare module 'fastify' {
@@ -12,6 +17,7 @@ declare module 'fastify' {
   }
   interface FastifyInstance {
     db: Database.Database;
+    dataDir: string;
     jwtSecret: string;
     emailBuckets: EmailBuckets;
   }
@@ -22,6 +28,7 @@ export interface AppOptions {
   jwtSecret: string;
   corsOrigins?: string[];
   gateway?: GatewayOptions;
+  dataDir?: string;
   logger?: FastifyBaseLogger | false;
 }
 
@@ -33,9 +40,11 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   const app = Fastify({ logger: opts.logger ?? false });
 
   await app.register(cors, { origin: opts.corsOrigins ?? false });
+  await app.register(multipart, { limits: { fileSize: 20 * 65536 } });
   await app.register(rateLimit, { max: 120, timeWindow: '1 minute' });
 
   app.decorate('db', opts.db);
+  app.decorate('dataDir', opts.dataDir ?? process.env.HUB_DATA_DIR ?? './data');
   app.decorate('jwtSecret', opts.jwtSecret);
   app.decorateRequest('user', undefined);
 
@@ -54,6 +63,21 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
 
   await app.register(authRoutes);
   await app.register((instance) => wsGateway(instance, opts.gateway ?? {}));
+  await app.register(restRoutes);
+
+  // 调度器接线：tick → 建任务 → 若绑定 Agent 在线则派发
+  const scheduler = new Scheduler(opts.db, (scheduleId) => {
+    const s = opts.db.prepare('SELECT * FROM schedules WHERE id = ? AND enabled = 1').get(scheduleId) as ScheduleRow | undefined;
+    if (!s) return;
+    const res = taskService.createTaskForUser(opts.db, s.user_id, {
+      project_id: s.project_id,
+      title: `[sched] ${s.name}`,
+      description: s.prompt_template,
+    });
+    if (res.ok && s.agent_id) wsHub.dispatchForAgent(s.agent_id);
+  });
+  scheduler.start();
+  app.addHook('onClose', () => scheduler.stop());
 
   return app;
 }

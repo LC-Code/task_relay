@@ -1,0 +1,325 @@
+import { readFile, mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import cron from 'node-cron';
+import { z } from 'zod';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import {
+  CreateTaskRequestSchema,
+  TEXT_MAX,
+  LIMITS,
+  MessageReplySchema,
+  ScheduleRequestSchema,
+} from '@taskrelay/shared';
+import { authenticateBearer } from '../auth/middleware.js';
+import { generateAgentToken, hashAgentToken } from '../auth/tokens.js';
+import * as repo from '../db/repositories.js';
+import type { ArtifactRow, CreateScheduleInput, ScheduleRow } from '../db/types.js';
+import * as taskService from '../services/task-service.js';
+import { downloadMeta, uploadArtifact } from '../services/artifact-service.js';
+import { wsHub } from '../ws/gateway.js';
+
+const pre = async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
+  await authenticateBearer(req, reply);
+};
+
+const ProjectSchema = z
+  .object({
+    name: z.string().min(1).max(200),
+    repo_path: z.string().min(1).max(4096),
+    base_branch: z.string().min(1).max(200),
+    color: z.string().max(20).optional(),
+    description: z.string().max(2000).optional(),
+  })
+  .strict();
+
+const AgentCreateSchema = z
+  .object({
+    name: z.string().min(1).max(200),
+    project_id: z.number().int().min(0),
+    description: z.string().max(2000).optional(),
+    location: z.string().max(100).optional(),
+  })
+  .strict();
+
+const TaskListQuery = z
+  .object({
+    status: z.string().max(32).optional(),
+    project_id: z.coerce.number().int().min(0).optional(),
+    archived: z.coerce.boolean().optional(),
+  })
+  .strict();
+
+function notFound(reply: FastifyReply): void {
+  void reply.code(404).send({ error: 'not_found' });
+}
+
+export async function restRoutes(app: FastifyInstance): Promise<void> {
+  /* ---------- projects ---------- */
+  app.get('/api/projects', { preHandler: pre }, (req) => ({ projects: repo.listProjects(req.server.db, req.user!.id) }));
+
+  app.post('/api/projects', { preHandler: pre }, async (req, reply) => {
+    const parsed = ProjectSchema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
+    const p = repo.createProject(req.server.db, { user_id: req.user!.id, ...parsed.data });
+    return reply.code(201).send({ project: p });
+  });
+
+  app.get<{ Params: { id: string } }>('/api/projects/:id', { preHandler: pre }, (req, reply) => {
+    const id = Number(req.params.id);
+    const p = repo.getProject(req.server.db, id, req.user!.id);
+    if (!p) return notFound(reply);
+    return { project: p };
+  });
+
+  /* ---------- agents ---------- */
+  app.get('/api/agents', { preHandler: pre }, (req) => ({
+    agents: repo.listAgents(req.server.db, req.user!.id).map((a) => ({ ...a, token_hash: undefined })),
+  }));
+
+  app.post('/api/agents', { preHandler: pre }, async (req, reply) => {
+    const parsed = AgentCreateSchema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
+    if (!repo.getProject(req.server.db, parsed.data.project_id, req.user!.id)) return notFound(reply);
+    const { token, hash, mask } = generateAgentToken();
+    const agent = repo.createAgent(req.server.db, {
+      user_id: req.user!.id,
+      project_id: parsed.data.project_id,
+      name: parsed.data.name,
+      description: parsed.data.description ?? null,
+      location: parsed.data.location ?? null,
+      token_hash: hash,
+      key_mask: mask,
+      allowed_workdirs: [],
+      max_concurrency: 1,
+    });
+    repo.insertAuditLog(req.server.db, { actor_id: req.user!.id, actor_type: 'user', action: 'agent_create', target: String(agent.id), ip: req.ip });
+    // token 仅创建时一次性返回（v2.2 定案：不存储可逆副本）
+    return reply.code(201).send({ agent: { ...agent, token_hash: undefined }, token });
+  });
+
+  app.delete<{ Params: { id: string } }>('/api/agents/:id', { preHandler: pre }, async (req, reply) => {
+    const db = req.server.db;
+    const id = Number(req.params.id);
+    const agent = repo.getAgentById(db, id);
+    if (!agent || agent.user_id !== req.user!.id) return notFound(reply);
+    const tasks = db
+      .prepare("SELECT id, user_id, public_id, status FROM tasks WHERE agent_id = ? AND status IN ('running','waiting_confirm','assigned')")
+      .all(id) as Array<{ id: number; user_id: number; public_id: string; status: string }>;
+    for (const t of tasks) {
+      repo.updateTaskStatus(db, t.id, t.user_id, [t.status], 'interrupted');
+      wsHub.pushUser(t.user_id, { type: 'task.status', task_id: t.public_id, status: 'interrupted' });
+    }
+    // FK 悬空防护：先解除任务引用再删 agent
+    db.prepare('UPDATE tasks SET agent_id = NULL WHERE agent_id = ?').run(id);
+    db.prepare('DELETE FROM agents WHERE id = ?').run(id);
+    repo.insertAuditLog(db, { actor_id: req.user!.id, actor_type: 'user', action: 'agent_delete', target: String(id), ip: req.ip });
+    return reply.code(204).send();
+  });
+
+  /* ---------- tasks ---------- */
+  app.get('/api/tasks', { preHandler: pre }, (req) => {
+    const parsed = TaskListQuery.safeParse(req.query);
+    if (!parsed.success) return { tasks: [] };
+    return { tasks: repo.listTasks(req.server.db, req.user!.id, parsed.data) };
+  });
+
+  app.post('/api/tasks', { preHandler: pre }, async (req, reply) => {
+    const parsed = CreateTaskRequestSchema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
+    const res = taskService.createTaskForUser(req.server.db, req.user!.id, parsed.data);
+    if (!res.ok) {
+      return reply.code(res.code === 'source_not_found' || res.code === 'project_not_found' ? 404 : 400).send({ error: res.code });
+    }
+    return reply.code(201).send({ task: res.task });
+  });
+
+  app.get<{ Params: { publicId: string } }>('/api/tasks/:publicId', { preHandler: pre }, (req, reply) => {
+    const task = repo.getTaskByPublicId(req.server.db, req.params.publicId);
+    if (!task || task.user_id !== req.user!.id) return notFound(reply);
+    const tail = req.server.db
+      .prepare('SELECT * FROM messages WHERE task_id = ? ORDER BY id DESC LIMIT 50')
+      .all(task.id) as unknown[];
+    return { task, messages: tail.reverse(), artifacts: repo.listArtifacts(req.server.db, task.id) };
+  });
+
+  app.post<{ Params: { publicId: string } }>('/api/tasks/:publicId/cancel', { preHandler: pre }, async (req, reply) => {
+    const res = taskService.cancelTask(req.server.db, req.params.publicId, req.user!.id);
+    if (!res.ok) return reply.code(res.code === 'not_found' ? 404 : 409).send({ error: res.code });
+    if (res.wasRunning && res.agent_id && wsHub.agentConnected(res.agent_id)) {
+      wsHub.agentSend(res.agent_id, { type: 'cancel', task_id: req.params.publicId });
+    }
+    return { wasRunning: res.wasRunning };
+  });
+
+  app.post<{ Params: { publicId: string } }>('/api/tasks/:publicId/requeue', { preHandler: pre }, async (req, reply) => {
+    const res = taskService.requeueTask(req.server.db, req.params.publicId, req.user!.id);
+    if (!res.ok) return reply.code(res.code === 'not_found' ? 404 : 409).send({ error: res.code });
+    return { ok: true };
+  });
+
+  app.post<{ Params: { publicId: string }; Body: unknown }>('/api/tasks/:publicId/followup', { preHandler: pre }, async (req, reply) => {
+    const src = repo.getTaskByPublicId(req.server.db, req.params.publicId);
+    if (!src || src.user_id !== req.user!.id) return notFound(reply);
+    const body = z.object({ title: z.string().max(500).optional(), description: z.string().max(TEXT_MAX).optional() }).safeParse(req.body ?? {});
+    if (!body.success) return reply.code(400).send({ error: 'invalid_request' });
+    const res = taskService.createTaskForUser(req.server.db, req.user!.id, {
+      project_id: src.project_id,
+      title: body.data.title ?? `接续 ${src.public_id}`,
+      description: body.data.description ?? null,
+      followup_of: src.public_id,
+    });
+    if (!res.ok) return reply.code(400).send({ error: res.code });
+    return reply.code(201).send({ task: res.task });
+  });
+
+  app.post<{ Params: { publicId: string }; Body: unknown }>('/api/tasks/:publicId/messages', { preHandler: pre }, async (req, reply) => {
+    const parsed = MessageReplySchema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
+    const db = req.server.db;
+    const task = repo.getTaskByPublicId(db, req.params.publicId);
+    if (!task || task.user_id !== req.user!.id) return notFound(reply);
+    if (task.status === 'waiting_confirm') {
+      const q = db
+        .prepare("SELECT id, meta_json FROM messages WHERE task_id = ? AND kind = 'question' ORDER BY id DESC LIMIT 5")
+        .all(task.id) as Array<{ id: number; meta_json: string | null }>;
+      const unanswered = q.find((m) => !m.meta_json || !(JSON.parse(m.meta_json) as { answered?: boolean }).answered);
+      if (unanswered) {
+        const res = taskService.answerQuestion(db, task.public_id, req.user!.id, unanswered.id, parsed.data.option ?? parsed.data.content);
+        if (res.ok) {
+          wsHub.pushUser(task.user_id, { type: 'task.status', task_id: task.public_id, status: 'running' });
+          return { answered: true };
+        }
+        return reply.code(409).send({ error: res.code });
+      }
+    }
+    const message = repo.insertMessage(db, {
+      task_id: task.id,
+      author_type: 'user',
+      author_id: req.user!.id,
+      kind: 'comment',
+      content: parsed.data.content,
+      options: null,
+      meta: null,
+    });
+    wsHub.pushUser(task.user_id, { type: 'task.message', task_id: task.public_id, message });
+    return reply.code(201).send({ message });
+  });
+
+  app.get<{ Params: { publicId: string }; Querystring: { after?: string; limit?: string } }>('/api/tasks/:publicId/messages', { preHandler: pre }, (req, reply) => {
+    const task = repo.getTaskByPublicId(req.server.db, req.params.publicId);
+    if (!task || task.user_id !== req.user!.id) return notFound(reply);
+    return repo.listMessages(req.server.db, task.id, req.query.after ? Number(req.query.after) : -1, req.query.limit ? Number(req.query.limit) : 50);
+  });
+
+  app.get<{ Params: { publicId: string }; Querystring: { after_seq?: string } }>('/api/tasks/:publicId/events', { preHandler: pre }, (req, reply) => {
+    const task = repo.getTaskByPublicId(req.server.db, req.params.publicId);
+    if (!task || task.user_id !== req.user!.id) return notFound(reply);
+    return { events: taskService.listEventsAfter(req.server.db, task.public_id, req.query.after_seq ? Number(req.query.after_seq) : -1) };
+  });
+
+  /* ---------- artifacts ---------- */
+  app.get<{ Querystring: { task_id?: string } }>('/api/artifacts', { preHandler: pre }, (req, reply) => {
+    const task = repo.getTaskByPublicId(req.server.db, req.query.task_id ?? '');
+    if (!task || task.user_id !== req.user!.id) return notFound(reply);
+    return { artifacts: repo.listArtifacts(req.server.db, task.id) };
+  });
+
+  app.get<{ Params: { id: string } }>('/api/artifacts/:id', { preHandler: pre }, async (req, reply) => {
+    const row = req.server.db
+      .prepare('SELECT * FROM artifacts WHERE id = ? AND user_id = ?')
+      .get(Number(req.params.id), req.user!.id) as ArtifactRow | undefined;
+    if (!row) return notFound(reply);
+    const buf = await readFile(join(req.server.dataDir, row.storage_path));
+    const meta = downloadMeta(row);
+    return reply
+      .header('Content-Type', meta.contentType)
+      .header('Content-Disposition', `${meta.disposition}; filename*=UTF-8''${encodeURIComponent(row.filename)}`)
+      .header('X-Content-Type-Options', 'nosniff')
+      .send(buf);
+  });
+
+  /* ---------- agent 产物上传（X-Agent-Key + multipart） ---------- */
+  app.post('/api/agent/artifacts', async (req, reply) => {
+    const match = /^Bearer (.+)$/.exec(String(req.headers['x-agent-key'] ?? ''));
+    const agent = match ? repo.getAgentByTokenHash(req.server.db, hashAgentToken(match[1])) : null;
+    if (!agent) return reply.code(401).send({ error: 'unauthorized' });
+    let fileBuf: Buffer | null = null;
+    let filename = 'artifact';
+    const fields: Record<string, string> = {};
+    for await (const part of req.parts()) {
+      if (part.type === 'file') {
+        const chunks: Buffer[] = [];
+        for await (const chunk of part.file) chunks.push(chunk as Buffer);
+        fileBuf = Buffer.concat(chunks);
+        filename = part.filename;
+      } else {
+        fields[String(part.fieldname)] = String(part.value);
+      }
+    }
+    if (!fileBuf) return reply.code(400).send({ error: 'invalid_request' });
+    if (fileBuf.length > LIMITS.ATTACHMENT_MAX_BYTES) return reply.code(413).send({ error: 'size_exceeded' });
+    const taskId = fields.task_id ?? '';
+    const kind = fields.kind ?? 'other';
+    const title = fields.title ?? null;
+    const task = repo.getTaskByPublicId(req.server.db, taskId);
+    if (!task || task.user_id !== agent.user_id || task.agent_id !== agent.id) return reply.code(403).send({ error: 'forbidden' });
+    const res = uploadArtifact(req.server.db, { task_public_id: taskId, user_id: agent.user_id, filename, kind, buf: fileBuf });
+    if (!res.ok) return reply.code(res.code === 'quota_exceeded' ? 429 : 400).send({ error: res.code });
+    const target = join(req.server.dataDir, res.artifact.storage_path);
+    await mkdir(join(target, '..'), { recursive: true });
+    await writeFile(target, fileBuf);
+    if (title) req.server.db.prepare('UPDATE artifacts SET title = ? WHERE id = ?').run(title, res.artifact.id);
+    return reply.code(201).send({ artifact: res.artifact, duplicate: res.duplicate ?? false });
+  });
+
+  /* ---------- schedules ---------- */
+  app.get('/api/schedules', { preHandler: pre }, (req) => ({ schedules: repo.listSchedules(req.server.db, req.user!.id) }));
+
+  app.post('/api/schedules', { preHandler: pre }, async (req, reply) => {
+    const parsed = ScheduleRequestSchema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
+    if (!repo.getProject(req.server.db, parsed.data.project_id, req.user!.id)) return notFound(reply);
+    if (parsed.data.agent_id !== undefined && parsed.data.agent_id !== null) {
+      const agent = repo.getAgentById(req.server.db, parsed.data.agent_id);
+      if (!agent || agent.user_id !== req.user!.id) return notFound(reply);
+    }
+    if (!cron.validate(parsed.data.cron)) return reply.code(400).send({ error: 'invalid_cron' });
+    const s = repo.createSchedule(req.server.db, { user_id: req.user!.id, ...parsed.data, agent_id: parsed.data.agent_id ?? null, enabled: 1 } as CreateScheduleInput);
+    return reply.code(201).send({ schedule: s });
+  });
+
+  app.put<{ Params: { id: string } }>('/api/schedules/:id', { preHandler: pre }, async (req, reply) => {
+    const db = req.server.db;
+    const id = Number(req.params.id);
+    const existing = db.prepare('SELECT * FROM schedules WHERE id = ? AND user_id = ?').get(id, req.user!.id) as ScheduleRow | undefined;
+    if (!existing) return notFound(reply);
+    const parsed = ScheduleRequestSchema.partial().extend({ enabled: z.boolean().optional() }).safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
+    if (parsed.data.cron && !cron.validate(parsed.data.cron)) return reply.code(400).send({ error: 'invalid_cron' });
+    db.prepare(
+      'UPDATE schedules SET name = ?, cron = ?, timezone = ?, prompt_template = ?, project_id = ?, agent_id = ?, enabled = ? WHERE id = ?',
+    ).run(
+      parsed.data.name ?? existing.name,
+      parsed.data.cron ?? existing.cron,
+      parsed.data.timezone ?? existing.timezone,
+      parsed.data.prompt_template ?? existing.prompt_template,
+      parsed.data.project_id ?? existing.project_id,
+      parsed.data.agent_id === undefined ? existing.agent_id : parsed.data.agent_id,
+      parsed.data.enabled === undefined ? existing.enabled : parsed.data.enabled ? 1 : 0,
+      id,
+    );
+    return { schedule: db.prepare('SELECT * FROM schedules WHERE id = ?').get(id) };
+  });
+
+  app.delete<{ Params: { id: string } }>('/api/schedules/:id', { preHandler: pre }, (req, reply) => {
+    const info = req.server.db.prepare('DELETE FROM schedules WHERE id = ? AND user_id = ?').run(Number(req.params.id), req.user!.id);
+    if (info.changes === 0) return notFound(reply);
+    return reply.code(204).send();
+  });
+
+  /* ---------- 微信小程序预留（契约占位） ---------- */
+  app.post('/api/auth/wechat', async (_req, reply) => reply.code(501).send({ error: 'not_implemented' }));
+  app.post('/api/auth/wechat/bind', async (_req, reply) => reply.code(501).send({ error: 'not_implemented' }));
+}
+
+export type { ScheduleRow };
