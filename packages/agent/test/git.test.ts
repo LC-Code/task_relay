@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { readdirSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { captureChanges, commitAndPush } from '../src/git.js';
+import { captureBaseline, captureChanges, commitAndPush } from '../src/git.js';
 
 let dir: string;
 
@@ -43,6 +44,118 @@ describe('captureChanges（含 untracked 新文件）', () => {
   it('无变更时 diff 为空', async () => {
     const snap = await captureChanges(dir);
     expect(snap!.diff).toBe('');
+  });
+
+  it('内部 .taskrelay/ 工件不进快照（architecture：快照裁定排除 .taskrelay/）', async () => {
+    mkdirSync(join(dir, '.taskrelay'), { recursive: true });
+    writeFileSync(join(dir, '.taskrelay', 'workdir.lock'), '12345');
+    writeFileSync(join(dir, 'new-file.txt'), 'brand new');
+    const snap = await captureChanges(dir);
+    expect(snap!.diff).toContain('new-file.txt');
+    expect(snap!.diff).not.toContain('workdir.lock');
+    expect(snap!.diff).not.toContain('.taskrelay');
+  });
+});
+
+describe('基线裁定（captureBaseline → captureChanges(dir, baseline)）', () => {
+  it('任务中由执行器提交的变更进 diff（回归：旧裁定 git diff HEAD 漏掉已提交变更）', async () => {
+    // Arrange：执行前基线；任务把修改提交进 HEAD（工作树随之干净）
+    const baseline = await captureBaseline(dir);
+    expect(baseline).toMatch(/^[0-9a-f]{40}$/);
+    writeFileSync(join(dir, 'a.txt'), 'v2-by-task');
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-m', 'task change');
+    // Act
+    const snap = await captureChanges(dir, baseline);
+    // Assert：已提交变更仍出现在成果 diff
+    expect(snap!.diff).toContain('a.txt');
+    expect(snap!.diff).toContain('v2-by-task');
+  });
+
+  it('执行前已有的未提交变更不进成果（回归：成果区显示工作区当前全部脏变更）', async () => {
+    // Arrange：任务开始前工作区已脏（用户/其他会话 WIP）
+    writeFileSync(join(dir, 'x.txt'), 'pre-existing-wip');
+    const baseline = await captureBaseline(dir);
+    // Act：任务只改 a.txt
+    writeFileSync(join(dir, 'a.txt'), 'v2-by-task');
+    const snap = await captureChanges(dir, baseline);
+    // Assert：仅任务变更进 diff，既有 WIP 被排除
+    expect(snap!.diff).toContain('v2-by-task');
+    expect(snap!.diff).not.toContain('x.txt');
+    expect(snap!.diff).not.toContain('pre-existing-wip');
+  });
+
+  it('untracked 新文件进 diff；基线时存在、任务中删除的 untracked 文件记删除', async () => {
+    // Arrange
+    writeFileSync(join(dir, 'scratch.txt'), 'temp-content');
+    const baseline = await captureBaseline(dir); // scratch.txt（untracked）入基线树
+    // Act：新增 untracked 文件；删除 scratch.txt
+    writeFileSync(join(dir, 'new-file.txt'), 'brand new');
+    rmSync(join(dir, 'scratch.txt'));
+    const snap = await captureChanges(dir, baseline);
+    // Assert
+    expect(snap!.diff).toContain('new-file.txt');
+    expect(snap!.diff).toContain('brand new');
+    expect(snap!.diff).toContain('scratch.txt');
+    expect(snap!.diff).toContain('-temp-content');
+  });
+
+  it('内部 .taskrelay/ 工件不进基线裁定', async () => {
+    // Arrange
+    const baseline = await captureBaseline(dir);
+    // Act：任务期间 .taskrelay/ 内部工件出现（旧版锁文件落 workdir 场景）
+    mkdirSync(join(dir, '.taskrelay'), { recursive: true });
+    writeFileSync(join(dir, '.taskrelay', 'workdir.lock'), '12345');
+    writeFileSync(join(dir, 'new-file.txt'), 'brand new');
+    const snap = await captureChanges(dir, baseline);
+    // Assert
+    expect(snap!.diff).toContain('new-file.txt');
+    expect(snap!.diff).not.toContain('.taskrelay');
+    expect(snap!.diff).not.toContain('workdir.lock');
+  });
+
+  it('不触碰真实 index/工作树（临时索引快照），用毕清理', async () => {
+    // Arrange：脏工作区（未暂存）
+    writeFileSync(join(dir, 'a.txt'), 'dirty-wip');
+    const before = git(dir, 'status', '--porcelain');
+    // Act
+    await captureBaseline(dir);
+    // Assert：git 状态原样（未被 add/stash），.git 内无残留临时索引
+    expect(git(dir, 'status', '--porcelain')).toBe(before);
+    expect(before).toContain(' M a.txt');
+    const gitDir = join(dir, '.git');
+    expect(readdirSync(gitDir).filter((f) => f.startsWith('taskrelay-snap-'))).toEqual([]);
+  });
+
+  it('无变更时基线 diff 为空', async () => {
+    const baseline = await captureBaseline(dir);
+    const snap = await captureChanges(dir, baseline);
+    expect(snap!.diff).toBe('');
+  });
+
+  it('非 git 目录返回 null；空仓库（无提交）也可用', async () => {
+    const plain = mkdtempSync(join(tmpdir(), 'tr-plain-'));
+    expect(await captureBaseline(plain)).toBeNull();
+    rmSync(plain, { recursive: true, force: true });
+
+    const bare = mkdtempSync(join(tmpdir(), 'tr-bare-'));
+    git(bare, 'init', '-b', 'main');
+    git(bare, 'config', 'user.email', 't@b.co');
+    git(bare, 'config', 'user.name', 't');
+    const emptyBaseline = await captureBaseline(bare);
+    expect(emptyBaseline).toMatch(/^[0-9a-f]{40}$/); // 空树
+    writeFileSync(join(bare, 'f.txt'), 'hello');
+    const snap = await captureChanges(bare, emptyBaseline);
+    expect(snap!.diff).toContain('f.txt'); // 旧路径 git diff HEAD 在空仓库会 fatal
+    rmSync(bare, { recursive: true, force: true });
+  });
+
+  it('未传基线 → 回退 legacy 裁定（git diff HEAD + untracked）', async () => {
+    writeFileSync(join(dir, 'a.txt'), 'v2');
+    writeFileSync(join(dir, 'new-file.txt'), 'brand new');
+    const snap = await captureChanges(dir);
+    expect(snap!.diff).toContain('v2');
+    expect(snap!.diff).toContain('new-file.txt');
   });
 });
 

@@ -6,8 +6,8 @@ import { query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
 import { assertWorkdirAllowed, loadConfig } from './config.js';
 import { AgentConnection, type Transport } from './ws-client.js';
 import { runTask, type AssignFrame, type RunnerDeps } from './runner.js';
-import { captureChanges, commitAndPush } from './git.js';
-import { WorkdirLock, ensureLockDir } from './queue.js';
+import { captureBaseline, captureChanges, commitAndPush } from './git.js';
+import { WorkdirLock } from './queue.js';
 import { uploadArtifactFile } from './uploader.js';
 import { cliQuery, resolveClaudeCli } from './cli-executor.js';
 import { downloadTaskImages } from './attachments.js';
@@ -48,6 +48,8 @@ async function main(): Promise<void> {
   const activeSessions = new Map<string, string>();
   const activeWorkdirs = new Map<string, string>();
   const aborts = new Map<string, AbortController>();
+  /** task_id → 执行前基线树 sha（成果裁定基线）；跨 run 记忆化——question→answer 接续复用原任务基线；终态帧删除 */
+  const activeBaselines = new Map<string, string | null>();
 
   const followups = async (publicId: string, items: Array<{ title: string; description?: string }>): Promise<void> => {
     const r = await fetch(`${httpBase}/api/agent/tasks/${publicId}/followups`, {
@@ -90,6 +92,10 @@ async function main(): Promise<void> {
     },
     followups,
     captureChanges,
+    captureBaseline: async (workdir) => {
+      if (!activeBaselines.has(taskId)) activeBaselines.set(taskId, await captureBaseline(workdir));
+      return activeBaselines.get(taskId) ?? null;
+    },
     commitAndPush,
     uploadArtifact: (input) => uploadArtifactFile({ hubHttpBase: httpBase, agentToken: cfg.agent_token }, input),
     sdkOptions: {
@@ -143,7 +149,6 @@ async function main(): Promise<void> {
           conn.send({ type: 'fail', task_id: assign.task_id, reason: 'workdir_not_allowed' });
           return;
         }
-        ensureLockDir(assign.workdir);
         const lock = new WorkdirLock(assign.workdir);
         if (!lock.tryAcquire()) {
           conn.send({ type: 'ignored', task_id: assign.task_id, reason: 'already_running' });
@@ -174,6 +179,8 @@ async function main(): Promise<void> {
                 conn.send({ ...f, permission_mode: cfg.permission_mode }); // N5 审计快照
                 return;
               }
+              // 终态帧 → 清理基线记忆（question 非终态，保留给 answer 接续复用）
+              if (f.type === 'complete' || f.type === 'fail' || f.type === 'cancelled_ack') activeBaselines.delete(String(f.task_id));
               conn.send(f);
             },
           },
@@ -196,7 +203,12 @@ async function main(): Promise<void> {
         }
         const content = String(frame.option ?? frame.content ?? '');
         void runTask(
-          { send: (f) => conn.send(f) },
+          {
+            send: (f) => {
+              if (f.type === 'complete' || f.type === 'fail' || f.type === 'cancelled_ack') activeBaselines.delete(String(f.task_id));
+              conn.send(f);
+            },
+          },
           {
             task_id: taskId,
             prompt: content,

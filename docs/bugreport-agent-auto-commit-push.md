@@ -57,3 +57,11 @@ T-1 创建时未被派发的直接原因是 **Hub 把活连接误判 offline**�
 - Agent #1：用户级安装（~/.taskrelay-agent + ~/.taskrelay/config.json 0600 + anthropic.env 0600 含 Qwen 网关 8 变量，进程级作用域，全局 ~/.claude/settings.json 未动）；**已装 dist 仍为 22:11 镜像构建**（§6 第 2 步重装未做）；单元 **disabled + inactive**（22:37 移除自启）；Hub 视图 offline（停机所致，非故障）。
 - Hub/Web 容器：**22:32:34 重建**镜像运行中（healthy）——已含 §5 看门狗补丁（随工作树入镜像），不含 §4 修复。
 - 仓库：HEAD=2a19c81；未提交 = 修复会话 WIP（gateway/scan/AgentsPage+test）+ 本会话 §5 补丁；无任务产生的提交。
+
+## 8. 结案追记（2026-12-21 01:20 CST，T-26「自动提交幻觉」执行会话）
+
+- **§6 恢复已执行**：01:10 hub/web 镜像重建、agent 重装、单元 enable+start。§4 修复（aa51428）生产验证：T-20 以来任务 DB `auto_commit_push=0`，仓库**零 `taskrelay:` 提交**——旗标生效，本报告主 bug 关闭。
+- **新缺陷（用户「自动提交幻觉」的实际来源）**：T-20/22/23/24 的 diff_snapshot 只含内部锁文件 `.taskrelay/workdir.lock`（其余变更已被执行器在任务中自行提交，如 T-24 事件日志自述 "Checking past commit style, then committing" → 7b2a9e5），成果区因此看似「系统自动提交了」。两个实现缺口：① 锁文件写入项目 workdir（queue.ts 旧 L14），污染 git status 与每个任务的快照；② `captureChanges` 未实现 architecture §5「快照裁定排除 `.taskrelay/`」条款。
+- **已修复（未提交，待审/随 T-27 提交）**：锁迁 `~/.taskrelay/locks/<sha256(workdir)前16hex>.lock`（queue.ts 重写，`ensureLockDir` 移除，顺带修旧实现 ENOENT 分支无限递归隐患）；git.ts 快照排除 `.taskrelay/`；cli.ts 调用点；architecture.md §5 并发句同步；queue.test.ts 重写 + git.test.ts 新增（agent 72/72 绿，tsc -b 净）。dist 已同步 `~/.taskrelay-agent`；**agent 未重启**（重启会打断在飞任务）——本任务结束后 `systemctl --user restart taskrelay-agent` 生效。
+- **语义澄清（非缺陷）**：auto_commit_push 只管 runner 任务后 `taskrelay:` 兜底提交+push，不约束执行器 LLM 任务中自行 `git commit`（T-27「提交工作区代码」正依赖该行为）。architecture L175「开关状态写 prompt」未实现；是否对执行器加显式提交约束留用户决策。
+- 残留：workspace `.taskrelay/` 目录在本任务锁释放后为空目录（git 不可见，可手动删）；agent 重启后锁不再落 workdir。

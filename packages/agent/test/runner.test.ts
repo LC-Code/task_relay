@@ -175,6 +175,50 @@ describe('runTask（SDK 封装：started/事件/标记/complete）', () => {
   });
 });
 
+describe('基线快照接线（成果对版修复：执行前基线 → 执行后基线裁定）', () => {
+  it('captureBaseline 先于 query 执行，其结果传给 captureChanges', async () => {
+    const order: string[] = [];
+    const deps = makeDeps({
+      query: (async function* () {
+        order.push('query');
+        yield { type: 'system', subtype: 'init', session_id: 'sid-1' };
+        yield resultMsg();
+      }) as unknown as RunnerDeps['query'],
+      captureBaseline: vi.fn(async () => {
+        order.push('baseline');
+        return 'tree-sha-1';
+      }),
+      captureChanges: vi.fn(async () => {
+        order.push('capture');
+        return { diff: '', commits: [] };
+      }),
+    });
+    await runTask(conn(deps), assign, deps);
+    expect(order).toEqual(['baseline', 'query', 'capture']);
+    expect(deps.captureChanges).toHaveBeenCalledWith(assign.workdir, 'tree-sha-1');
+    expect(deps.sent.find((f) => f.type === 'complete')).toBeTruthy();
+  });
+
+  it('无 captureBaseline 依赖 → captureChanges 收 null（legacy 裁定回退）', async () => {
+    const deps = makeDeps({ captureChanges: vi.fn(async () => ({ diff: '', commits: [] })) });
+    await runTask(conn(deps), assign, deps);
+    expect(deps.captureChanges).toHaveBeenCalledWith(assign.workdir, null);
+  });
+
+  it('captureBaseline 抛错 → 不阻断执行，降级 null 基线仍落 complete', async () => {
+    const deps = makeDeps({
+      captureBaseline: vi.fn(async () => {
+        throw new Error('git gone');
+      }),
+      captureChanges: vi.fn(async () => ({ diff: '', commits: [] })),
+    });
+    await runTask(conn(deps), assign, deps);
+    expect(deps.captureChanges).toHaveBeenCalledWith(assign.workdir, null);
+    expect(deps.sent.find((f) => f.type === 'complete')).toBeTruthy();
+    expect(deps.sent.find((f) => f.type === 'fail')).toBeUndefined();
+  });
+});
+
 describe('resolveOutcome 与 parseMarkers 联动（runner 语义同源）', () => {
   it('ASK 优先于 SPLIT/FILE', () => {
     const m = parseMarkers('TASK_RELAY_ASK: q\nTASK_RELAY_SPLIT: s :: d\nTASK_RELAY_FILE: /f.png');

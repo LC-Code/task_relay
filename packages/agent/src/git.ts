@@ -1,12 +1,18 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { unlinkSync } from 'node:fs';
+import { join } from 'node:path';
 
 const run = promisify(execFile);
 
 /**
- * 变更捕获与自动提交推送（PRD F6）：
- * 执行前快照裁定由 Hub/runner 约定——captureChanges 返回含 untracked 的 diff；
- * commitAndPush 提交并推送（3 次重试，非快进安全快进）。
+ * 变更捕获与自动提交推送（PRD F6 / architecture §5 快照裁定）：
+ * - 基线裁定（主路径）：执行前 captureBaseline 把工作区快照成 tree 对象（临时索引，
+ *   不触碰工作树/真实 index/HEAD）；执行后 captureChanges(workdir, baseline) 做
+ *   基线树→工作区树的 diff——任务中已提交的变更、未提交变更、untracked 文件全部进
+ *   成果 diff，而执行前既有的未提交变更（用户 WIP 等）不进成果。
+ * - legacy 裁定（回退）：无基线（快照失败/旧调用方）时退回 git diff HEAD + untracked。
+ * - commitAndPush 提交并推送（3 次重试，非快进安全快进）。
  */
 
 export interface ChangeSnapshot {
@@ -16,6 +22,12 @@ export interface ChangeSnapshot {
 
 async function git(cwd: string, args: string[]): Promise<string> {
   const { stdout } = await run('git', args, { cwd, maxBuffer: 16 * 1024 * 1024 });
+  return stdout;
+}
+
+/** 自定义 env 的 git 调用（GIT_INDEX_FILE 临时索引快照用） */
+async function gitWithEnv(cwd: string, args: string[], env: NodeJS.ProcessEnv): Promise<string> {
+  const { stdout } = await run('git', args, { cwd, maxBuffer: 16 * 1024 * 1024, env });
   return stdout;
 }
 
@@ -30,23 +42,71 @@ async function gitSafe(cwd: string, args: string[]): Promise<string> {
   }
 }
 
-/** 含 untracked 新文件的变更 diff（git diff HEAD + untracked 内容以 /dev/null 对比） */
-export async function captureChanges(workdir: string): Promise<ChangeSnapshot | null> {
+/**
+ * 工作区状态 → git tree 对象 sha：临时索引（GIT_INDEX_FILE 落 .git 内，随用随删）
+ * add -A + write-tree；不含 ignored 文件（.gitignore 语义），排除 .taskrelay/
+ * （architecture §5 快照裁定）。非 git 目录/失败返回 null，由调用方降级。
+ */
+async function worktreeTree(workdir: string): Promise<string | null> {
+  let gitDir: string;
+  try {
+    gitDir = (await git(workdir, ['rev-parse', '--absolute-git-dir'])).trim();
+  } catch {
+    return null;
+  }
+  const idxPath = join(gitDir, `taskrelay-snap-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`);
+  const env = { ...process.env, GIT_INDEX_FILE: idxPath };
+  try {
+    await gitWithEnv(workdir, ['add', '-A', '--', '.', ':(exclude).taskrelay'], env);
+    const tree = (await gitWithEnv(workdir, ['write-tree'], env)).trim();
+    return tree.length > 0 ? tree : null;
+  } catch {
+    return null;
+  } finally {
+    try {
+      unlinkSync(idxPath);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+/** 执行前基线快照（architecture §5）：工作区状态 → tree sha；best-effort，失败返回 null */
+export async function captureBaseline(workdir: string): Promise<string | null> {
   try {
     await git(workdir, ['rev-parse', '--git-dir']);
   } catch {
     return null; // 非 git 目录
   }
-  const tracked = await git(workdir, ['diff', 'HEAD']);
-  const untrackedList = await git(workdir, ['ls-files', '--others', '--exclude-standard']);
-  let untrackedDiff = '';
-  for (const file of untrackedList.split('\n').filter((f) => f.length > 0)) {
-    untrackedDiff += await gitSafe(workdir, ['diff', '--no-index', '--', '/dev/null', file]);
+  return worktreeTree(workdir);
+}
+
+/**
+ * 执行后变更快照。传入 baselineTree 时按「基线树 → 当前工作区树」裁定（成果=任务
+ * 进行期间的变更）；否则回退 legacy：git diff HEAD + untracked 内容以 /dev/null 对比。
+ */
+export async function captureChanges(workdir: string, baselineTree?: string | null): Promise<ChangeSnapshot | null> {
+  try {
+    await git(workdir, ['rev-parse', '--git-dir']);
+  } catch {
+    return null; // 非 git 目录
   }
-  const diff = `${tracked}${untrackedDiff}`;
-  const status = await git(workdir, ['status', '--porcelain']);
-  const commits = status.length > 0 ? [] : [];
-  return { diff, commits };
+  let diff: string;
+  if (baselineTree) {
+    const finalTree = await worktreeTree(workdir);
+    // 终态快照失败 → 空 diff（宁可缺成果也不回退 legacy 把既有 WIP 混入）
+    diff = finalTree ? await gitSafe(workdir, ['diff', baselineTree, finalTree]) : '';
+  } else {
+    const tracked = await gitSafe(workdir, ['diff', 'HEAD']); // 空仓库无 HEAD 时降级空串而非 reject
+    const untrackedList = await git(workdir, ['ls-files', '--others', '--exclude-standard']);
+    let untrackedDiff = '';
+    // 快照裁定排除 .taskrelay/（architecture §5）：TaskRelay 内部工件（历史版本锁文件等）不进成果快照
+    for (const file of untrackedList.split('\n').filter((f) => f.length > 0 && !f.startsWith('.taskrelay/'))) {
+      untrackedDiff += await gitSafe(workdir, ['diff', '--no-index', '--', '/dev/null', file]);
+    }
+    diff = `${tracked}${untrackedDiff}`;
+  }
+  return { diff, commits: [] };
 }
 
 /** 执行后提交并推送（best-effort；冲突/权限拒绝停止并留痕由调用方记录线程） */

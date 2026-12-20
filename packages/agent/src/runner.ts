@@ -26,7 +26,10 @@ export interface RunnerDeps {
   /** SDK query 注入点（测试替身）；签名与 @anthropic-ai/claude-agent-sdk query 兼容 */
   query: (options: Record<string, unknown>) => AsyncGenerator<unknown>;
   followups: (publicId: string, items: SplitSpec[]) => Promise<void>;
-  captureChanges: (workdir: string) => Promise<{ diff: string; commits: Array<{ sha: string; message: string }> } | null>;
+  /** 执行后变更快照；传 baselineTree 时按基线→工作区树裁定（成果=任务期间变更），否则 legacy 裁定 */
+  captureChanges: (workdir: string, baselineTree?: string | null) => Promise<{ diff: string; commits: Array<{ sha: string; message: string }> } | null>;
+  /** 执行前基线快照（工作区 → tree sha）；调用方跨 run 记忆化（question→answer 接续复用同一基线）；缺省降级 legacy 裁定 */
+  captureBaseline?: (workdir: string) => Promise<string | null>;
   commitAndPush?: (workdir: string, message: string) => Promise<{ ok: boolean; reason?: string; sha?: string }>;
   /** FILE 标记产物上传（PRD F5）；缺省不上传（测试替身注入） */
   uploadArtifact?: (input: { taskId: string; workdir: string; filePath: string; kind: string }) => Promise<{ ok: boolean; code?: string }>;
@@ -74,6 +77,17 @@ export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: Runne
   });
 
   const iterate = (async () => {
+    // 执行前基线快照（query 启动前；在 timeout race 覆盖范围内）：成果裁定=基线→执行后工作区，
+    // 既有未提交变更不进成果、执行器任务中提交的变更不漏（修复「成果显示工作区当前变更」）
+    let baselineTree: string | null = null;
+    if (deps.captureBaseline) {
+      try {
+        baselineTree = await deps.captureBaseline(assign.workdir);
+      } catch {
+        baselineTree = null; // 快照失败不阻断执行（captureChanges 回退 legacy 裁定）
+      }
+    }
+    if (controller.signal.aborted) return; // 快照期间已取消/超时 → 不再启动执行器
     const stream = deps.query({
       prompt: assign.prompt,
       cwd: assign.workdir,
@@ -117,7 +131,7 @@ export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: Runne
       if (m.type === 'result' && m.subtype === 'success') {
         const markers = parseMarkers(lastAssistantText);
         const outcome = resolveOutcome(markers);
-        const changes = await deps.captureChanges(assign.workdir);
+        const changes = await deps.captureChanges(assign.workdir, baselineTree);
         if (outcome.kind === 'ask') {
           settled = true;
           conn.send({ type: 'question', task_id: assign.task_id, content: outcome.question, options: outcome.options.length >= 2 ? outcome.options : undefined });

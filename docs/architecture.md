@@ -158,8 +158,11 @@ task.created|task.status|task.message|task.event|task.artifact|agent.status|sche
 - **取消/超时**：abortController.abort()（timeout 自 started 起算；waiting_confirm 期间暂停计时）；
   **abort 后无 result→以 abort 定态**；catch 区分 AbortError；迭代器无 result 结束兜底。
 - **abort 提交政策：abort 不触发 auto-commit**；线程记录熔断未提交变更清单。
-- **workdir 洁净检查（执行前）**：git status 非空→auto-stash+线程留痕后继续；stash 冲突→
-  fail{workdir_dirty}；快照裁定排除 `.taskrelay/`。
+- **workdir 裁定（执行前基线快照）**：执行前经**临时索引**（GIT_INDEX_FILE 落 .git 内、随用随删）
+  把工作区快照成 tree 对象——**不触碰工作树/真实 index/HEAD**（原 auto-stash 提案不采纳：侵入用户
+  工作树）；含 untracked（受 .gitignore 约束）、排除 `.taskrelay/`；执行后按**基线树→工作区树**
+  diff 裁定成果：执行前既有未提交变更不进成果、执行器任务中已提交的变更不漏；无基线（快照失败/
+  旧调用方）回退 `git diff HEAD`+untracked。基线按 task_id 记忆化（question→answer 接续复用）。
 - **标记行三层捕获**：①流式=行首完整行+跨 chunk 尾块缓冲，**仅 UI 预警**；②最终输出=状态迁移
   确认（ASK→waiting_confirm+question；SPLIT→followups **先于 complete**，重试 3 次，全失败→
   complete 附 split_failed 警告）；③存档补扫（~/.claude/projects/<cwd编码>/<sid>.jsonl 主链 text；
@@ -170,8 +173,9 @@ task.created|task.status|task.message|task.event|task.artifact|agent.status|sche
 - **resume**：接续主机制=followup+上下文注入；同机 resume 必须同 workdir；
   target_not_found 确定性失败→兜底新开 session 不重试。
 - **并发**：Hub 按 agents.max_concurrency 派发（hello 上报入库）；Agent 侧 per-workdir **文件锁**
-  （跨进程）+pidfile 实例锁；timeout 排队不计。
-- **自动提交推送**：快照裁定（含 untracked，排除 .taskrelay/）→commit→push（3 次重试/非快进合并/
+  （跨进程；锁文件落自管根 `~/.taskrelay/locks/`，按 workdir 路径哈希命名，不写入项目 workdir）
+  +pidfile 实例锁；timeout 排队不计。
+- **自动提交推送**：成果快照（基线裁定，见上）→commit→push（3 次重试/非快进合并/
   冲突留痕）；开关状态写 prompt；提交号/结果记线程。
 - **写入治理**：event_batch 单事务批量写+写队列化（不阻塞事件循环）；task_events 保留策略
   （终态任务 N 天后压缩/归档）；transcripts 保留策略（避开近期 resume 会话）+磁盘水位告警。
