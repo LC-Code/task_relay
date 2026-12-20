@@ -5,11 +5,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 make g+
 COPY package.json package-lock.json ./
 COPY packages/shared/package.json packages/shared/
 COPY packages/hub/package.json packages/hub/
-RUN npm ci --workspace @taskrelay/shared --workspace @taskrelay/hub --include-workspace-root
+COPY packages/agent/package.json packages/agent/
+RUN npm ci --workspace @taskrelay/shared --workspace @taskrelay/hub --workspace @taskrelay/agent --include-workspace-root
 COPY tsconfig.base.json ./
 COPY packages/shared packages/shared
 COPY packages/hub packages/hub
-RUN npm run build -w @taskrelay/shared && npm run build -w @taskrelay/hub
+COPY packages/agent packages/agent
+RUN npm run build -w @taskrelay/shared && npm run build -w @taskrelay/hub && npm run build -w @taskrelay/agent
 
 FROM node:24-bookworm-slim AS runtime
 WORKDIR /app
@@ -20,6 +22,19 @@ COPY --from=builder /app/packages/shared/dist ./packages/shared/dist
 COPY --from=builder /app/packages/shared/package.json ./packages/shared/
 COPY --from=builder /app/packages/hub/dist ./packages/hub/dist
 COPY --from=builder /app/packages/hub/package.json ./packages/hub/
+# ---- 安装产物分发（Agent 接入下发链路）：/install.sh 与 /install/agent-src.tgz，agent token 鉴权 ----
+# tarball 含四 workspace package.json（npm ci 一致性）+ agent/shared 构建产物（目标机免编译）+ systemd 模板
+COPY package.json package-lock.json /tmp/stage/
+COPY packages/web/package.json /tmp/stage/packages/web/
+COPY deploy/systemd /tmp/stage/deploy/systemd/
+COPY deploy/agent-install.mjs /opt/installer/agent-install.mjs
+COPY --from=builder /app/packages/agent/package.json /tmp/stage/packages/agent/
+COPY --from=builder /app/packages/agent/dist /tmp/stage/packages/agent/dist/
+COPY --from=builder /app/packages/hub/package.json /tmp/stage/packages/hub/
+COPY --from=builder /app/packages/shared/package.json /tmp/stage/packages/shared/
+COPY --from=builder /app/packages/shared/dist /tmp/stage/packages/shared/dist/
+RUN mkdir -p /opt/installer && tar -czf /opt/installer/agent-src.tgz -C /tmp/stage . && rm -rf /tmp/stage
+
 RUN mkdir -p /data && chown -R node:node /data
 USER node
 EXPOSE 8080

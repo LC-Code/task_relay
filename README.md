@@ -42,11 +42,18 @@ cd deploy && docker compose up -d --build
 # 前置：Node ≥18.14、ANTHROPIC_API_KEY（或 claude login，无人值守不推荐）
 sudo bash deploy/agent-install.sh --hub wss://your-domain --token tr_xxx --project-id 1 --workdir /home/u/proj
 # 脚本：建专用非 root 用户 → npm ci → 0600 配置 → systemd 单元 → /mnt/c 可读性警告
+# 目标机无仓库时用 hub 下发跨平台 node 安装器（agent token 鉴权；Linux/macOS/Windows 同一代码源）：
+curl -fsSL -H "Authorization: Bearer tr_xxx" http://<hub-host>:8080/install.mjs -o /tmp/agent-install.mjs
+node /tmp/agent-install.mjs --src http://<hub-host>:8080 --hub wss://your-domain --token tr_xxx --project-id 1 --workdir /home/u/proj
+# Linux 加 sudo（root 时建专用用户 + systemd）；macOS 去掉 sudo（当前用户 + launchd）；
+# 自定义监控脚本替代系统自启：追加 --no-service（之后 cron/tmux/自有 supervisor 拉起）；
+# Windows 用 curl.exe 下载 + node 运行（任务计划程序自启），或推荐 WSL2 内走上述 Linux 流程
 ```
 
 ### 3. Web
 浏览器访问 Hub 地址 → 注册（待启用）→ 管理员在「用户管理」启用 → 登录 → 建项目/Agent/任务。
-Agent 管理页创建后**一次性展示 token**（之后仅掩码；重置轮换）。
+Agent 管理页创建/重置时展示明文 token；落库为 AES-256-GCM 密文，属主可在列表「接入」弹窗自动取回
+（加密存储上线前的旧行不可恢复，用「重置」轮换）；重置即轮换旧 Key 失效。
 
 ### 4. 定时任务
 调度管理页建 cron 计划（时区显式配置；DST 语义：不存在时刻跳过/歧义取首次；50s 幂等护栏防双触发）。
@@ -55,6 +62,8 @@ Agent 管理页创建后**一次性展示 token**（之后仅掩码；重置轮�
 
 - **bypassPermissions 不是沙箱**：workdir 白名单只约束目录选择，不限制 Claude 文件/命令访问面；任务仓库内提示注入可读取/外传 Agent 机器凭据。缓解：专用非 root 用户 + 静态 deny 规则 + SDK sandbox 配置 + 容器部署（推荐）+ maxBudgetUsd 熔断。**README 必须随部署分发此节**（PRD F9）。
 - executor 同用户可读资产：ANTHROPIC_API_KEY（env）、agent_token（config 0600）、git 凭据、WSL2 /mnt/c Windows 凭据。
+- agent Key 落库为 AES-256-GCM 密文（密钥派生自 HUB_JWT_SECRET，与 DB 同机为信任边界）；认证校验仍走
+  sha256 哈希。DB+密钥同机泄露=全部 agent Key 泄露；需更强隔离应外接 KMS。取回端点仅属主可访问且留审计（agent_token_reveal）。
 - 传输：生产强制 HTTPS/WSS；测试期 `ws://` 仅允许 loopback（Agent 侧 scheme 强校验）。
 - 备份 runbook：WAL checkpoint 后文件级备份 SQLite + data/ 卷（卷属主 0700）；恢复=停服→拷回→起服。
 - 密钥轮换：HUB_JWT_SECRET 轮换=全员重登；agent token 重置即失效。
