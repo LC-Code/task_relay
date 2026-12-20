@@ -43,7 +43,7 @@ export function scanWatchdog(
       if (now - lastSeen > offlineAfter) {
         db.prepare("UPDATE agents SET status = 'offline' WHERE id = ?").run(agent.id);
         offlineSince.set(agent.id, now);
-        push(agent.user_id, { type: 'agent.status', agent_id: agent.id, status: 'offline', last_seen_at: agent.last_seen_at });
+        push(agent.user_id, { type: 'agent.status', agent_id: String(agent.id), status: 'offline', last_seen_at: agent.last_seen_at });
         offlined.push(agent.id);
       } else {
         offlineSince.delete(agent.id);

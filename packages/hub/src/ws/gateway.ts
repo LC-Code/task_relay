@@ -256,7 +256,9 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
       }
       try {
         // DB 可能已随 app.close 关闭（停机时序）：写失败不影响清理
-        updateAgentHeartbeat(db, agent.id, { status: 'offline', last_seen_at: new Date().toISOString() });
+        const seen = new Date().toISOString();
+        updateAgentHeartbeat(db, agent.id, { status: 'offline', last_seen_at: seen });
+        wsHub.pushUser(agent.user_id, { type: 'agent.status', agent_id: String(agent.id), status: 'offline', last_seen_at: seen });
       } catch {
         /* db closed */
       }
@@ -284,7 +286,9 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
         agentConns.set(agent.id, conn);
         offlineSince.delete(agent.id);
         awaitingTerminal.set(agent.id, new Set());
-        updateAgentHeartbeat(db, agent.id, { status: 'online', last_seen_at: new Date().toISOString() });
+        const seen = new Date().toISOString();
+        updateAgentHeartbeat(db, agent.id, { status: 'online', last_seen_at: seen });
+        wsHub.pushUser(agent.user_id, { type: 'agent.status', agent_id: String(agent.id), status: 'online', last_seen_at: seen });
         updateAgentHello(db, agent.id, {
           allowed_workdirs: hello.data.allowed_workdirs,
           max_concurrency: hello.data.max_concurrency,
@@ -304,6 +308,8 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
       }
       case 'ping':
         send(conn, { type: 'pong' });
+        // ping 即心跳：刷新 last_seen，否则看门狗在 OFFLINE_AFTER_S 后把活连接误判 offline（scan.ts）
+        updateAgentHeartbeat(db, agent.id, { status: 'online', last_seen_at: new Date().toISOString() });
         return;
       case 'started': {
         const taskId = String(frame.task_id);
