@@ -73,6 +73,18 @@ describe('cliQuery（直接 CLI 执行器）', () => {
     expect(argv).toContain('--foo');
   });
 
+  it('预算缺省（默认不限）：不传 --max-budget-usd', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tr-cli-'));
+    const argsFile = join(dir, 'argv.txt');
+    const bin = fakeBinary(
+      dir,
+      `require('node:fs').writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify(process.argv.slice(2))); console.log(${JSON.stringify(NDJSON)});`,
+    );
+    await collect(cliQuery({ prompt: 'p', cwd: dir, binary: bin }));
+    const argv = JSON.parse(readFileSync(argsFile, 'utf8')) as string[];
+    expect(argv).not.toContain('--max-budget-usd');
+  });
+
   it('非零退出且无 result → 抛错带 stderr 尾部（可诊断）', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'tr-cli-'));
     const bin = fakeBinary(dir, `console.error('boom-auth'); process.exit(1);`);

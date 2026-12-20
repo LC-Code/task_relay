@@ -57,6 +57,22 @@ describe('validateConfig / loadConfig', () => {
     expect(validateConfig({ ...base, max_concurrency: 99 }).ok).toBe(false);
   });
 
+  it('max_budget_usd 可选：缺省 = 不限预算；显式值须为正数', () => {
+    const noBudget = { ...base } as Record<string, unknown>;
+    delete noBudget.max_budget_usd;
+    const ok = validateConfig(noBudget);
+    expect(ok.ok).toBe(true);
+    if (ok.ok) expect(ok.config.max_budget_usd).toBeUndefined();
+
+    expect(validateConfig({ ...base, max_budget_usd: 0 }).ok).toBe(false);
+    expect(validateConfig({ ...base, max_budget_usd: -1 }).ok).toBe(false);
+    expect(validateConfig({ ...base, max_budget_usd: '5' }).ok).toBe(false);
+
+    const withBudget = validateConfig({ ...base, max_budget_usd: 12 });
+    expect(withBudget.ok).toBe(true);
+    if (withBudget.ok) expect(withBudget.config.max_budget_usd).toBe(12);
+  });
+
   it('claude_skills/claude_plugins/claude_mcp 透传与校验', () => {
     const ok = validateConfig({
       ...base,

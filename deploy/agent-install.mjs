@@ -84,7 +84,6 @@ export function buildConfig({ hub, token, projectId, workdir, claudeSettings = '
     max_concurrency: 1,
     permission_mode: permissionMode || 'bypass',
     task_timeout_s: 3600,
-    max_budget_usd: 5.0,
   };
   if (claudeSettings) cfg.claude_settings_file = claudeSettings;
   if (claudeSettingsManaged) cfg.claude_settings_managed = true;

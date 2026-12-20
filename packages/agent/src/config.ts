@@ -14,7 +14,8 @@ export interface AgentConfig {
   max_concurrency: number;
   permission_mode: 'bypass' | 'dontAsk' | 'acceptEdits';
   task_timeout_s: number;
-  max_budget_usd: number;
+  /** 单任务预算上限（USD）；缺省 = 不限预算（不向执行器传 --max-budget-usd）。显式设置时须为正数 */
+  max_budget_usd?: number;
   sandbox_enabled?: boolean;
   /** 自定义 Claude 配置源文件（如 setting-qwen.json）；cli 启动时物化到 ~/.claude/settings.json */
   claude_settings_file?: string;
@@ -73,7 +74,9 @@ export function validateConfig(raw: unknown, env: ValidateEnv = {}): ValidateRes
   if (typeof c.max_concurrency !== 'number' || c.max_concurrency < 1 || c.max_concurrency > 8) errors.push('max_concurrency');
   if (typeof c.permission_mode !== 'string' || !(PERMISSION_MODES as readonly string[]).includes(c.permission_mode)) errors.push('permission_mode');
   if (typeof c.task_timeout_s !== 'number' || c.task_timeout_s <= 0) errors.push('task_timeout_s');
-  if (typeof c.max_budget_usd !== 'number' || c.max_budget_usd < 0) errors.push('max_budget_usd');
+  if (c.max_budget_usd !== undefined && (typeof c.max_budget_usd !== 'number' || c.max_budget_usd <= 0)) {
+    errors.push('max_budget_usd');
+  }
   if (c.claude_settings_file !== undefined && (typeof c.claude_settings_file !== 'string' || c.claude_settings_file.length === 0)) {
     errors.push('claude_settings_file');
   }
@@ -117,7 +120,7 @@ export function validateConfig(raw: unknown, env: ValidateEnv = {}): ValidateRes
       max_concurrency: c.max_concurrency as number,
       permission_mode: c.permission_mode as AgentConfig['permission_mode'],
       task_timeout_s: c.task_timeout_s as number,
-      max_budget_usd: c.max_budget_usd as number,
+      max_budget_usd: typeof c.max_budget_usd === 'number' ? c.max_budget_usd : undefined,
       sandbox_enabled: c.sandbox_enabled === true,
       claude_settings_file: typeof c.claude_settings_file === 'string' ? c.claude_settings_file : undefined,
       claude_skills: c.claude_skills as AgentConfig['claude_skills'],

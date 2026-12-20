@@ -55,6 +55,7 @@ describe('agent-install.mjs', () => {
     const c = buildConfig({ hub: 'ws://h', token: 'tr_x', projectId: 1, workdir: '/home/u/proj' });
     expect(c).toMatchObject({ hub_url: 'ws://h', agent_token: 'tr_x', project_id: 1, allowed_workdirs: ['/home/u'], permission_mode: 'bypass' });
     expect(c).not.toHaveProperty('claude_settings_file');
+    expect(c).not.toHaveProperty('max_budget_usd'); // 缺省不限预算：不再写死 5.0
   });
 
   it('--env-file 物化 anthropic.env（0600）；源缺失 no-op', () => {
