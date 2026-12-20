@@ -11,6 +11,28 @@ export interface NewTaskDialogProps {
   onCreated: (publicId: string) => void;
   /** 测试注入；缺省模块单例 */
   client?: ApiClient;
+  /** 接续模式：项目锁定源项目 + 接续引用锁定源编号 + 描述预填源任务上下文；提交仍走 createTask(followup_of) */
+  followupSource?: FollowupSourceInfo;
+}
+
+/** 接续源任务（详情页「接续任务」入口传入） */
+export interface FollowupSourceInfo {
+  /** 源任务编号（public_id） */
+  publicId: string;
+  /** 源任务标题 */
+  title: string;
+  /** 源任务描述（工作内容） */
+  description: string | null;
+  /** 源项目 id：接续任务与源任务同项目（表单项目锁定） */
+  projectId: number;
+}
+
+/** 接续模式描述预填：源任务标号 + 任务标题 + 工作内容（源描述；源无描述时省略工作内容块） */
+export function buildFollowupDescription(source: FollowupSourceInfo): string {
+  const lines = [`【源任务】${source.publicId}`, `【任务标题】${source.title}`];
+  const body = source.description?.trim();
+  if (body) lines.push('【工作内容】', body);
+  return lines.join('\n');
 }
 
 /** 对话框内已预上传的图片（previewUrl 为本地 object URL，可能为空——环境不支持预览时回落文件名） */
@@ -24,15 +46,18 @@ interface DialogImage {
  * 新建任务对话框：字段与 CreateTaskRequestSchema 对齐（.strict() → 只发非空键）。
  * 图片：Ctrl+V 粘贴 / 文件选择 → POST /api/uploads 预上传 → 建任务时 image_ids 转写为附件。
  * 优先级：分段按钮行（替代下拉）；timeout/预算不进表单（Agent 机器级配置缺省兜底）。
+ * 接续模式（followupSource）：复用同一表单——项目锁定源项目、接续引用锁定源编号、
+ * 描述预填源任务标号/标题/工作内容（buildFollowupDescription）；提交仍走 createTask(followup_of)。
  */
-export function NewTaskDialog({ projects, onClose, onCreated, client }: NewTaskDialogProps): ReactElement {
+export function NewTaskDialog({ projects, onClose, onCreated, client, followupSource }: NewTaskDialogProps): ReactElement {
   const api = client ?? getDefaultClient();
-  const [projectId, setProjectId] = useState('');
+  const isFollowup = followupSource !== undefined;
+  const [projectId, setProjectId] = useState(followupSource ? String(followupSource.projectId) : '');
   const [title, setTitle] = useState('');
-  const [description, setDescription] = useState('');
+  const [description, setDescription] = useState(followupSource ? buildFollowupDescription(followupSource) : '');
   const [priority, setPriority] = useState('');
   const [autoCommit, setAutoCommit] = useState(false);
-  const [followupOf, setFollowupOf] = useState('');
+  const [followupOf, setFollowupOf] = useState(followupSource?.publicId ?? '');
   const [images, setImages] = useState<DialogImage[]>([]);
   const [uploading, setUploading] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -141,10 +166,16 @@ export function NewTaskDialog({ projects, onClose, onCreated, client }: NewTaskD
   };
 
   return (
-    <Modal testId="new-task-dialog" title="新建任务" onClose={onClose}>
+    <Modal testId={isFollowup ? 'followup-dialog' : 'new-task-dialog'} title={isFollowup ? '接续任务' : '新建任务'} onClose={onClose}>
       <form onSubmit={(e) => void submit(e)} onPaste={onPaste} className="task-form" data-testid="task-form" noValidate>
         <label htmlFor="nt-project">项目</label>
-        <select id="nt-project" data-testid="task-project" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+        <select
+          id="nt-project"
+          data-testid="task-project"
+          value={projectId}
+          disabled={isFollowup}
+          onChange={(e) => setProjectId(e.target.value)}
+        >
           <option value="">选择项目…</option>
           {projects.map((p) => (
             <option key={p.id} value={String(p.id)}>
@@ -211,11 +242,12 @@ export function NewTaskDialog({ projects, onClose, onCreated, client }: NewTaskD
           自动提交推送
         </label>
 
-        <label htmlFor="nt-followup">参考接续任务</label>
+        <label htmlFor="nt-followup">{isFollowup ? '接续来源' : '参考接续任务'}</label>
         <input
           id="nt-followup"
           data-testid="task-followup"
           value={followupOf}
+          disabled={isFollowup}
           onChange={(e) => setFollowupOf(e.target.value)}
           placeholder="来源任务编号，如 T-5"
         />
@@ -232,7 +264,7 @@ export function NewTaskDialog({ projects, onClose, onCreated, client }: NewTaskD
             取消
           </button>
           <button type="submit" data-testid="task-create-submit" disabled={busy}>
-            创建
+            {isFollowup ? '创建接续' : '创建'}
           </button>
         </div>
       </form>

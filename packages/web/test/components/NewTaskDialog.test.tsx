@@ -162,3 +162,71 @@ describe('NewTaskDialog', () => {
     await waitFor(() => expect(screen.getByTestId('new-task-dialog')).toHaveTextContent('invalid_request'));
   });
 });
+
+describe('NewTaskDialog 接续模式', () => {
+  const source = { publicId: 'T-1', title: '看板优化', description: '调整泳道布局', projectId: 1 };
+
+  function renderFollowup(): { created: string[]; calls: ReturnType<typeof fakeApi>['calls'] } {
+    const created: string[] = [];
+    const { calls } = fakeApi((call) => {
+      if (call.method === 'POST' && call.path === '/api/tasks') return { status: 201, body: { task: task({ public_id: 'T-2' }) } };
+      return { status: 404, body: { error: 'not_found' } };
+    });
+    render(
+      <NewTaskDialog
+        projects={[project({ id: 1, name: 'proj-a' })]}
+        onClose={() => undefined}
+        onCreated={(id) => created.push(id)}
+        followupSource={source}
+      />,
+    );
+    return { created, calls };
+  }
+
+  it('表单与新建一致 + 描述预填源标号/标题/工作内容；项目与接续引用锁定', () => {
+    renderFollowup();
+    expect(screen.getByTestId('followup-dialog')).toBeInTheDocument();
+    expect(screen.getByLabelText('描述')).toHaveValue('【源任务】T-1\n【任务标题】看板优化\n【工作内容】\n调整泳道布局');
+    const projectSelect = screen.getByLabelText('项目');
+    expect(projectSelect).toBeDisabled();
+    expect(projectSelect).toHaveValue('1');
+    const followupInput = screen.getByTestId('task-followup');
+    expect(followupInput).toBeDisabled();
+    expect(followupInput).toHaveValue('T-1');
+    // 优先级/图片/自动提交等新建表单字段齐全
+    expect(screen.getByTestId('task-priority')).toBeInTheDocument();
+    expect(screen.getByTestId('task-image-pick')).toBeInTheDocument();
+    expect(screen.getByTestId('task-autocommit')).toBeInTheDocument();
+  });
+
+  it('源任务无描述 → 预填省略工作内容块', () => {
+    fakeApi(() => ({ status: 404 }));
+    render(
+      <NewTaskDialog
+        projects={[project()]}
+        onClose={() => undefined}
+        onCreated={() => undefined}
+        followupSource={{ publicId: 'T-1', title: 't', description: null, projectId: 1 }}
+      />,
+    );
+    expect(screen.getByLabelText('描述')).toHaveValue('【源任务】T-1\n【任务标题】t');
+  });
+
+  it('提交 → POST /api/tasks 含 followup_of=源编号 + 锁定项目；按钮文案「创建接续」', async () => {
+    const user = userEvent.setup();
+    const { created, calls } = renderFollowup();
+    const submit = screen.getByTestId('task-create-submit');
+    expect(submit).toHaveTextContent('创建接续');
+    await user.type(screen.getByLabelText('标题'), '继续优化');
+    await user.click(submit);
+    await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.path === '/api/tasks')).toBe(true));
+    expect(calls.find((c) => c.path === '/api/tasks')?.body).toEqual({
+      project_id: 1,
+      title: '继续优化',
+      description: '【源任务】T-1\n【任务标题】看板优化\n【工作内容】\n调整泳道布局',
+      auto_commit_push: false,
+      followup_of: 'T-1',
+    });
+    await waitFor(() => expect(created).toEqual(['T-2']));
+  });
+});

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactElement } from 'react';
+import { useCallback, useEffect, useState, type ReactElement } from 'react';
 import { canCancel, isTerminal, nextStatuses, type TaskStatus } from '@taskrelay/shared';
 import { ApiError } from '../api/client';
 import { PRIORITY_LABELS, STATUS_LABELS } from '../constants';
@@ -9,7 +9,7 @@ import { ArtifactsGallery } from '../components/ArtifactsGallery';
 import { DiffCommitsPanel } from '../components/DiffCommitsPanel';
 import { EventsPanel } from '../components/EventsPanel';
 import { MessageThread } from '../components/MessageThread';
-import { Modal } from '../components/Modal';
+import { NewTaskDialog } from '../components/NewTaskDialog';
 import { StatusTimeline } from '../components/StatusTimeline';
 import { useWsStore } from '../ws/context';
 import { useTaskEvents } from '../ws/useTaskEvents';
@@ -218,50 +218,24 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
       <ArtifactsGallery artifacts={detail.artifacts} client={client} />
       <DiffCommitsPanel task={task} />
 
-      {followupOpen ? <FollowupDialog client={client} publicId={publicId} onClose={() => setFollowupOpen(false)} /> : null}
+      {followupOpen ? (
+        <NewTaskDialog
+          projects={projects}
+          client={client}
+          followupSource={{
+            publicId: task.public_id,
+            title: task.title,
+            description: task.description,
+            projectId: task.project_id,
+          }}
+          onClose={() => setFollowupOpen(false)}
+          onCreated={(newId) => {
+            setFollowupOpen(false);
+            navigate(`#/task/${newId}`);
+          }}
+        />
+      ) : null}
     </div>
-  );
-}
-
-function FollowupDialog({ client, publicId, onClose }: { client: ReturnType<typeof useAuth>['client']; publicId: string; onClose: () => void }): ReactElement {
-  const [title, setTitle] = useState('');
-  const [description, setDescription] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  const submit = async (e: FormEvent): Promise<void> => {
-    e.preventDefault();
-    setBusy(true);
-    try {
-      const t = await client.followupTask(publicId, {
-        title: title.trim() || undefined,
-        description: description.trim() || undefined,
-      });
-      onClose();
-      navigate(`#/task/${t.public_id}`);
-    } catch {
-      /* 保留对话框供修改重试 */
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Modal testId="followup-dialog" title="接续任务" onClose={onClose}>
-      <form onSubmit={(e) => void submit(e)} noValidate>
-        <label htmlFor="fu-title">标题（可选）</label>
-        <input id="fu-title" data-testid="followup-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={500} />
-        <label htmlFor="fu-description">描述（可选）</label>
-        <textarea id="fu-description" data-testid="followup-description" value={description} onChange={(e) => setDescription(e.target.value)} rows={3} />
-        <div className="form-actions">
-          <button type="button" onClick={onClose}>
-            取消
-          </button>
-          <button type="submit" disabled={busy}>
-            创建接续
-          </button>
-        </div>
-      </form>
-    </Modal>
   );
 }
 

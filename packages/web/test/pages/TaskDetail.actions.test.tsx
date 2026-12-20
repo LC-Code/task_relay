@@ -6,7 +6,7 @@ import { AuthProvider } from '../../src/state/auth';
 import { ApiClient } from '../../src/api/client';
 import { SocketProvider } from '../../src/ws/context';
 import { fakeApi, routeTable, type FakeCall, type FakeHandler, type FakeRouteResult } from '../helpers/fakeApi';
-import { artifact, message, task } from '../helpers/fixtures';
+import { artifact, message, project, task } from '../helpers/fixtures';
 
 function renderDetail(routes: FakeHandler) {
   const fa = fakeApi(routes);
@@ -26,6 +26,7 @@ function baseRoutes(over: { task?: Partial<ReturnType<typeof task>>; extra?: (ca
       body: { task: task({ public_id: 'T-1', ...over.task }), messages: [], artifacts: [] },
     },
     'GET /api/tasks/T-1/events': { body: { events: [] } },
+    'GET /api/projects': { body: { projects: [project()] } },
   });
   return (call) => over.extra?.(call) ?? base(call);
 }
@@ -75,19 +76,24 @@ describe('TaskDetailPage 任务操作', () => {
     await waitFor(() => expect(calls.some((c) => c.path === '/api/tasks/T-1/requeue')).toBe(true));
   });
 
-  it('followup → 对话框提交 → POST followup 并跳转新任务', async () => {
+  it('followup → 接续表单预填源上下文（标号/标题/工作内容）→ POST /api/tasks(followup_of) 并跳转', async () => {
     const user = userEvent.setup();
     const routes = baseRoutes({
-      task: { status: 'done' },
-      extra: (c) =>
-        c.path.endsWith('/followup') ? { status: 201, body: { task: task({ public_id: 'T-2', title: '接续 T-1' }) } } : undefined,
+      task: { status: 'done', description: '修登录 bug' },
+      extra: (c) => (c.method === 'POST' && c.path === '/api/tasks' ? { status: 201, body: { task: task({ public_id: 'T-2' }) } } : undefined),
     });
-    renderDetail(routes);
+    const { calls } = renderDetail(routes);
     await user.click(await screen.findByTestId('followup-task'));
     const dialog = await screen.findByTestId('followup-dialog');
-    await user.type(within(dialog).getByTestId('followup-title'), '继续修 bug');
+    // 表单与新建任务一致；描述预填源任务标号/标题/工作内容；项目与接续引用锁定
+    expect(within(dialog).getByTestId('task-description')).toHaveValue('【源任务】T-1\n【任务标题】示例任务\n【工作内容】\n修登录 bug');
+    expect(within(dialog).getByTestId('task-project')).toBeDisabled();
+    expect(within(dialog).getByTestId('task-followup')).toHaveValue('T-1');
+    await user.type(within(dialog).getByTestId('task-title'), '继续修 bug');
     await user.click(within(dialog).getByRole('button', { name: '创建接续' }));
     await waitFor(() => expect(window.location.hash).toBe('#/task/T-2'));
+    const create = calls.find((c) => c.method === 'POST' && c.path === '/api/tasks');
+    expect(create?.body).toMatchObject({ project_id: 1, title: '继续修 bug', followup_of: 'T-1' });
   });
 
   it('requeue 409 → detail-error 提示', async () => {
@@ -101,7 +107,7 @@ describe('TaskDetailPage 任务操作', () => {
     await waitFor(() => expect(screen.getByTestId('detail-error')).toHaveTextContent('当前状态不允许'));
   });
 
-  it('followup 对话框可取消（不跳转、不发请求）', async () => {
+  it('followup 表单可取消（不跳转、不发请求）', async () => {
     const user = userEvent.setup();
     const routes = baseRoutes({ task: { status: 'done' } });
     const { calls } = renderDetail(routes);
@@ -109,18 +115,19 @@ describe('TaskDetailPage 任务操作', () => {
     const dialog = await screen.findByTestId('followup-dialog');
     await user.click(within(dialog).getByRole('button', { name: '取消' }));
     await waitFor(() => expect(screen.queryByTestId('followup-dialog')).toBeNull());
-    expect(calls.some((c) => c.path.endsWith('/followup'))).toBe(false);
+    expect(calls.some((c) => c.method === 'POST' && c.path === '/api/tasks')).toBe(false);
   });
 
-  it('followup 失败（400）→ 对话框保留供重试', async () => {
+  it('followup 创建失败（400）→ 对话框保留供重试', async () => {
     const user = userEvent.setup();
     const routes = baseRoutes({
       task: { status: 'done' },
-      extra: (c) => (c.path.endsWith('/followup') ? { status: 400, body: { error: 'invalid_request' } } : undefined),
+      extra: (c) => (c.method === 'POST' && c.path === '/api/tasks' ? { status: 400, body: { error: 'invalid_request' } } : undefined),
     });
     renderDetail(routes);
     await user.click(await screen.findByTestId('followup-task'));
     const dialog = await screen.findByTestId('followup-dialog');
+    await user.type(within(dialog).getByTestId('task-title'), '重试');
     await user.click(within(dialog).getByRole('button', { name: '创建接续' }));
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.getByTestId('followup-dialog')).toBeInTheDocument();
