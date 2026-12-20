@@ -26,6 +26,8 @@ export interface RunnerDeps {
   commitAndPush?: (workdir: string, message: string) => Promise<{ ok: boolean; reason?: string; sha?: string }>;
   /** FILE 标记产物上传（PRD F5）；缺省不上传（测试替身注入） */
   uploadArtifact?: (input: { taskId: string; workdir: string; filePath: string; kind: string }) => Promise<{ ok: boolean; code?: string }>;
+  /** 机器级 SDK 选项透传（skills/plugins/mcpServers 等，来自 agent config）；并入 query options */
+  sdkOptions?: Record<string, unknown>;
   now?: () => number;
 }
 
@@ -82,9 +84,13 @@ export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: Runne
       allowDangerouslySkipPermissions: assign.permission_mode === 'bypass',
       permissionPrompts: 'none',
       includePartialMessages: true,
+      // 显式三源：用户物化的 ~/.claude/settings.json（claude_settings_file）经 user 源生效
+      settingSources: ['user', 'project', 'local'],
       maxBudgetUsd: assign.max_budget_usd,
       env: minimalEnv(),
       abortController: controller,
+      // 机器级 knob（config：claude_skills/claude_plugins/claude_mcp）透传
+      ...(deps.sdkOptions ?? {}),
     });
     for await (const msg of stream) {
       const m = msg as Record<string, unknown>;

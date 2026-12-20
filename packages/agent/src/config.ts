@@ -16,6 +16,20 @@ export interface AgentConfig {
   task_timeout_s: number;
   max_budget_usd: number;
   sandbox_enabled?: boolean;
+  /** 自定义 Claude 配置源文件（如 setting-qwen.json）；cli 启动时物化到 ~/.claude/settings.json */
+  claude_settings_file?: string;
+  /** SDK skills 选项：'all' 或名单（启用 ~/.claude/skills 与插件 skill） */
+  claude_skills?: 'all' | string[];
+  /** SDK 本地插件目录列表（marketplace 插件指向其安装目录） */
+  claude_plugins?: string[];
+  /** SDK mcpServers 透传表 */
+  claude_mcp?: Record<string, unknown>;
+  /** 指向本地 claude CLI 可执行文件（SDK pathToClaudeCodeExecutable 选项；缺省用 SDK 内置同版本原生 CLI） */
+  claude_executable?: string;
+  /** 追加 CLI 参数（SDK extraArgs 选项） */
+  claude_extra_args?: string[];
+  /** settings 由安装器从中枢生成（claude-root 已就位）；cli 仅传 projectConfigRoot，不再启动时物化 */
+  claude_settings_managed?: boolean;
 }
 
 export function segmentAwareContains(root: string, target: string): boolean {
@@ -56,6 +70,31 @@ export function validateConfig(raw: unknown, env: ValidateEnv = {}): ValidateRes
   if (typeof c.permission_mode !== 'string' || !(PERMISSION_MODES as readonly string[]).includes(c.permission_mode)) errors.push('permission_mode');
   if (typeof c.task_timeout_s !== 'number' || c.task_timeout_s <= 0) errors.push('task_timeout_s');
   if (typeof c.max_budget_usd !== 'number' || c.max_budget_usd < 0) errors.push('max_budget_usd');
+  if (c.claude_settings_file !== undefined && (typeof c.claude_settings_file !== 'string' || c.claude_settings_file.length === 0)) {
+    errors.push('claude_settings_file');
+  }
+  if (
+    c.claude_skills !== undefined &&
+    c.claude_skills !== 'all' &&
+    !(Array.isArray(c.claude_skills) && c.claude_skills.every((s) => typeof s === 'string' && s.length > 0))
+  ) {
+    errors.push('claude_skills');
+  }
+  if (c.claude_plugins !== undefined && !(Array.isArray(c.claude_plugins) && c.claude_plugins.every((s) => typeof s === 'string' && s.length > 0))) {
+    errors.push('claude_plugins');
+  }
+  if (c.claude_mcp !== undefined && (typeof c.claude_mcp !== 'object' || c.claude_mcp === null || Array.isArray(c.claude_mcp))) {
+    errors.push('claude_mcp');
+  }
+  if (c.claude_executable !== undefined && (typeof c.claude_executable !== 'string' || c.claude_executable.length === 0)) {
+    errors.push('claude_executable');
+  }
+  if (c.claude_extra_args !== undefined && !(Array.isArray(c.claude_extra_args) && c.claude_extra_args.every((s) => typeof s === 'string'))) {
+    errors.push('claude_extra_args');
+  }
+  if (c.claude_settings_managed !== undefined && typeof c.claude_settings_managed !== 'boolean') {
+    errors.push('claude_settings_managed');
+  }
   if (c.permission_mode === 'bypass' && env.isRoot === true) errors.push('bypass_requires_non_root');
   if (errors.length > 0) return { ok: false, errors };
   return {
@@ -70,6 +109,16 @@ export function validateConfig(raw: unknown, env: ValidateEnv = {}): ValidateRes
       task_timeout_s: c.task_timeout_s as number,
       max_budget_usd: c.max_budget_usd as number,
       sandbox_enabled: c.sandbox_enabled === true,
+      claude_settings_file: typeof c.claude_settings_file === 'string' ? c.claude_settings_file : undefined,
+      claude_skills: c.claude_skills as AgentConfig['claude_skills'],
+      claude_plugins: Array.isArray(c.claude_plugins) ? (c.claude_plugins as string[]) : undefined,
+      claude_mcp:
+        typeof c.claude_mcp === 'object' && c.claude_mcp !== null && !Array.isArray(c.claude_mcp)
+          ? (c.claude_mcp as Record<string, unknown>)
+          : undefined,
+      claude_executable: typeof c.claude_executable === 'string' ? c.claude_executable : undefined,
+      claude_extra_args: Array.isArray(c.claude_extra_args) ? (c.claude_extra_args as string[]) : undefined,
+      claude_settings_managed: c.claude_settings_managed === true,
     },
   };
 }

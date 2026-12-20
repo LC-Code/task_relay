@@ -71,6 +71,30 @@ describe('runTask（SDK 封装：started/事件/标记/complete）', () => {
     expect(deps.sent.find((f) => f.type === 'complete')).toBeUndefined();
   });
 
+  it('sdkOptions 透传：skills/plugins/mcpServers 并入 query options 且不覆盖基础字段', async () => {
+    let captured: Record<string, unknown> | null = null;
+    const deps = makeDeps({
+      query: (async function* (options: Record<string, unknown>) {
+        captured = options;
+        yield { type: 'system', subtype: 'init', session_id: 'sid-1' };
+        yield resultMsg();
+      }) as unknown as RunnerDeps['query'],
+      sdkOptions: {
+        skills: 'all',
+        plugins: [{ type: 'local', path: '/plugin-dir' }],
+        mcpServers: { gw: { command: 'node', args: ['srv.js'] } },
+      },
+    });
+    await runTask(conn(deps), assign, deps);
+    expect(captured).toMatchObject({
+      skills: 'all',
+      plugins: [{ type: 'local', path: '/plugin-dir' }],
+      mcpServers: { gw: { command: 'node', args: ['srv.js'] } },
+    });
+    expect(captured?.permissionMode).toBeDefined();
+    expect(captured?.cwd).toBe(assign.workdir);
+  });
+
   it('SPLIT → followups 先于 complete 调用', async () => {
     const order: string[] = [];
     const deps = makeDeps({

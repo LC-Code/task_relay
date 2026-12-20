@@ -57,6 +57,35 @@ describe('validateConfig / loadConfig', () => {
     expect(validateConfig({ ...base, max_concurrency: 99 }).ok).toBe(false);
   });
 
+  it('claude_skills/claude_plugins/claude_mcp 透传与校验', () => {
+    const ok = validateConfig({
+      ...base,
+      claude_skills: 'all',
+      claude_plugins: ['/plugin-dir'],
+      claude_mcp: { gw: { command: 'node' } },
+    });
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.config.claude_skills).toBe('all');
+      expect(ok.config.claude_plugins).toEqual(['/plugin-dir']);
+      expect(ok.config.claude_mcp).toEqual({ gw: { command: 'node' } });
+    }
+    expect(validateConfig({ ...base, claude_skills: 'nope' }).ok).toBe(false);
+    expect(validateConfig({ ...base, claude_plugins: ['ok', ''] }).ok).toBe(false);
+    expect(validateConfig({ ...base, claude_mcp: [] }).ok).toBe(false);
+  });
+
+  it('claude_executable/claude_extra_args 透传与校验（本地 CLI 指向）', () => {
+    const ok = validateConfig({ ...base, claude_executable: '/usr/local/bin/claude', claude_extra_args: ['--settings', '/x.json'] });
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.config.claude_executable).toBe('/usr/local/bin/claude');
+      expect(ok.config.claude_extra_args).toEqual(['--settings', '/x.json']);
+    }
+    expect(validateConfig({ ...base, claude_executable: '' }).ok).toBe(false);
+    expect(validateConfig({ ...base, claude_extra_args: ['ok', 3] as unknown as string[] }).ok).toBe(false);
+  });
+
   it('bypass 模式必须非 root（isRoot 注入）', () => {
     expect(validateConfig({ ...base, permission_mode: 'bypass' }, { isRoot: true }).ok).toBe(false);
     expect(validateConfig({ ...base, permission_mode: 'dontAsk' }, { isRoot: true }).ok).toBe(true);

@@ -1,4 +1,5 @@
 import { hostname } from 'node:os';
+import { dirname, join } from 'node:path';
 import { WebSocket } from 'ws';
 import { query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
 import { assertWorkdirAllowed, loadConfig } from './config.js';
@@ -13,9 +14,9 @@ import { uploadArtifactFile } from './uploader.js';
  * 接线：config → WS 连接（断线缓冲）→ runner（SDK 无头执行）→ 事件/终态回传。
  */
 
-function httpBaseOf(hubUrl: string): string {
-  return hubUrl.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:');
-}
+import { normalizeHub } from './hub-url.js';
+import { materializeClaudeSettings } from './claude-settings.js';
+import { loadEnvFile } from './env-file.js';
 
 async function main(): Promise<void> {
   const cfgPath = process.argv[2] ?? `${process.env.HOME ?? ''}/.taskrelay/config.json`;
@@ -25,13 +26,28 @@ async function main(): Promise<void> {
     process.exit(1);
   }
   const cfg = res.config;
+  const { wsUrl: hubWsUrl, httpBase } = normalizeHub(cfg.hub_url);
+
+  // 自加载 anthropic.env（全平台统一，不依赖 systemd/launchd EnvironmentFile）；已有进程 env 优先
+  const confDir = dirname(cfgPath);
+  for (const [k, v] of Object.entries(loadEnvFile(confDir))) {
+    if (process.env[k] === undefined) process.env[k] = v;
+  }
+
+  // 自定义 Claude 配置源文件物化到自管根（projectConfigRoot 项目级 source；不碰用户 settings.json）
+  const claudeRoot = join(confDir, 'claude-root');
+  if (cfg.claude_settings_file) {
+    const r = materializeClaudeSettings(cfg.claude_settings_file, claudeRoot);
+    if (!r.materialized) console.error(`[taskrelay-agent] claude_settings_file not applied: ${r.reason}`);
+    else console.error(`[taskrelay-agent] claude settings materialized to ${join(claudeRoot, '.claude', 'settings.json')}`);
+  }
 
   const activeSessions = new Map<string, string>();
   const activeWorkdirs = new Map<string, string>();
   const aborts = new Map<string, AbortController>();
 
   const followups = async (publicId: string, items: Array<{ title: string; description?: string }>): Promise<void> => {
-    const r = await fetch(`${httpBaseOf(cfg.hub_url)}/api/agent/tasks/${publicId}/followups`, {
+    const r = await fetch(`${httpBase}/api/agent/tasks/${publicId}/followups`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-agent-key': `Bearer ${cfg.agent_token}` },
       body: JSON.stringify({ items }),
@@ -48,13 +64,25 @@ async function main(): Promise<void> {
     followups,
     captureChanges,
     commitAndPush,
-    uploadArtifact: (input) => uploadArtifactFile({ hubHttpBase: httpBaseOf(cfg.hub_url), agentToken: cfg.agent_token }, input),
+    uploadArtifact: (input) => uploadArtifactFile({ hubHttpBase: httpBase, agentToken: cfg.agent_token }, input),
+    sdkOptions: {
+      ...(cfg.claude_skills !== undefined ? { skills: cfg.claude_skills } : {}),
+      ...(cfg.claude_plugins && cfg.claude_plugins.length > 0
+        ? { plugins: cfg.claude_plugins.map((p) => ({ type: 'local' as const, path: p })) }
+        : {}),
+      ...(cfg.claude_mcp ? { mcpServers: cfg.claude_mcp } : {}),
+      // 本地 CLI 指向走 pathToClaudeCodeExecutable（executable 是 JS 运行时选择器，非 CLI 路径）
+      ...(cfg.claude_executable ? { pathToClaudeCodeExecutable: cfg.claude_executable } : {}),
+      // settings 来源（本地文件物化 或 安装器中枢生成）时项目级 source 取自自管根（仓库 .claude 项目设置不加载）
+      ...(cfg.claude_settings_file || cfg.claude_settings_managed ? { projectConfigRoot: claudeRoot } : {}),
+      ...(cfg.claude_extra_args && cfg.claude_extra_args.length > 0 ? { extraArgs: cfg.claude_extra_args } : {}),
+    },
   });
 
   const conn: AgentConnection = new AgentConnection({
     token: cfg.agent_token,
     transportFactory: () =>
-      new WebSocket(cfg.hub_url, { headers: { authorization: `Bearer ${cfg.agent_token}` } }) as unknown as Transport,
+      new WebSocket(hubWsUrl, { headers: { authorization: `Bearer ${cfg.agent_token}` } }) as unknown as Transport,
     handlers: {
       getHello: () => ({
         protocol: 1,
