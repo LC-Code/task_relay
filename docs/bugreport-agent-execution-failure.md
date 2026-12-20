@@ -4,6 +4,16 @@
 - **严重级**：CRITICAL（任务发布/派发/接收链路正常，执行环节必败；agent 在线但任务无法完成）
 - **现场**：HEAD 含本会话全部修复；hub/web 容器运行中；agent #1 用户单元 active/enabled
 
+## 0. 结案（2026-12-21 00:30 CST）：根因已决，管道跑通
+
+- **根因 1（主）**：`runner.ts` 构造 SDK query options 时**从未传 `prompt`**（AssignFrame.prompt 字段悬空）——
+  CLI 子进程收到空输入即退，零输出秒死，SDK 报 aborted by user。此前「同选项探针成功」的对照漏看了 prompt 键。
+- **根因 2**：CLI 契约 `-p --output-format=stream-json` **必须搭配 `--verbose`**（exit 1 + 明确 stderr）。
+- **方案切换（用户决策）**：执行器后端改为**直接 CLI**（`cli-executor.ts`：spawn 原生二进制 + NDJSON 解析为
+  SDK 同形消息，runner 循环零改动；子进程 stdout/stderr 全可见可诊断）；`executor_backend` 配置项保留 sdk 可选。
+- **验证**：T-19 全链路 done（发布→派发→接收→执行→完成，result_summary 为真实模型回答；events 流正常；
+  auto_commit_push=0 生效无 taskrelay 提交；agent 在线）。提交见 git log。
+
 ## 1. 症状
 
 任务发布（POST /api/tasks）→ 派发（assign 帧，状态 assigned）→ agent 接收启动 runner →
