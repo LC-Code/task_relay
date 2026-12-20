@@ -10,6 +10,7 @@ import { captureChanges, commitAndPush } from './git.js';
 import { WorkdirLock, ensureLockDir } from './queue.js';
 import { uploadArtifactFile } from './uploader.js';
 import { cliQuery, resolveClaudeCli } from './cli-executor.js';
+import { downloadTaskImages } from './attachments.js';
 
 /**
  * Agent 守护进程入口（deploy/agent-install.sh 安装为 systemd 服务）。
@@ -148,6 +149,22 @@ async function main(): Promise<void> {
           conn.send({ type: 'ignored', task_id: assign.task_id, reason: 'already_running' });
           return;
         }
+        // 任务图片附件：下载落盘到自管根（task-inputs/<task_id>，不污染 workdir git 状态），本地路径烘入 prompt
+        let prompt = assign.prompt;
+        if (assign.attachments && assign.attachments.length > 0) {
+          const dl = await downloadTaskImages(
+            { hubHttpBase: httpBase, agentToken: cfg.agent_token },
+            { taskId: assign.task_id, attachments: assign.attachments, destDir: join(confDir, 'task-inputs', assign.task_id) },
+          );
+          if (!dl.ok) {
+            lock.release();
+            conn.send({ type: 'fail', task_id: assign.task_id, reason: 'executor_error', detail: `image_download_failed: ${dl.code}` });
+            return;
+          }
+          if (dl.paths.length > 0) {
+            prompt = `【任务参考图片】已下载到本地路径，用 Read 工具查看：\n${dl.paths.map((p) => `- ${p}`).join('\n')}\n\n${assign.prompt}`;
+          }
+        }
         activeWorkdirs.set(assign.task_id, assign.workdir);
         void runTask(
           {
@@ -160,7 +177,7 @@ async function main(): Promise<void> {
               conn.send(f);
             },
           },
-          { ...assign, permission_mode: assign.permission_mode ?? cfg.permission_mode, timeout_s: assign.timeout_s ?? cfg.task_timeout_s, max_budget_usd: assign.max_budget_usd ?? cfg.max_budget_usd },
+          { ...assign, prompt, permission_mode: assign.permission_mode ?? cfg.permission_mode, timeout_s: assign.timeout_s ?? cfg.task_timeout_s, max_budget_usd: assign.max_budget_usd ?? cfg.max_budget_usd },
           depsFor(assign.task_id),
         ).finally(() => {
           lock.release();

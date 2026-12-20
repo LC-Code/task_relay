@@ -110,6 +110,15 @@ describe('Agent 下行帧', () => {
     expect(AssignSchema.safeParse({ type: 'assign', task_id: 'T-1', prompt: 'p', workdir: '/w', permission_mode: 'bypass' }).success).toBe(false);
   });
 
+  it('Assign attachments：图片附件元数据数组（可选，≤50，strict）', () => {
+    const att = { id: 3, filename: 'a.png', mime_type: 'image/png', size: 100 };
+    const ok = AssignSchema.parse({ type: 'assign', task_id: 'T-1', prompt: 'p', workdir: '/w', attachments: [att] });
+    expect(ok.attachments).toEqual([att]);
+    expect(AssignSchema.safeParse({ type: 'assign', task_id: 'T-1', prompt: 'p', workdir: '/w', attachments: [{ ...att, url: 'http://x' }] }).success).toBe(false);
+    expect(AssignSchema.safeParse({ type: 'assign', task_id: 'T-1', prompt: 'p', workdir: '/w', attachments: Array.from({ length: 51 }, () => att) }).success).toBe(false);
+    expect(AssignSchema.safeParse({ type: 'assign', task_id: 'T-1', prompt: 'p', workdir: '/w' }).success).toBe(true);
+  });
+
   it('Answer 携带 message_id 与可选 option；ReconcileReject 枚举', () => {
     expect(AssignSchema.safeParse({ type: 'assign', task_id: 'T-1', prompt: '', workdir: '/w' }).success).toBe(false);
     expect(CancelSchema.safeParse({ type: 'cancel', task_id: 'T-1' }).success).toBe(true);

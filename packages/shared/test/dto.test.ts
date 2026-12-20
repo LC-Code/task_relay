@@ -64,6 +64,15 @@ describe('任务 DTO', () => {
     expect(CreateTaskRequestSchema.safeParse({ ...base, followup_of: 'nope' }).success).toBe(false);
   });
 
+  it('image_ids：正整数数组 ≤20；非法形状拒绝', () => {
+    expect(CreateTaskRequestSchema.safeParse({ ...base, image_ids: [1, 2, 3] }).success).toBe(true);
+    expect(CreateTaskRequestSchema.safeParse({ ...base, image_ids: [] }).success).toBe(true);
+    expect(CreateTaskRequestSchema.safeParse({ ...base, image_ids: Array.from({ length: 21 }, (_, i) => i) }).success).toBe(false);
+    expect(CreateTaskRequestSchema.safeParse({ ...base, image_ids: [-1] }).success).toBe(false);
+    expect(CreateTaskRequestSchema.safeParse({ ...base, image_ids: ['1'] }).success).toBe(false);
+    expect(CreateTaskRequestSchema.safeParse({ ...base, image_ids: '1' }).success).toBe(false);
+  });
+
   it('答复消息：option 可选且 ≤300', () => {
     expect(MessageReplySchema.safeParse({ content: '答复' }).success).toBe(true);
     expect(MessageReplySchema.safeParse({ content: '答复', option: '方案 A' }).success).toBe(true);

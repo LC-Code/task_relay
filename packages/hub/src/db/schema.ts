@@ -121,6 +121,21 @@ CREATE TABLE IF NOT EXISTS artifacts (
   UNIQUE(task_id, sha256)
 );
 
+-- 任务创建前的预上传图片（POST /api/uploads）：内容寻址去重（user_id,sha256）；
+-- 建任务时经 image_ids 校验归属后转写为 artifacts 行（storage_path 复用）并删除本表行
+CREATE TABLE IF NOT EXISTS uploads (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  filename TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  storage_path TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(user_id, sha256)
+);
+CREATE INDEX IF NOT EXISTS idx_uploads_user ON uploads(user_id);
+
 CREATE TABLE IF NOT EXISTS schedules (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL REFERENCES users(id),

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
@@ -208,6 +208,162 @@ describe('REST：artifacts（下载安全 + agent 上传归属）', () => {
       headers: { 'content-type': `multipart/form-data; boundary=${b3}` },
       payload: body3,
     })).statusCode).toBe(401);
+  });
+});
+
+const PNG2 = Buffer.concat([PNG, Buffer.from('tail-bytes')]); // 魔数同 PNG、内容不同 → sha 不同
+
+describe('REST：uploads（任务创建前预上传图片）', () => {
+  it('png 上传 → 201 + 内容寻址落盘；非图片魔数 → 400 not_image；无文件 → 400；未认证 → 401', async () => {
+    const a = await login('up1@b.co');
+    const { body, boundary } = multipartBody({}, { filename: '../../etc/shot.png', content: PNG });
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/uploads',
+      headers: { ...auth(a), 'content-type': `multipart/form-data; boundary=${boundary}` },
+      payload: body,
+    });
+    expect(res.statusCode).toBe(201);
+    const up = res.json().upload as { id: number; filename: string; mime_type: string; size: number };
+    expect(up).toMatchObject({ filename: 'shot.png', mime_type: 'image/png', size: PNG.length }); // 文件名净化（穿越剥离）
+    expect(res.json().duplicate).toBe(false);
+    const stored = hub.db.prepare('SELECT storage_path FROM uploads WHERE id = ?').get(up.id) as { storage_path: string };
+    expect(existsSync(join(dataDir, stored.storage_path))).toBe(true); // 内容寻址落盘
+
+    const pdf = Buffer.concat([Buffer.from('%PDF-1.4'), Buffer.from('x')]);
+    const { body: pb, boundary: pdb } = multipartBody({}, { filename: 'doc.pdf', content: pdf });
+    const r2 = await app.inject({
+      method: 'POST',
+      url: '/api/uploads',
+      headers: { ...auth(a), 'content-type': `multipart/form-data; boundary=${pdb}` },
+      payload: pb,
+    });
+    expect(r2.statusCode).toBe(400);
+    expect(r2.json().error).toBe('not_image');
+
+    const { body: eb, boundary: eb2 } = multipartBody({}, { filename: 'e.png', content: Buffer.alloc(0) });
+    const r3 = await app.inject({
+      method: 'POST',
+      url: '/api/uploads',
+      headers: { ...auth(a), 'content-type': `multipart/form-data; boundary=${eb2}` },
+      payload: eb,
+    });
+    expect(r3.statusCode).toBe(400);
+
+    const r4 = await app.inject({
+      method: 'POST',
+      url: '/api/uploads',
+      headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+      payload: body,
+    });
+    expect(r4.statusCode).toBe(401);
+  });
+
+  it('同人同内容幂等去重（duplicate:true 同 id）；不同内容不同 id', async () => {
+    const a = await login('up2@b.co');
+    const b = await login('up3@b.co');
+    const { body, boundary } = multipartBody({}, { filename: 's.png', content: PNG });
+    const r1 = await app.inject({ method: 'POST', url: '/api/uploads', headers: { ...auth(a), 'content-type': `multipart/form-data; boundary=${boundary}` }, payload: body });
+    const r2 = await app.inject({ method: 'POST', url: '/api/uploads', headers: { ...auth(a), 'content-type': `multipart/form-data; boundary=${boundary}` }, payload: body });
+    expect(r2.json().duplicate).toBe(true);
+    expect(r2.json().upload.id).toBe(r1.json().upload.id);
+    const { body: b2, boundary: b2b } = multipartBody({}, { filename: 's2.png', content: PNG2 });
+    const r3 = await app.inject({ method: 'POST', url: '/api/uploads', headers: { ...auth(b), 'content-type': `multipart/form-data; boundary=${b2b}` }, payload: b2 });
+    expect(r3.statusCode).toBe(201);
+    expect(r3.json().upload.id).not.toBe(r1.json().upload.id);
+  });
+
+  it('pending 上限 50 → 429 upload_cap', async () => {
+    const a = await login('up4@b.co');
+    const uid = (hub.db.prepare("SELECT id FROM users WHERE email='up4@b.co'").get() as { id: number }).id;
+    const ins = hub.db.prepare('INSERT INTO uploads (user_id, filename, mime_type, size, storage_path, sha256) VALUES (?, ?, ?, ?, ?, ?)');
+    for (let i = 0; i < 50; i += 1) ins.run(uid, `f${i}.png`, 'image/png', 1, `uploads/${uid}/f${i}.png`, String(i).padStart(64, '0'));
+    const { body, boundary } = multipartBody({}, { filename: 'new.png', content: PNG2 });
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/uploads',
+      headers: { ...auth(a), 'content-type': `multipart/form-data; boundary=${boundary}` },
+      payload: body,
+    });
+    expect(res.statusCode).toBe(429);
+    expect(res.json().error).toBe('upload_cap');
+  });
+});
+
+describe('REST：建任务带 image_ids → 附件转写 + 派发携带', () => {
+  it('成功路径：artifacts 落库（screenshot）、uploads 行删除、文件仍在；dispatchNext 带 attachments', async () => {
+    const a = await login('up5@b.co');
+    const proj = (await app.inject({ method: 'POST', url: '/api/projects', headers: auth(a), payload: { name: 'pimg', repo_path: '/wimg', base_branch: 'm' } })).json().project;
+    const uid = (hub.db.prepare("SELECT id FROM users WHERE email='up5@b.co'").get() as { id: number }).id;
+    const { body: b1, boundary: bnd1 } = multipartBody({}, { filename: 'one.png', content: PNG });
+    const { body: b2, boundary: bnd2 } = multipartBody({}, { filename: 'two.png', content: PNG2 });
+    const id1 = (await app.inject({ method: 'POST', url: '/api/uploads', headers: { ...auth(a), 'content-type': `multipart/form-data; boundary=${bnd1}` }, payload: b1 })).json().upload.id as number;
+    const id2 = (await app.inject({ method: 'POST', url: '/api/uploads', headers: { ...auth(a), 'content-type': `multipart/form-data; boundary=${bnd2}` }, payload: b2 })).json().upload.id as number;
+
+    const created = await app.inject({ method: 'POST', url: '/api/tasks', headers: auth(a), payload: { project_id: proj.id, title: 'with images', image_ids: [id1, id2] } });
+    expect(created.statusCode).toBe(201);
+    const pubId = created.json().task.public_id as string;
+    const arts = (await app.inject({ method: 'GET', url: `/api/artifacts?task_id=${pubId}`, headers: auth(a) })).json().artifacts as Array<{ kind: string; mime_type: string; filename: string }>;
+    expect(arts).toHaveLength(2);
+    expect(arts.every((x) => x.kind === 'screenshot' && x.mime_type === 'image/png')).toBe(true);
+    expect((hub.db.prepare('SELECT COUNT(*) AS n FROM uploads WHERE user_id = ?').get(uid) as { n: number }).n).toBe(0); // 预上传行已消费
+    const storedPaths = hub.db
+      .prepare('SELECT storage_path FROM artifacts WHERE task_id = (SELECT id FROM tasks WHERE public_id = ?)')
+      .all(pubId) as Array<{ storage_path: string }>;
+    for (const p of storedPaths) expect(existsSync(join(dataDir, p.storage_path))).toBe(true); // 文件复用仍在
+
+    // dispatchNext：图片附件进入 assign 载荷
+    const { hash } = generateAgentToken();
+    const agent = createAgent(hub.db, { user_id: uid, project_id: proj.id, name: 'img-agent', token_hash: hash, key_mask: 'm', allowed_workdirs: [], max_concurrency: 1 });
+    const { dispatchNext } = await import('../src/services/task-service.js');
+    const payload = dispatchNext(hub.db, agent.id);
+    expect(payload?.task_id).toBe(pubId);
+    expect(payload?.attachments).toHaveLength(2);
+    expect(payload?.attachments?.[0]).toMatchObject({ filename: 'one.png', mime_type: 'image/png' });
+  });
+
+  it('他人/未知 image_id → 404 upload_not_found 且不建任务', async () => {
+    const a = await login('up6@b.co');
+    const b = await login('up7@b.co');
+    const proj = (await app.inject({ method: 'POST', url: '/api/projects', headers: auth(a), payload: { name: 'pimg2', repo_path: '/wimg2', base_branch: 'm' } })).json().project;
+    const { body, boundary } = multipartBody({}, { filename: 'x.png', content: PNG });
+    const idB = (await app.inject({ method: 'POST', url: '/api/uploads', headers: { ...auth(b), 'content-type': `multipart/form-data; boundary=${boundary}` }, payload: body })).json().upload.id as number;
+    const before = (hub.db.prepare('SELECT COUNT(*) AS n FROM tasks').get() as { n: number }).n;
+    const r1 = await app.inject({ method: 'POST', url: '/api/tasks', headers: auth(a), payload: { project_id: proj.id, title: 'bad img', image_ids: [idB] } });
+    expect(r1.statusCode).toBe(404);
+    expect(r1.json().error).toBe('upload_not_found');
+    const r2 = await app.inject({ method: 'POST', url: '/api/tasks', headers: auth(a), payload: { project_id: proj.id, title: 'bad img2', image_ids: [999999] } });
+    expect(r2.statusCode).toBe(404);
+    expect((hub.db.prepare('SELECT COUNT(*) AS n FROM tasks').get() as { n: number }).n).toBe(before); // 未建任务
+  });
+});
+
+describe('REST：agent 产物下载（任务图片下发链路）', () => {
+  it('被派 agent → 200 图片字节；他 agent → 403；无 key → 401', async () => {
+    const a = await login('up8@b.co');
+    const proj = (await app.inject({ method: 'POST', url: '/api/projects', headers: auth(a), payload: { name: 'pimg3', repo_path: '/wimg3', base_branch: 'm' } })).json().project;
+    const uid = (hub.db.prepare("SELECT id FROM users WHERE email='up8@b.co'").get() as { id: number }).id;
+    const task = createTask(hub.db, { user_id: uid, project_id: proj.id, title: 'dl', description: null, priority: 'medium', permission_mode: null, timeout_s: null, max_budget_usd: null, auto_commit_push: 1, followup_of: null, parent_source: null });
+    const storage = `artifacts/${uid}/${task.public_id}/img.png`;
+    mkdirSync(join(dataDir, 'artifacts', String(uid), task.public_id), { recursive: true });
+    writeFileSync(join(dataDir, storage), PNG);
+    const art = insertArtifact(hub.db, { task_id: task.id, user_id: uid, filename: 'img.png', title: null, kind: 'screenshot', mime_type: 'image/png', size: PNG.length, storage_path: storage, sha256: 'e'.repeat(64) });
+    const { token, hash } = generateAgentToken();
+    const agent = createAgent(hub.db, { user_id: uid, project_id: proj.id, name: 'dl-agent', token_hash: hash, key_mask: 'm', allowed_workdirs: [], max_concurrency: 1 });
+    assignTask(hub.db, task.id, uid, agent.id);
+
+    const ok = await app.inject({ method: 'GET', url: `/api/agent/artifacts/${art.id}`, headers: { 'x-agent-key': `Bearer ${token}` } });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.headers['content-type']).toContain('image/png');
+    expect(ok.headers['x-content-type-options']).toBe('nosniff');
+    expect(Buffer.from(ok.rawPayload)).toEqual(PNG);
+
+    const { token: t2, hash: h2 } = generateAgentToken();
+    createAgent(hub.db, { user_id: uid, project_id: proj.id, name: 'other-agent', token_hash: h2, key_mask: 'm2', allowed_workdirs: [], max_concurrency: 1 });
+    const denied = await app.inject({ method: 'GET', url: `/api/agent/artifacts/${art.id}`, headers: { 'x-agent-key': `Bearer ${t2}` } });
+    expect(denied.statusCode).toBe(403);
+    const noKey = await app.inject({ method: 'GET', url: `/api/agent/artifacts/${art.id}` });
+    expect(noKey.statusCode).toBe(401);
   });
 });
 

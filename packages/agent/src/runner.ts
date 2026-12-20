@@ -18,6 +18,8 @@ export interface AssignFrame {
   max_budget_usd?: number;
   /** 任务级自动提交推送旗标；false 时禁止 commitAndPush（缺省保持 legacy 提交行为） */
   auto_commit_push?: boolean;
+  /** 任务图片附件元数据（用户随任务上传/粘贴）；执行前下载落盘并烘入 prompt 路径 */
+  attachments?: Array<{ id: number; filename: string; mime_type: string; size: number }>;
 }
 
 export interface RunnerDeps {

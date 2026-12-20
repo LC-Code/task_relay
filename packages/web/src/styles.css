@@ -138,6 +138,93 @@ form {
 .hint {
   color: var(--muted);
 }
+
+/* 字段标题（非 label 元素，如 radiogroup 的可见标签）：与 label 同款样式 */
+.field-label {
+  color: var(--muted);
+  font-size: 13px;
+  margin-top: 8px;
+}
+
+/* 勾选框对齐修复：全局 input{width:100%} 会把 checkbox 撑满整行、描述文字被挤到下一行 */
+input[type='checkbox'],
+input[type='radio'] {
+  width: auto;
+  margin: 0;
+  flex: none;
+}
+.check-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+/* 优先级分段按钮行（替代下拉） */
+.seg-group {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+.seg-group button {
+  padding: 5px 14px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.seg-group button[aria-checked='true'] {
+  color: var(--text);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+/* 图片附件：上传行 + 缩略图条 */
+.img-upload-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 2px;
+}
+.img-strip {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.img-item {
+  position: relative;
+  display: inline-flex;
+}
+.img-item img {
+  height: 64px;
+  width: auto;
+  max-width: 128px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+.img-item > button {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  padding: 0 7px;
+  line-height: 18px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: var(--panel-2);
+}
+.img-fallback {
+  font-size: 12px;
+  color: var(--muted);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  padding: 6px 8px;
+  max-width: 128px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .empty {
   color: var(--muted);
   font-style: italic;

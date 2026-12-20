@@ -164,11 +164,19 @@ export interface CreateTaskInput {
   title: string;
   description?: string;
   priority?: Priority;
-  timeout_s?: number;
-  max_budget_usd?: number;
   auto_commit_push?: boolean;
   followup_of?: string;
   parent_source?: string;
+  /** 预上传图片 id（POST /api/uploads 返回）；建任务时转写为任务附件 */
+  image_ids?: number[];
+}
+
+/** POST /api/uploads 返回：任务创建前的预上传图片元数据 */
+export interface UploadedImage {
+  id: number;
+  filename: string;
+  mime_type: string;
+  size: number;
 }
 
 export interface ProjectInput {

@@ -18,6 +18,7 @@ import type {
   Task,
   TaskDetail,
   TaskEvent,
+  UploadedImage,
   WsTicket,
 } from './types';
 
@@ -231,6 +232,32 @@ export class ApiClient {
   async createTask(input: CreateTaskInput): Promise<Task> {
     const res = await this.request<{ task: Task }>('POST', '/api/tasks', compact({ ...input }));
     return res.task;
+  }
+
+  /** 预上传图片（multipart；仅图片魔数由 Hub 侧校验）。错误处理对齐 request()：401 清会话并跳转 */
+  async uploadImage(file: Blob, filename?: string): Promise<UploadedImage> {
+    const form = new FormData();
+    form.set('file', file, filename ?? 'image.png');
+    const headers: Record<string, string> = {};
+    const token = getStoredToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(`${this.baseUrl}/api/uploads`, { method: 'POST', headers, body: form });
+    if (!res.ok) {
+      let code = String(res.status);
+      try {
+        const data = (await res.json()) as { error?: unknown };
+        if (typeof data?.error === 'string' && data.error) code = data.error;
+      } catch {
+        /* 非 JSON 错误体：用 status 兜底 */
+      }
+      if (res.status === 401) {
+        clearStoredToken();
+        window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT));
+      }
+      throw new ApiError(code, res.status, code);
+    }
+    const data = (await res.json()) as { upload: UploadedImage };
+    return data.upload;
   }
 
   async getTask(publicId: string): Promise<TaskDetail> {

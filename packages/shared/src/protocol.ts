@@ -155,6 +155,16 @@ export const HelloOkSchema = z
   })
   .strict();
 
+/** 任务图片附件元数据（assign 下发；Agent 经 GET /api/agent/artifacts/:id 拉取落盘） */
+export const TaskAttachmentSchema = z
+  .object({
+    id: z.number().int().min(0),
+    filename: z.string().min(1).max(300),
+    mime_type: z.string().min(1).max(100),
+    size: z.number().int().min(0),
+  })
+  .strict();
+
 /** v2.2 定案：assign 不携带 permission_mode（Agent 本地配置 only） */
 export const AssignSchema = z
   .object({
@@ -166,6 +176,8 @@ export const AssignSchema = z
     timeout_s: z.number().int().positive().optional(),
     max_budget_usd: z.number().nonnegative().optional(),
     auto_commit_push: z.boolean().optional(),
+    /** 任务图片附件（用户随任务上传/粘贴的截图；Agent 下载后以本地路径烘入执行） */
+    attachments: z.array(TaskAttachmentSchema).max(50).optional(),
   })
   .strict();
 

@@ -120,6 +120,17 @@ export interface ArtifactRow {
   created_at: string;
 }
 
+export interface UploadRow {
+  id: number;
+  user_id: number;
+  filename: string;
+  mime_type: string;
+  size: number;
+  storage_path: string;
+  sha256: string;
+  created_at: string;
+}
+
 export interface ScheduleRow {
   id: number;
   user_id: number;

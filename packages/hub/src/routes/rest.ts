@@ -11,13 +11,13 @@ import {
   PERMISSION_MODES,
 } from '@taskrelay/shared';
 import { authenticateBearer } from '../auth/middleware.js';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { signSession } from '../auth/tokens.js';
 import { generateAgentToken, hashAgentToken, encryptAgentToken, decryptAgentToken } from '../auth/tokens.js';
 import * as repo from '../db/repositories.js';
 import type { ArtifactRow, CreateScheduleInput, ScheduleRow } from '../db/types.js';
 import * as taskService from '../services/task-service.js';
-import { downloadMeta, uploadArtifact } from '../services/artifact-service.js';
+import { detectMime, downloadMeta, sanitizeFilename, uploadArtifact } from '../services/artifact-service.js';
 import { isTerminal } from '@taskrelay/shared';
 import type { TaskStatus } from '@taskrelay/shared';
 import { wsHub } from '../ws/gateway.js';
@@ -304,7 +304,9 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     if (activeCount >= ACTIVE_TASK_CAP) return reply.code(429).send({ error: 'active_task_cap' });
     const res = taskService.createTaskForUser(req.server.db, req.user!.id, parsed.data);
     if (!res.ok) {
-      return reply.code(res.code === 'source_not_found' || res.code === 'project_not_found' ? 404 : 400).send({ error: res.code });
+      return reply
+        .code(res.code === 'source_not_found' || res.code === 'project_not_found' || res.code === 'upload_not_found' ? 404 : 400)
+        .send({ error: res.code });
     }
     wsHub.pushUser(req.user!.id, { type: 'task.created', task: res.task });
     wsHub.dispatchProject(res.task.project_id); // 建任务即触发在线 Agent 派发
@@ -422,6 +424,50 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
       .send(buf);
   });
 
+  /* ---------- 任务创建前预上传图片（用户 JWT + multipart；仅图片魔数，内容寻址去重） ---------- */
+  const MAX_PENDING_UPLOADS_PER_USER = 50;
+
+  app.post('/api/uploads', { preHandler: pre }, async (req, reply) => {
+    let fileBuf: Buffer | null = null;
+    let filename = 'image';
+    for await (const part of req.parts()) {
+      if (part.type !== 'file') continue;
+      if (fileBuf) return reply.code(400).send({ error: 'invalid_request' }); // 单文件端点
+      const chunks: Buffer[] = [];
+      for await (const chunk of part.file) chunks.push(chunk as Buffer);
+      fileBuf = Buffer.concat(chunks);
+      filename = part.filename || 'image';
+    }
+    if (!fileBuf || fileBuf.length === 0) return reply.code(400).send({ error: 'invalid_request' });
+    if (fileBuf.length > LIMITS.ATTACHMENT_MAX_BYTES) return reply.code(413).send({ error: 'size_exceeded' });
+    const detected = detectMime(fileBuf);
+    if (!detected || !detected.mime.startsWith('image/')) return reply.code(400).send({ error: 'not_image' });
+    const userId = req.user!.id;
+    const sha256 = createHash('sha256').update(fileBuf).digest('hex');
+    const existing = req.server.db.prepare('SELECT * FROM uploads WHERE user_id = ? AND sha256 = ?').get(userId, sha256) as
+      | { id: number; filename: string; mime_type: string; size: number }
+      | undefined;
+    if (existing) {
+      // 同人同内容幂等复用（不回 storage_path/sha256 内部列）
+      return reply
+        .code(201)
+        .send({ upload: { id: existing.id, filename: existing.filename, mime_type: existing.mime_type, size: existing.size }, duplicate: true });
+    }
+    const pending = (req.server.db.prepare('SELECT COUNT(*) AS n FROM uploads WHERE user_id = ?').get(userId) as { n: number }).n;
+    if (pending >= MAX_PENDING_UPLOADS_PER_USER) return reply.code(429).send({ error: 'upload_cap' });
+    const storagePath = `uploads/${userId}/${sha256}${detected.ext}`;
+    const info = req.server.db
+      .prepare('INSERT INTO uploads (user_id, filename, mime_type, size, storage_path, sha256) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(userId, sanitizeFilename(filename), detected.mime, fileBuf.length, storagePath, sha256);
+    const target = join(req.server.dataDir, storagePath);
+    await mkdir(join(target, '..'), { recursive: true });
+    await writeFile(target, fileBuf);
+    return reply.code(201).send({
+      upload: { id: Number(info.lastInsertRowid), filename: sanitizeFilename(filename), mime_type: detected.mime, size: fileBuf.length },
+      duplicate: false,
+    });
+  });
+
   /* ---------- agent 产物上传（X-Agent-Key + multipart） ---------- */
   app.post('/api/agent/artifacts', async (req, reply) => {
     const match = /^Bearer (.+)$/.exec(String(req.headers['x-agent-key'] ?? ''));
@@ -457,6 +503,19 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     await writeFile(target, fileBuf);
     if (title) req.server.db.prepare('UPDATE artifacts SET title = ? WHERE id = ?').run(title, res.artifact.id);
     return reply.code(201).send({ artifact: res.artifact, duplicate: res.duplicate ?? false });
+  });
+
+  /* ---------- agent 产物下载（X-Agent-Key；仅本 agent 被派任务名下产物——任务图片下发链路） ---------- */
+  app.get<{ Params: { id: string } }>('/api/agent/artifacts/:id', async (req, reply) => {
+    const match = /^Bearer (.+)$/.exec(String(req.headers['x-agent-key'] ?? ''));
+    const agent = match ? repo.getAgentByTokenHash(req.server.db, hashAgentToken(match[1])) : null;
+    if (!agent) return reply.code(401).send({ error: 'unauthorized' });
+    const row = req.server.db.prepare('SELECT * FROM artifacts WHERE id = ?').get(Number(req.params.id)) as ArtifactRow | undefined;
+    if (!row) return notFound(reply);
+    const task = repo.getTask(req.server.db, row.task_id, agent.user_id);
+    if (!task || task.agent_id !== agent.id) return reply.code(403).send({ error: 'forbidden' });
+    const buf = await readFile(join(req.server.dataDir, row.storage_path));
+    return reply.header('Content-Type', row.mime_type).header('X-Content-Type-Options', 'nosniff').send(buf);
   });
 
   /* ---------- schedules ---------- */

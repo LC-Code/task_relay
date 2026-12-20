@@ -47,6 +47,8 @@ export const CreateTaskRequestSchema = z
     auto_commit_push: z.boolean().optional(),
     followup_of: PublicId.optional(),
     parent_source: PublicId.optional(),
+    /** 预上传图片 id（POST /api/uploads 返回）；创建时落为任务附件（images ≤ 20） */
+    image_ids: z.array(z.number().int().min(0)).max(20).optional(),
   })
   .strict();
 

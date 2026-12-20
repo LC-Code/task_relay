@@ -129,8 +129,6 @@ describe('ApiClient 端点映射', () => {
       title: 't2',
       description: 'd',
       priority: 'high',
-      timeout_s: 600,
-      max_budget_usd: 1.5,
       auto_commit_push: true,
       followup_of: 'T-1',
     });
@@ -139,8 +137,6 @@ describe('ApiClient 端点映射', () => {
       title: 't2',
       description: 'd',
       priority: 'high',
-      timeout_s: 600,
-      max_budget_usd: 1.5,
       auto_commit_push: true,
       followup_of: 'T-1',
     });

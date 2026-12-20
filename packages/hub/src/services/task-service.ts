@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import { canCancel, canTransition, isTerminal, type TaskStatus } from '@taskrelay/shared';
+import { canCancel, canTransition, INLINE_PREVIEW_MIMES, isTerminal, type TaskStatus } from '@taskrelay/shared';
 import {
   assignTask,
   createTask,
@@ -7,11 +7,12 @@ import {
   getProject,
   getTask,
   getTaskByPublicId,
+  insertArtifact,
   listMessages,
   listTaskEvents,
   updateTaskStatus,
 } from '../db/repositories.js';
-import type { TaskRow } from '../db/types.js';
+import type { TaskRow, UploadRow } from '../db/types.js';
 
 /**
  * 任务服务层：状态机唯一执行点（主表=shared TASK_TRANSITIONS）、终止态守卫、
@@ -30,6 +31,16 @@ export interface CreateTaskForUserInput {
   auto_commit_push?: boolean;
   followup_of?: string | null;
   parent_source?: string | null;
+  /** 预上传图片 id（POST /api/uploads）；建任务时转写为 artifacts（kind=screenshot） */
+  image_ids?: number[];
+}
+
+/** assign 帧图片附件元数据（Agent 经 GET /api/agent/artifacts/:id 下载） */
+export interface AssignAttachment {
+  id: number;
+  filename: string;
+  mime_type: string;
+  size: number;
 }
 
 export interface AssignPayload {
@@ -41,6 +52,8 @@ export interface AssignPayload {
   max_budget_usd?: number;
   /** 任务级自动提交推送旗标（DB 0/1 → bool）；agent 据此条件提交 */
   auto_commit_push?: boolean;
+  /** 任务图片附件（仅图片 mime；无附件时省略键） */
+  attachments?: AssignAttachment[];
 }
 
 const SUMMARY_MAX = 800;
@@ -58,6 +71,14 @@ export function createTaskForUser(
       const src = getTaskByPublicId(db, ref);
       if (!src || src.user_id !== userId) return { ok: false, code: 'source_not_found' };
     }
+  }
+  // 预上传 image_ids 先全量校验归属（不存在/他人 → 404 语义），避免任务已建而图片半途失败
+  const imageIds = [...new Set(input.image_ids ?? [])];
+  const uploads: UploadRow[] = [];
+  for (const uid of imageIds) {
+    const up = db.prepare('SELECT * FROM uploads WHERE id = ? AND user_id = ?').get(uid, userId) as UploadRow | undefined;
+    if (!up) return { ok: false, code: 'upload_not_found' };
+    uploads.push(up);
   }
   const row = createTask(db, {
     user_id: userId,
@@ -80,6 +101,24 @@ export function createTaskForUser(
   if (input.parent_source) {
     const src = getTaskByPublicId(db, input.parent_source);
     db.prepare('UPDATE tasks SET parent_source = ? WHERE id = ?').run(src!.id, row.id);
+  }
+  // 图片转写为任务附件（(task_id,sha256) 去重；storage_path 复用内容寻址路径），随后删除预上传行
+  for (const up of uploads) {
+    const dup = db.prepare('SELECT id FROM artifacts WHERE task_id = ? AND sha256 = ?').get(row.id, up.sha256);
+    if (!dup) {
+      insertArtifact(db, {
+        task_id: row.id,
+        user_id: userId,
+        filename: up.filename,
+        title: null,
+        kind: 'screenshot',
+        mime_type: up.mime_type,
+        size: up.size,
+        storage_path: up.storage_path,
+        sha256: up.sha256,
+      });
+    }
+    db.prepare('DELETE FROM uploads WHERE id = ?').run(up.id);
   }
   return { ok: true, task: getTask(db, row.id, userId) as TaskRow };
 }
@@ -123,6 +162,13 @@ export function dispatchNext(db: Database.Database, agentId: number, exclude: Re
   const changes = assignTask(db, next.id, next.user_id, agentId);
   if (changes !== 1) return null;
   const project = getProject(db, next.project_id, next.user_id);
+  // 任务图片附件（用户随任务上传的截图）：仅图片 mime，Agent 下载后烘入执行
+  const placeholders = INLINE_PREVIEW_MIMES.map(() => '?').join(',');
+  const attachments = db
+    .prepare(
+      `SELECT id, filename, mime_type, size FROM artifacts WHERE task_id = ? AND mime_type IN (${placeholders}) ORDER BY id ASC LIMIT 50`,
+    )
+    .all(next.id, ...INLINE_PREVIEW_MIMES) as AssignAttachment[];
   return {
     task_id: next.public_id,
     prompt: buildAssignPrompt(db, next),
@@ -131,6 +177,7 @@ export function dispatchNext(db: Database.Database, agentId: number, exclude: Re
     timeout_s: next.timeout_s ?? undefined,
     max_budget_usd: next.max_budget_usd ?? undefined,
     auto_commit_push: next.auto_commit_push === 1,
+    ...(attachments.length > 0 ? { attachments } : {}),
   };
 }
 

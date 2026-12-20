@@ -57,19 +57,42 @@ describe('[TP] 新建任务参数传递', () => {
     expect(body.auto_commit_push).toBe(true);
   });
 
-  it('完整参数透传：priority/timeout_s/max_budget_usd/followup_of（与 CreateTaskRequestSchema 对齐）', async () => {
+  it('完整参数透传：priority（分段按钮）/followup_of/image_ids（与 CreateTaskRequestSchema 对齐）', async () => {
+    // 产品决策（2026-12-21）：timeout_s/max_budget_usd 移出新建表单——无任务级使用场景，
+    // 执行超时/预算由 Agent 机器级配置缺省兜底（task_timeout_s/max_budget_usd）；
+    // API/schema 仍支持两字段（hub 侧测试覆盖）。未认领任务等 Agent 下次上线即派发（dispatchOnConnect）。
     const user = userEvent.setup();
-    const { calls } = renderDialog();
+    const { calls } = tpFakeApi((call) => {
+      if (call.method === 'POST' && call.path === '/api/tasks') return { status: 201, body: { task: tpTask({ public_id: 'T-77' }) } };
+      if (call.method === 'POST' && call.path === '/api/uploads') {
+        return { status: 201, body: { upload: { id: 4, filename: 'p.png', mime_type: 'image/png', size: 3 } } };
+      }
+      return { status: 404, body: { error: 'not_found' } };
+    });
+    render(<NewTaskDialog projects={[tpProject({ id: 1 })]} client={new ApiClient()} onClose={() => undefined} onCreated={() => undefined} />);
     await user.selectOptions(screen.getByTestId('task-project'), '1');
     await user.type(screen.getByTestId('task-title'), '带参任务');
-    await user.selectOptions(screen.getByTestId('task-priority'), 'high');
-    await user.type(screen.getByTestId('task-timeout'), '3600');
-    await user.type(screen.getByTestId('task-budget'), '2.5');
+    await user.click(screen.getByTestId('task-priority-high'));
+    const paste = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, 'clipboardData', {
+      value: { items: [{ kind: 'file', type: 'image/png', getAsFile: () => new File([new Uint8Array([1])], 'p.png', { type: 'image/png' }) }] },
+    });
+    screen.getByTestId('task-form').dispatchEvent(paste);
+    await waitFor(() => expect(screen.getByTestId('task-image-strip')).toBeInTheDocument());
     await user.type(screen.getByTestId('task-followup'), 'T-5');
     await user.click(screen.getByTestId('task-create-submit'));
     await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.path === '/api/tasks')).toBe(true));
-    const body = calls.find((c) => c.method === 'POST')?.body as Record<string, unknown>;
-    expect(body).toMatchObject({ project_id: 1, title: '带参任务', priority: 'high', timeout_s: 3600, max_budget_usd: 2.5, followup_of: 'T-5' });
+    const body = calls.find((c) => c.method === 'POST' && c.path === '/api/tasks')?.body as Record<string, unknown>;
+    expect(body).toMatchObject({ project_id: 1, title: '带参任务', priority: 'high', followup_of: 'T-5', image_ids: [4] });
+    expect(body).not.toHaveProperty('timeout_s');
+    expect(body).not.toHaveProperty('max_budget_usd');
+  });
+
+  it('timeout/预算字段已移出表单（产品决策 2026-12-21）；priority 为 radiogroup 按钮行', async () => {
+    renderDialog();
+    expect(document.getElementById('nt-timeout')).toBeNull();
+    expect(document.getElementById('nt-budget')).toBeNull();
+    expect(screen.getByTestId('task-priority')).toHaveAttribute('role', 'radiogroup');
   });
 
   it('[缺陷复现 B2] 用户显式关闭自动提交（勾选后取消勾选）→ 请求体必须携带 auto_commit_push:false', async () => {

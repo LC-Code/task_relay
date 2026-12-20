@@ -238,7 +238,6 @@ describe('[TP] ApiClient 端点契约对拍（路径/方法与 hub rest.ts 一�
       title: 't',
       description: undefined,
       priority: undefined,
-      timeout_s: undefined,
       followup_of: 'T-1',
     });
     const body = calls[0]?.body as Record<string, unknown>;
