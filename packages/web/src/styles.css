@@ -16,6 +16,8 @@
   --radius: 8px;
   --font: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
   --mono: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  /* 暗色原生控件（移动端 select 下拉/滚动条/表单控件跟随主题，避免白底闪屏） */
+  color-scheme: dark;
 }
 
 * {
@@ -56,6 +58,8 @@ body {
   font-family: var(--font);
   font-size: 14px;
   line-height: 1.5;
+  /* 长 token（路径/hash/命令）溢出保护：仅在将溢出时断行，不影响正常布局 */
+  overflow-wrap: break-word;
 }
 
 a {
@@ -86,8 +90,11 @@ button {
   cursor: pointer;
   font: inherit;
 }
-button:hover:not(:disabled) {
-  border-color: var(--accent);
+/* hover 反馈仅悬停能力设备生效：触屏点按后 :hover 粘滞（便利贴扶正上浮/按钮描边）会残留 */
+@media (hover: hover) {
+  button:hover:not(:disabled) {
+    border-color: var(--accent);
+  }
 }
 button:disabled {
   opacity: 0.5;
@@ -286,9 +293,11 @@ input[type='radio'] {
   height: 18px;
   flex: none;
 }
-.sidenav-item:hover {
-  background: var(--panel);
-  color: var(--text);
+@media (hover: hover) {
+  .sidenav-item:hover {
+    background: var(--panel);
+    color: var(--text);
+  }
 }
 .sidenav-item.active {
   background: var(--accent-soft);
@@ -494,9 +503,11 @@ input[type='radio'] {
     box-shadow 0.12s ease;
   color: #1e293b;
 }
-.task-note:hover {
-  transform: rotate(0deg) translateY(-2px);
-  box-shadow: 0 10px 22px #00000088;
+@media (hover: hover) {
+  .task-note:hover {
+    transform: rotate(0deg) translateY(-2px);
+    box-shadow: 0 10px 22px #00000088;
+  }
 }
 .task-note::before {
   content: '';
@@ -1176,4 +1187,200 @@ tr:last-child td {
 section[aria-label='用户审批'],
 section[aria-label='审计日志'] {
   background: transparent;
+}
+
+/* ---------- 移动端（≤640px）：顶栏导航 / 表格卡片化 / 触控目标 ---------- */
+
+@media (max-width: 640px) {
+  /* 输入控件 ≥16px：防 iOS Safari 聚焦时自动放大页面 */
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+
+  /* 触控目标：常规按钮 ≥38px（图片移除等小圆形角标除外） */
+  button {
+    min-height: 38px;
+  }
+  .img-item > button {
+    min-height: 0;
+  }
+
+  /* 侧栏 → sticky 顶栏。app-shell 退化为块布局：grid 项的 sticky 被限制在自身
+     grid area 内无法吸顶，块布局下 sticky 相对视口、受 .app-shell 高度约束。 */
+  .app-shell {
+    display: block;
+  }
+  .sidenav {
+    height: auto;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    padding: 8px 12px;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    z-index: 40;
+  }
+  /* 第一行：品牌（左，可截断）+ 用户区（右） */
+  .sidenav-brand {
+    flex: 1 1 auto;
+    min-width: 0;
+    justify-content: flex-start;
+    padding: 0;
+  }
+  .sidenav-brand span {
+    display: inline; /* 顶栏空间横排，恢复品牌名（900px 块曾隐藏） */
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .sidenav-foot {
+    flex: none;
+    margin-top: 0;
+    margin-left: auto;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    padding: 0;
+    border-top: none;
+  }
+  .sidenav-foot button {
+    width: auto;
+    padding: 6px 12px;
+  }
+  /* 第二行：菜单横排，超宽横向滚动（滚动条隐藏） */
+  .sidenav-menu {
+    order: 3;
+    flex: 1 1 100%;
+    min-width: 0;
+    flex-direction: row;
+    gap: 2px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .sidenav-menu::-webkit-scrollbar {
+    display: none;
+  }
+  /* 紧凑内距：admin 五菜单项（含「管理」）在 375px 宽一行放下，免横滚 */
+  .sidenav-item {
+    flex: none;
+    gap: 4px;
+    min-height: 38px;
+    padding: 7px 6px;
+    white-space: nowrap;
+  }
+  .sidenav-item.active {
+    box-shadow: inset 0 -2.5px 0 var(--accent); /* 横排导航：高亮指示改底边 */
+  }
+  .sidenav-label {
+    display: inline; /* 顶栏下恢复文字标签 */
+  }
+
+  .app-main {
+    padding: 12px;
+  }
+
+  /* 表格 → 卡片行：隐藏表头，每 tr 一张边框卡，td 用 data-label 生成字段名 */
+  table {
+    background: transparent;
+    border: none;
+  }
+  table thead {
+    display: none;
+  }
+  table tbody,
+  table tr,
+  table td {
+    display: block;
+    width: 100%;
+  }
+  table tr {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    margin-bottom: 10px;
+    padding: 8px 12px;
+  }
+  table td {
+    border: none;
+    padding: 3px 0;
+  }
+  table td[data-label]::before {
+    content: attr(data-label);
+    display: inline-block;
+    min-width: 5.5em;
+    margin-right: 10px;
+    color: var(--muted);
+    font-size: 12px;
+    vertical-align: top;
+  }
+  /* 操作列（无 data-label）：虚线分隔的独立区块，按钮横排可换行 */
+  table td:not([data-label]) {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    margin-top: 6px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--border);
+  }
+  .user-actions input {
+    flex: 1 1 100%;
+    width: auto;
+    min-width: 0;
+  }
+  /* 卡片模式放开截断：prompt 模板等全文展示 */
+  .truncate {
+    max-width: none;
+    overflow: visible;
+    white-space: normal;
+  }
+
+  /* 模态：窄边距 + 关闭按钮触控目标 */
+  .modal-backdrop {
+    padding: 12px 8px;
+  }
+  .modal-panel {
+    padding: 14px 12px;
+  }
+  .modal-close {
+    min-width: 36px;
+    padding: 0 10px;
+  }
+
+  /* 任务详情：标题/操作按钮允许换行；气泡加宽；参数说明单列 */
+  .detail-header h1 {
+    flex-wrap: wrap;
+  }
+  .detail-actions {
+    flex-wrap: wrap;
+  }
+  .msg {
+    max-width: 92%;
+  }
+  .composer {
+    align-items: flex-end;
+  }
+  .param-desc {
+    grid-template-columns: 1fr;
+  }
+  .param-desc dd {
+    margin: 0 0 6px;
+  }
+  /* 长命令改行内换行（触屏横向滚动 pre 体验差；复制缓冲不受视觉换行影响） */
+  .connect-command code,
+  .agent-onboarding pre code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  /* 变更文件路径（flex 项内 min-content 撑爆）：允许任意断点收缩 */
+  .changed-files summary {
+    flex-wrap: wrap;
+  }
+  .changed-files summary code {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
 }

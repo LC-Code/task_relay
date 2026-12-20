@@ -126,4 +126,12 @@ describe('ProjectsPage', () => {
     await user.click(within(confirm).getByTestId('project-delete-confirm-yes'));
     await waitFor(() => expect(screen.getByTestId('projects-page')).toHaveTextContent('引用'));
   });
+
+  it('表格单元格携带 data-label（移动端卡片化布局的字段名来源）', async () => {
+    renderProjects();
+    const row = await screen.findByTestId('project-row-1');
+    const labels = Array.from(row.querySelectorAll('td'), (td) => td.getAttribute('data-label'));
+    expect(labels).toEqual(['名称', '仓库路径', '基线分支', '描述', null]);
+  });
+
 });

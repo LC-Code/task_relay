@@ -220,17 +220,17 @@ export function AgentsPage(): ReactElement {
         <tbody>
           {agents.map((a) => (
             <tr key={a.id} data-testid={`agent-row-${a.id}`}>
-              <td>{a.name}</td>
-              <td>
+              <td data-label="名称">{a.name}</td>
+              <td data-label="Key 掩码">
                 <code>{a.key_mask}</code>{' '}
                 <button type="button" data-testid={`agent-reset-${a.id}`} onClick={() => setResetTarget(a)}>
                   重置
                 </button>
               </td>
-              <td>{a.status === 'online' ? '在线' : '离线'}</td>
-              <td>{formatDateTime(a.last_seen_at)}</td>
-              <td>{a.done_count}</td>
-              <td>{projects.find((p) => p.id === a.project_id)?.name ?? `project#${a.project_id}`}</td>
+              <td data-label="状态">{a.status === 'online' ? '在线' : '离线'}</td>
+              <td data-label="最近在线">{formatDateTime(a.last_seen_at)}</td>
+              <td data-label="完成数">{a.done_count}</td>
+              <td data-label="项目">{projects.find((p) => p.id === a.project_id)?.name ?? `project#${a.project_id}`}</td>
               <td>
                 <button type="button" data-testid={`agent-edit-${a.id}`} onClick={() => setEditTarget(a)}>
                   编辑

@@ -213,15 +213,17 @@ export function SchedulesPage(): ReactElement {
         <tbody>
           {schedules.map((s) => (
             <tr key={s.id} data-testid={`schedule-row-${s.id}`}>
-              <td>{s.name}</td>
-              <td>
+              <td data-label="名称">{s.name}</td>
+              <td data-label="cron">
                 <code>{s.cron}</code>
               </td>
-              <td>{s.timezone}</td>
-              <td className="truncate">{s.prompt_template}</td>
-              <td>{s.agent_id === null ? '—' : (agents.find((a) => a.id === s.agent_id)?.name ?? `agent#${s.agent_id}`)}</td>
-              <td>{s.enabled ? '已启用' : '已停用'}</td>
-              <td>{formatDateTime(s.next_run_at)}</td>
+              <td data-label="时区">{s.timezone}</td>
+              <td data-label="prompt 模板" className="truncate">
+                {s.prompt_template}
+              </td>
+              <td data-label="Agent">{s.agent_id === null ? '—' : (agents.find((a) => a.id === s.agent_id)?.name ?? `agent#${s.agent_id}`)}</td>
+              <td data-label="状态">{s.enabled ? '已启用' : '已停用'}</td>
+              <td data-label="下次运行">{formatDateTime(s.next_run_at)}</td>
               <td>
                 <button type="button" data-testid={`schedule-toggle-${s.id}`} onClick={() => void toggle(s)}>
                   {s.enabled ? '停用' : '启用'}

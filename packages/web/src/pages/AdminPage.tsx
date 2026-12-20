@@ -111,11 +111,11 @@ export function AdminPage(): ReactElement {
             <tbody>
               {users.map((u) => (
                 <tr key={u.id} data-testid={`user-row-${u.id}`}>
-                  <td>{u.id}</td>
-                  <td>{u.email}</td>
-                  <td>{u.name}</td>
-                  <td>{u.role === 'admin' ? '管理员' : '普通用户'}</td>
-                  <td>{STATUS_LABELS[u.status]}</td>
+                  <td data-label="ID">{u.id}</td>
+                  <td data-label="邮箱">{u.email}</td>
+                  <td data-label="昵称">{u.name}</td>
+                  <td data-label="角色">{u.role === 'admin' ? '管理员' : '普通用户'}</td>
+                  <td data-label="状态">{STATUS_LABELS[u.status]}</td>
                   <td className="user-actions">
                     <button type="button" data-testid={`user-approve-${u.id}`} onClick={() => void runAction(() => client.approveUser(u.id, 'active'))}>
                       启用
@@ -169,14 +169,14 @@ export function AdminPage(): ReactElement {
             <tbody>
               {logs.map((l, i) => (
                 <tr key={l.id} data-testid={`audit-row-${i}`}>
-                  <td>{formatDateTime(l.ts)}</td>
-                  <td>
+                  <td data-label="时间">{formatDateTime(l.ts)}</td>
+                  <td data-label="Actor">
                     {l.actor_type}
                     {l.actor_id !== null ? `#${l.actor_id}` : ''}
                   </td>
-                  <td>{l.action}</td>
-                  <td>{l.target ?? ''}</td>
-                  <td>{l.ip ?? ''}</td>
+                  <td data-label="动作">{l.action}</td>
+                  <td data-label="目标">{l.target ?? ''}</td>
+                  <td data-label="IP">{l.ip ?? ''}</td>
                 </tr>
               ))}
             </tbody>

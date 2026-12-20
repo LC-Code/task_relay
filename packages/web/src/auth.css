@@ -309,6 +309,34 @@
   }
 }
 
+@media (max-width: 640px) {
+  /* 手机：品牌区压缩（标识+主标题+能力标签），表单紧随其下免长滚动 */
+  .auth-hero {
+    padding: 20px 16px 14px;
+    gap: 12px;
+  }
+  .hero-copy h2 {
+    font-size: 20px;
+    margin-bottom: 0;
+  }
+  .hero-copy p {
+    display: none;
+  }
+  .hero-foot span {
+    font-size: 10.5px;
+    padding: 2px 8px;
+  }
+  .auth-form-pane {
+    padding: 18px 14px 28px;
+  }
+  .auth-card {
+    padding: 22px 16px;
+  }
+  .auth-card button[type='submit'] {
+    min-height: 44px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .orb,
   .flow-line,

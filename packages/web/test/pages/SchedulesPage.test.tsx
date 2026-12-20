@@ -172,4 +172,12 @@ describe('SchedulesPage', () => {
     expect(screen.getByTestId('schedule-submit')).toHaveTextContent('创建');
     expect(screen.getByTestId('schedule-name')).toHaveValue('');
   });
+
+  it('表格单元格携带 data-label（移动端卡片化布局的字段名来源）', async () => {
+    renderSchedules();
+    const row = await screen.findByTestId('schedule-row-20');
+    const labels = Array.from(row.querySelectorAll('td'), (td) => td.getAttribute('data-label'));
+    expect(labels).toEqual(['名称', 'cron', '时区', 'prompt 模板', 'Agent', '状态', '下次运行', null]);
+  });
+
 });

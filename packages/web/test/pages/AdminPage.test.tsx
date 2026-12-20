@@ -146,4 +146,26 @@ describe('AdminPage', () => {
     );
     await waitFor(() => expect(screen.getByTestId('admin-page')).toHaveTextContent('审计日志加载失败'));
   });
+
+  it('用户/审计表格单元格携带 data-label（移动端卡片化布局的字段名来源）', async () => {
+    renderAdmin(adminRoutes());
+    const userRow = await screen.findByTestId('user-row-2');
+    expect(Array.from(userRow.querySelectorAll('td'), (td) => td.getAttribute('data-label'))).toEqual([
+      'ID',
+      '邮箱',
+      '昵称',
+      '角色',
+      '状态',
+      null,
+    ]);
+    const auditRow = await screen.findByTestId('audit-row-0');
+    expect(Array.from(auditRow.querySelectorAll('td'), (td) => td.getAttribute('data-label'))).toEqual([
+      '时间',
+      'Actor',
+      '动作',
+      '目标',
+      'IP',
+    ]);
+  });
+
 });

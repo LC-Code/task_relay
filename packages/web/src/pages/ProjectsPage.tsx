@@ -167,15 +167,15 @@ export function ProjectsPage(): ReactElement {
         <tbody>
           {projects.map((p) => (
             <tr key={p.id} data-testid={`project-row-${p.id}`}>
-              <td>
+              <td data-label="名称">
                 <span className="color-dot" style={{ background: p.color }} aria-hidden />
                 {p.name}
               </td>
-              <td>
+              <td data-label="仓库路径">
                 <code>{p.repo_path}</code>
               </td>
-              <td>{p.base_branch}</td>
-              <td>{p.description ?? ''}</td>
+              <td data-label="基线分支">{p.base_branch}</td>
+              <td data-label="描述">{p.description ?? ''}</td>
               <td>
                 <button type="button" data-testid={`project-edit-${p.id}`} onClick={() => openEdit(p)}>
                   编辑

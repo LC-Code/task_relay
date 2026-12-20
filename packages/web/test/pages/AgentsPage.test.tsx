@@ -597,4 +597,12 @@ describe('AgentsPage', () => {
     lastSocket().simulateMessage({ type: 'agent.status', agent_id: '10', status: 'online', last_seen_at: '2026-12-20T00:00:00.000Z' });
     await waitFor(() => expect(screen.getByTestId('agent-row-10')).toHaveTextContent('在线'));
   });
+
+  it('表格单元格携带 data-label（移动端卡片化布局的字段名来源）', async () => {
+    renderAgents(agentsRoutes());
+    const row = await screen.findByTestId('agent-row-10');
+    const labels = Array.from(row.querySelectorAll('td'), (td) => td.getAttribute('data-label'));
+    expect(labels).toEqual(['名称', 'Key 掩码', '状态', '最近在线', '完成数', '项目', null]);
+  });
+
 });
