@@ -1,6 +1,6 @@
 # TaskRelay · 任务中继站
 
-多机 Claude Code 任务中继系统：Web/小程序下发任务 → Hub 调度 → 各机器 Agent 用 Claude Agent SDK 无头执行 → 线程消息/进度流/产物/diff/自动提交推送回传。支持接续链、提问-答复环、定时调度、多用户隔离。
+多机 Claude Code 任务中继系统：Web/小程序下发任务 → Hub 调度 → 各机器 Agent 用 Claude Code CLI 无头执行（stream-json；executor_backend 配置 cli/sdk，默认 cli）→ 线程消息/进度流/产物/diff/自动提交推送回传。支持接续链、提问-答复环、定时调度、多用户隔离。
 
 规划与评审文档：`docs/`（PRD / architecture / client-connection / task_list / reference-platform-analysis / review-findings-v1/v2）。
 
@@ -8,11 +8,11 @@
 
 ```
 Web/小程序 ──HTTPS+WSS──► Hub（云服务器/WSL2 Docker）──WSS（Agent 反向连接，NAT 友好）──► Agent×N
-                          SQLite + cron 调度 + 产物存储        Claude Agent SDK 无头执行
+                          SQLite + cron 调度 + 产物存储        Claude Code CLI 无头执行
 ```
 
 - **Hub**：Fastify REST + WS 网关 + 调度器；SQLite(WAL)；多用户 JWT（token_version 吊销）
-- **Agent**：零第三方 CLI 依赖（SDK 自带原生 CLI，linux-x64 ~400MB）；断线缓冲+重连对账；per-workdir 文件锁
+- **Agent**：零第三方 CLI 依赖（原生 CLI 随 SDK 平台包内置，linux-x64 ~400MB；cli 后端直接 spawn）；断线缓冲+重连对账；per-workdir 文件锁
 - **协议**：`packages/shared` 为单一事实源（状态机主表/WS 帧/DTO/标记行解析）
 
 ## 访问方式（交付产物如何打开）

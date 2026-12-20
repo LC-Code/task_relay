@@ -26,7 +26,8 @@ describe('buildConnectPrompt', () => {
 
   it('含执行器说明、第三方模型网关变量与 --no-service 自定义监控路径', () => {
     const p = buildConnectPrompt(INPUT);
-    expect(p).toContain('executor_type=claude');
+    expect(p).toContain('Claude Code CLI');
+    expect(p).toContain('executor_backend');
     expect(p).toContain('anthropic.env');
     expect(p).toContain('--no-service');
   });

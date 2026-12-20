@@ -283,7 +283,7 @@ export function AgentsPage(): ReactElement {
         </p>
         <p className="hint">
           说明：安装逻辑三 OS 共用单一代码源（下载/解压/依赖/配置）；仅自启机制按 OS 监督器适配（systemd / launchd /
-          任务计划程序），自接入流程中用户无感。执行器为 Claude Agent SDK（executor_type=claude）；第三方模型须 Anthropic
+          任务计划程序），自接入流程中用户无感。执行器为 Claude Code CLI 无头执行（stream-json；executor_backend 配置 cli/sdk，默认 cli）；第三方模型须 Anthropic
           协议兼容网关；自定义监控脚本替代系统自启时安装命令追加 --no-service。
         </p>
         <details className="guide-advanced">
@@ -293,18 +293,17 @@ export function AgentsPage(): ReactElement {
             用户级常驻（tmux/nohup/用户单元）零管理员权限但无开机自启与崩溃自愈；系统服务提供两者；会话级临时=前台运行，会话结束即下线。
           </p>
           <p className="hint">
-            定制执行环境：--claude-settings &lt;file&gt; 指定自定义 Claude 配置（如第三方模型/权限规则），agent 启动时校验并原子写入
-            TaskRelay 自管根 ~/.taskrelay/claude-root/.claude/settings.json（SDK projectConfigRoot 项目级 source），
-            不修改你的 ~/.claude/settings.json；配置该项时仓库 .claude 项目设置不加载（项目级 source 取自自管根）；
+            定制执行环境：--claude-settings &lt;file&gt; 指定自定义 Claude 配置（如第三方模型/权限规则）——cli 后端经 CLI 原生
+            --settings 直传；sdk 后端校验并原子写入自管根 ~/.taskrelay/claude-root/.claude/settings.json（projectConfigRoot
+            项目级 source），不修改你的 ~/.claude/settings.json；
             --permission-mode 指定权限模式（bypass / dontAsk / acceptEdits，任务帧可覆盖）；--env-file &lt;file&gt;
             放置认证/环境变量文件（复制写入 ~/.taskrelay/anthropic.env，0600，cli 启动自加载——不依赖监督器 EnvironmentFile，--no-service 亦生效）。
           </p>
           <p className="hint">
-            个人能力透传（写 ~/.taskrelay/config.json，0600）：claude_skills: 'all' 或名单（启用 ~/.claude/skills 与插件 skill）；
-            claude_plugins: 本地插件目录列表（marketplace 插件指向其安装目录——SDK plugins 仅支持 local 类型）；
-            claude_mcp: MCP 服务器配置表（SDK mcpServers 选项透传）；claude_executable: 指向本地 claude CLI
-            （SDK pathToClaudeCodeExecutable 选项；executable 是 JS 运行时选择器，非 CLI 路径），缺省用 SDK 内置同版本原生 CLI；
-            claude_extra_args: 追加 CLI 参数（extraArgs 透传）。均经 runner 并入 SDK query options。
+            个人能力透传（写 ~/.taskrelay/config.json，0600，cli 后端生效）：claude_cli_path: 自定义 CLI 二进制（缺省 SDK 捆绑
+            平台包原生二进制 → PATH claude）；claude_plugins: 本地插件目录（--plugin-dir 逐个透传）；claude_mcp: MCP 服务器配置表
+            （落 0600 文件经 --mcp-config 透传）；claude_extra_args: 追加 CLI 参数原样透传；claude_skills: 'all' 或名单
+            （cli 后端原生发现 cwd .claude/skills；sdk 后端经 SDK 选项启用）；executor_backend: 'cli'（默认）| 'sdk'。
           </p>
           <div data-testid="guide-os-steps">
           {guideOs === 'linux' ? (

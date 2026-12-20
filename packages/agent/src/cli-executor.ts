@@ -12,6 +12,12 @@ export interface CliExecOptions {
   maxBudgetUsd?: number;
   /** CLI 原生 --settings 文件路径（取代 SDK 模式的物化间接层） */
   settingsPath?: string;
+  /** 本地插件目录（--plugin-dir 逐个透传） */
+  plugins?: string[];
+  /** MCP 配置 JSON 文件路径（--mcp-config） */
+  mcpConfigPath?: string;
+  /** 追加 CLI 参数原样透传 */
+  extraArgs?: string[];
   abortController?: AbortController;
   /** 测试注入二进制路径 */
   binary?: string;
@@ -45,6 +51,9 @@ export async function* cliQuery(options: CliExecOptions): AsyncGenerator<unknown
   if (options.resume) args.push('--resume', options.resume);
   if (typeof options.maxBudgetUsd === 'number') args.push('--max-budget-usd', String(options.maxBudgetUsd));
   if (options.settingsPath) args.push('--settings', options.settingsPath);
+  for (const p of options.plugins ?? []) args.push('--plugin-dir', p);
+  if (options.mcpConfigPath) args.push('--mcp-config', options.mcpConfigPath);
+  if (options.extraArgs && options.extraArgs.length > 0) args.push(...options.extraArgs);
 
   const child = spawn(binary, args, { cwd: options.cwd, stdio: ['pipe', 'pipe', 'pipe'] });
   let stderr = '';

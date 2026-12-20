@@ -50,6 +50,9 @@ describe('cliQuery（直接 CLI 执行器）', () => {
         allowDangerouslySkipPermissions: true,
         includePartialMessages: true,
         settingsPath: '/x/settings.json',
+        plugins: ['/p1', '/p2'],
+        mcpConfigPath: '/m.json',
+        extraArgs: ['--foo'],
       }),
     );
     const argv = JSON.parse(readFileSync(argsFile, 'utf8')) as string[];
@@ -62,6 +65,12 @@ describe('cliQuery（直接 CLI 执行器）', () => {
     expect(argv).toContain('--settings');
     expect(argv).toContain('--output-format=stream-json');
     expect(argv).toContain('--verbose');
+    expect(argv).toContain('--plugin-dir');
+    expect(argv).toContain('/p1');
+    expect(argv).toContain('/p2');
+    expect(argv).toContain('--mcp-config');
+    expect(argv).toContain('/m.json');
+    expect(argv).toContain('--foo');
   });
 
   it('非零退出且无 result → 抛错带 stderr 尾部（可诊断）', async () => {

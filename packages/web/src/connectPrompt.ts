@@ -30,7 +30,7 @@ export function buildConnectPrompt(i: ConnectPromptInput): string {
    Windows 原生：node "$env:TEMP\\agent-install.mjs" --src ${i.httpBase} --hub ${i.wsUrl} --token ${i.token} --project-id ${i.projectId} --workdir ${i.workdir}
    （可选）自定义监控脚本替代系统自启：安装命令追加 --no-service，之后用你的 supervisor/cron/tmux 自行拉起。
    高级选项（权限模式 / 自定义 settings / 环境变量 / skills 插件 / MCP / 本地 CLI 指向等）在 Web「Agents」页的 agent 编辑里按 agent 管理（高级项，中枢加密存储）；--src 模式安装器自动拉取中枢配置生成 config/env/settings，无需命令行参数。
-   执行器为 Claude Agent SDK（executor_type=claude，agent 内置）；模型接入环境变量写中枢侧 agent env（Web 编辑）或本地 ~/.taskrelay/anthropic.env。
+   执行器为 Claude Code CLI 无头执行（stream-json；executor_backend 配置 cli/sdk，默认 cli）；模型接入环境变量写中枢侧 agent env（Web 编辑）或本地 ~/.taskrelay/anthropic.env（CLI 子进程继承 daemon 环境）。
 4. 验证自启与连接（按 OS 选一条，日志出现 WS 连接建立且无重复报错即成功）：
    Linux：systemctl status taskrelay-agent --no-pager；journalctl -u taskrelay-agent -n 20 --no-pager
    macOS：launchctl print gui/$(id -u)/com.taskrelay.agent | head -20；tail -20 ~/.taskrelay/agent.log

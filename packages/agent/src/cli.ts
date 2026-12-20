@@ -1,4 +1,5 @@
 import { hostname } from 'node:os';
+import { chmodSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { WebSocket } from 'ws';
 import { query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
@@ -57,6 +58,14 @@ async function main(): Promise<void> {
   };
 
   const cliBinary = resolveClaudeCli(cfg.claude_cli_path);
+  // MCP 配置落 0600 临时文件经 --mcp-config 透传
+  const mcpConfigPath = (() => {
+    if (!cfg.claude_mcp) return undefined;
+    const f = join(confDir, 'mcp-config.json');
+    writeFileSync(f, `${JSON.stringify(cfg.claude_mcp, null, 2)}\n`);
+    if (process.platform !== 'win32') chmodSync(f, 0o600);
+    return f;
+  })();
   const depsFor = (taskId: string): RunnerDeps => ({
     query: (options) => {
       const controller = (options as { abortController?: AbortController }).abortController;
@@ -71,6 +80,9 @@ async function main(): Promise<void> {
         includePartialMessages: o.includePartialMessages === true,
         maxBudgetUsd: typeof o.maxBudgetUsd === 'number' ? o.maxBudgetUsd : undefined,
         settingsPath: cfg.claude_settings_file,
+        plugins: cfg.claude_plugins,
+        mcpConfigPath,
+        extraArgs: cfg.claude_extra_args,
         abortController: controller,
         binary: cliBinary,
       }) as AsyncGenerator<unknown>;
