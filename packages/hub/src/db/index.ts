@@ -13,6 +13,17 @@ export function openDatabase(path: string): HubDb {
   db.pragma('foreign_keys = ON');
   db.pragma('busy_timeout = 5000');
   db.exec(SCHEMA_SQL);
+  // 轻量列迁移：存量 agents 表补 token_enc（Key 加密落库，见 agent-token-reveal）
+  const agentCols = db.prepare('PRAGMA table_info(agents)').all() as Array<{ name: string }>;
+  const agentAdds: Array<[string, string]> = [
+    ['token_enc', 'token_enc TEXT'],
+    ['workdir', 'workdir TEXT'],
+    ['permission_mode', "permission_mode TEXT NOT NULL DEFAULT 'bypass'"],
+    ['install_config_enc', 'install_config_enc TEXT'],
+  ];
+  for (const [name, ddl] of agentAdds) {
+    if (!agentCols.some((c) => c.name === name)) db.prepare(`ALTER TABLE agents ADD COLUMN ${ddl}`).run();
+  }
   return { db, close: () => db.close() };
 }
 

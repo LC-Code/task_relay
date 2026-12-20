@@ -77,8 +77,8 @@ export function listProjects(db: Database.Database, userId: number): ProjectRow[
 export function createAgent(db: Database.Database, input: CreateAgentInput): AgentRow {
   const info = db
     .prepare(
-      `INSERT INTO agents (user_id, project_id, name, description, location, token_hash, key_mask, allowed_workdirs, max_concurrency)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO agents (user_id, project_id, name, description, location, token_hash, token_enc, key_mask, allowed_workdirs, max_concurrency)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       input.user_id,
@@ -87,6 +87,7 @@ export function createAgent(db: Database.Database, input: CreateAgentInput): Age
       input.description ?? null,
       input.location ?? null,
       input.token_hash,
+      input.token_enc ?? null,
       input.key_mask,
       JSON.stringify(input.allowed_workdirs),
       input.max_concurrency,

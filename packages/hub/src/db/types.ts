@@ -31,6 +31,14 @@ export interface AgentRow {
   location: string | null;
   executor_type: string;
   token_hash: string;
+  /** AES-256-GCM 加密的明文 Key（用户决策：接入命令自动带入）；旧行可能为 null */
+  token_enc: string | null;
+  /** 默认工作目录（Web 侧配置；安装器 src 模式生成 config 用） */
+  workdir: string | null;
+  /** 权限模式（Web 侧配置；bypass/dontAsk/acceptEdits） */
+  permission_mode: string;
+  /** AES-256-GCM 加密的安装配置 blob（{env?, settings?}）；安装器拉取时解密 */
+  install_config_enc: string | null;
   key_mask: string;
   allowed_workdirs: string; // JSON
   max_concurrency: number;
@@ -163,6 +171,7 @@ export interface CreateAgentInput {
   project_id: number;
   name: string;
   token_hash: string;
+  token_enc?: string | null;
   key_mask: string;
   allowed_workdirs: string[];
   max_concurrency: number;

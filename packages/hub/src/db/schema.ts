@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS agents (
   location TEXT,
   executor_type TEXT NOT NULL DEFAULT 'claude',
   token_hash TEXT NOT NULL UNIQUE,
+  token_enc TEXT,
   key_mask TEXT NOT NULL,
   allowed_workdirs TEXT NOT NULL DEFAULT '[]',
   max_concurrency INTEGER NOT NULL DEFAULT 1,

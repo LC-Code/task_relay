@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { SignJWT, jwtVerify } from 'jose';
 import { LIMITS } from '@taskrelay/shared';
 
@@ -28,9 +28,35 @@ export async function verifySession(secret: string, token: string): Promise<Sess
   return { id, role: payload.role as 'admin' | 'user', tv: Number(payload.tv) };
 }
 
-/** Agent token 哈希（sha256 小写 hex，入库仅存哈希） */
+/** Agent token 哈希（sha256 小写 hex，认证校验用） */
 export function hashAgentToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
+}
+
+/** 加密落库密钥：SHA-256(HUB_JWT_SECRET) → AES-256-GCM key（密钥与 DB 同机，威胁模型见 README 安全节） */
+function dataKey(secret: string): Buffer {
+  return createHash('sha256').update(secret).digest();
+}
+
+/** AES-256-GCM 加密 Agent Key 明文（格式 iv.ct.tag，base64 段分隔） */
+export function encryptAgentToken(secret: string, plaintext: string): string {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', dataKey(secret), iv);
+  const ct = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  return `${iv.toString('base64')}.${ct.toString('base64')}.${cipher.getAuthTag().toString('base64')}`;
+}
+
+/** 解密落库 Key；格式错误/完整性校验失败 → null */
+export function decryptAgentToken(secret: string, stored: string): string | null {
+  const [iv, ct, tag] = stored.split('.');
+  if (!iv || !ct || !tag) return null;
+  try {
+    const decipher = createDecipheriv('aes-256-gcm', dataKey(secret), Buffer.from(iv, 'base64'));
+    decipher.setAuthTag(Buffer.from(tag, 'base64'));
+    return Buffer.concat([decipher.update(Buffer.from(ct, 'base64')), decipher.final()]).toString('utf8');
+  } catch {
+    return null;
+  }
 }
 
 /** tr_ + 16 字节（128bit）base64url；mask 保留首尾 4 字符 */

@@ -5,6 +5,7 @@ import {
   createUser,
   getUserByEmail,
   getUserById,
+  listUsers,
   bumpTokenVersion,
   insertAuditLog,
   listAuditLogs,
@@ -130,6 +131,19 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   );
 
   /* ---------- admin 端点 ---------- */
+
+  app.get('/api/users', { preHandler: preHandlerUser }, async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    // 仅暴露审批流所需字段，password_hash/token_version 不出网
+    const users = listUsers(req.server.db as Database.Database).map((u) => ({
+      id: u.id,
+      email: u.email,
+      name: u.name,
+      role: u.role,
+      status: u.status,
+    }));
+    return { users };
+  });
 
   app.post<{ Params: { id: string }; Body: { status: 'active' | 'disabled' } }>(
     '/api/users/:id/approve',

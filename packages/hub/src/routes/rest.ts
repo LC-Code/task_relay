@@ -8,11 +8,12 @@ import {
   LIMITS,
   MessageReplySchema,
   ScheduleRequestSchema,
+  PERMISSION_MODES,
 } from '@taskrelay/shared';
 import { authenticateBearer } from '../auth/middleware.js';
 import { randomBytes } from 'node:crypto';
 import { signSession } from '../auth/tokens.js';
-import { generateAgentToken, hashAgentToken } from '../auth/tokens.js';
+import { generateAgentToken, hashAgentToken, encryptAgentToken, decryptAgentToken } from '../auth/tokens.js';
 import * as repo from '../db/repositories.js';
 import type { ArtifactRow, CreateScheduleInput, ScheduleRow } from '../db/types.js';
 import * as taskService from '../services/task-service.js';
@@ -48,6 +49,41 @@ const AgentCreateSchema = z
   })
   .strict();
 
+/** 编辑端点：strict 白名单字段；空 body 拒绝；max_concurrency 对齐协议上限 8 */
+const AgentUpdateSchema = z
+  .object({
+    name: z.string().min(1).max(200).optional(),
+    project_id: z.number().int().min(1).optional(),
+    description: z.string().max(2000).nullable().optional(),
+    location: z.string().max(100).nullable().optional(),
+    max_concurrency: z.number().int().min(1).max(8).optional(),
+  })
+  .strict()
+  .refine((o) => Object.keys(o).length > 0);
+
+/** 安装配置（Web 侧 agent 记录 → 安装器生成 config/env/settings）：workdir/permission_mode 明文列，env/settings 加密 blob */
+const AgentInstallConfigSchema = z
+  .object({
+    workdir: z.string().min(1).max(4096).nullable().optional(),
+    permission_mode: z.enum(PERMISSION_MODES).optional(),
+    env: z.record(z.string(), z.string()).optional(),
+    settings: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict()
+  .refine((o) => Object.keys(o).length > 0);
+
+/** 项目编辑：strict 白名单字段；空 body 拒绝 */
+const ProjectUpdateSchema = z
+  .object({
+    name: z.string().min(1).max(200).optional(),
+    repo_path: z.string().min(1).max(4096).optional(),
+    base_branch: z.string().min(1).max(200).optional(),
+    color: z.string().max(20).nullable().optional(),
+    description: z.string().max(2000).nullable().optional(),
+  })
+  .strict()
+  .refine((o) => Object.keys(o).length > 0);
+
 const TaskListQuery = z
   .object({
     status: z.string().max(32).optional(),
@@ -80,9 +116,44 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     return { project: p };
   });
 
+  app.patch<{ Params: { id: string } }>('/api/projects/:id', { preHandler: pre }, async (req, reply) => {
+    const db = req.server.db;
+    const id = Number(req.params.id);
+    if (!repo.getProject(db, id, req.user!.id)) return notFound(reply);
+    const parsed = ProjectUpdateSchema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
+    const sets: string[] = [];
+    const vals: Array<string | null> = [];
+    for (const key of ['name', 'repo_path', 'base_branch', 'color', 'description'] as const) {
+      if (parsed.data[key] !== undefined) {
+        sets.push(`${key} = ?`);
+        vals.push(parsed.data[key] as string | null);
+      }
+    }
+    db.prepare(`UPDATE projects SET ${sets.join(', ')} WHERE id = ?`).run(...vals, id);
+    repo.insertAuditLog(db, { actor_id: req.user!.id, actor_type: 'user', action: 'project_update', target: String(id), ip: req.ip });
+    return { project: repo.getProject(db, id, req.user!.id) };
+  });
+
+  // 删除守卫：agents/tasks/schedules 任一引用即拒（三表 FK 无级联）
+  app.delete<{ Params: { id: string } }>('/api/projects/:id', { preHandler: pre }, async (req, reply) => {
+    const db = req.server.db;
+    const id = Number(req.params.id);
+    if (!repo.getProject(db, id, req.user!.id)) return notFound(reply);
+    const count = (sql: string): number => (db.prepare(sql).get(id) as { n: number }).n;
+    const refs =
+      count('SELECT COUNT(*) AS n FROM agents WHERE project_id = ?') +
+      count('SELECT COUNT(*) AS n FROM tasks WHERE project_id = ?') +
+      count('SELECT COUNT(*) AS n FROM schedules WHERE project_id = ?');
+    if (refs > 0) return reply.code(409).send({ error: 'project_in_use' });
+    db.prepare('DELETE FROM projects WHERE id = ?').run(id);
+    repo.insertAuditLog(db, { actor_id: req.user!.id, actor_type: 'user', action: 'project_delete', target: String(id), ip: req.ip });
+    return reply.code(204).send();
+  });
+
   /* ---------- agents ---------- */
   app.get('/api/agents', { preHandler: pre }, (req) => ({
-    agents: repo.listAgents(req.server.db, req.user!.id).map((a) => ({ ...a, token_hash: undefined })),
+    agents: repo.listAgents(req.server.db, req.user!.id).map((a) => ({ ...a, token_hash: undefined, token_enc: undefined })),
   }));
 
   app.post('/api/agents', { preHandler: pre }, async (req, reply) => {
@@ -90,6 +161,8 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
     if (!repo.getProject(req.server.db, parsed.data.project_id, req.user!.id)) return notFound(reply);
     const { token, hash, mask } = generateAgentToken();
+    // 加密落库（用户决策：接入命令自动带入 Key）；认证仍走 token_hash
+    const tokenEnc = encryptAgentToken(req.server.jwtSecret as string, token);
     const agent = repo.createAgent(req.server.db, {
       user_id: req.user!.id,
       project_id: parsed.data.project_id,
@@ -97,13 +170,82 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
       description: parsed.data.description ?? null,
       location: parsed.data.location ?? null,
       token_hash: hash,
+      token_enc: tokenEnc,
       key_mask: mask,
       allowed_workdirs: [],
       max_concurrency: 1,
     });
     repo.insertAuditLog(req.server.db, { actor_id: req.user!.id, actor_type: 'user', action: 'agent_create', target: String(agent.id), ip: req.ip });
-    // token 仅创建时一次性返回（v2.2 定案：不存储可逆副本）
-    return reply.code(201).send({ agent: { ...agent, token_hash: undefined }, token });
+    // 明文仅创建响应返回一次；落库为密文，属主可经 GET /api/agents/:id/token 取回
+    return reply.code(201).send({ agent: { ...agent, token_hash: undefined, token_enc: undefined }, token });
+  });
+
+  app.get<{ Params: { id: string } }>('/api/agents/:id/token', { preHandler: pre }, async (req, reply) => {
+    const db = req.server.db;
+    const agent = repo.getAgentById(db, Number(req.params.id));
+    if (!agent || agent.user_id !== req.user!.id) return notFound(reply);
+    if (!agent.token_enc) return reply.code(409).send({ error: 'token_not_recoverable' });
+    const token = decryptAgentToken(req.server.jwtSecret as string, agent.token_enc);
+    if (token === null) return reply.code(409).send({ error: 'token_not_recoverable' });
+    repo.insertAuditLog(db, { actor_id: req.user!.id, actor_type: 'user', action: 'agent_token_reveal', target: String(agent.id), ip: req.ip });
+    return { token };
+  });
+
+  app.patch<{ Params: { id: string } }>('/api/agents/:id', { preHandler: pre }, async (req, reply) => {
+    const db = req.server.db;
+    const agent = repo.getAgentById(db, Number(req.params.id));
+    if (!agent || agent.user_id !== req.user!.id) return notFound(reply);
+    const parsed = AgentUpdateSchema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
+    if (parsed.data.project_id !== undefined && !repo.getProject(db, parsed.data.project_id, req.user!.id)) {
+      return notFound(reply);
+    }
+    const sets: string[] = [];
+    const vals: Array<string | number | null> = [];
+    for (const key of ['name', 'project_id', 'description', 'location', 'max_concurrency'] as const) {
+      if (parsed.data[key] !== undefined) {
+        sets.push(`${key} = ?`);
+        vals.push(parsed.data[key] as string | number | null);
+      }
+    }
+    db.prepare(`UPDATE agents SET ${sets.join(', ')} WHERE id = ?`).run(...vals, agent.id);
+    repo.insertAuditLog(db, { actor_id: req.user!.id, actor_type: 'user', action: 'agent_update', target: String(agent.id), ip: req.ip });
+    const updated = repo.getAgentById(db, agent.id);
+    return { agent: { ...updated, token_hash: undefined, token_enc: undefined } };
+  });
+
+  // Web 侧写安装配置：安装器凭 agent token 经 GET /api/agent/install-config 拉取生成 config/env/settings
+  app.put<{ Params: { id: string } }>('/api/agents/:id/install-config', { preHandler: pre }, async (req, reply) => {
+    const db = req.server.db;
+    const agent = repo.getAgentById(db, Number(req.params.id));
+    if (!agent || agent.user_id !== req.user!.id) return notFound(reply);
+    const parsed = AgentInstallConfigSchema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
+    if (parsed.data.workdir !== undefined) {
+      db.prepare('UPDATE agents SET workdir = ? WHERE id = ?').run(parsed.data.workdir, agent.id);
+    }
+    if (parsed.data.permission_mode !== undefined) {
+      db.prepare('UPDATE agents SET permission_mode = ? WHERE id = ?').run(parsed.data.permission_mode, agent.id);
+    }
+    if (parsed.data.env !== undefined || parsed.data.settings !== undefined) {
+      let blob: Record<string, unknown> = {};
+      if (agent.install_config_enc) {
+        const plain = decryptAgentToken(req.server.jwtSecret as string, agent.install_config_enc);
+        if (plain) {
+          try {
+            blob = JSON.parse(plain) as Record<string, unknown>;
+          } catch {
+            blob = {};
+          }
+        }
+      }
+      if (parsed.data.env !== undefined) blob.env = parsed.data.env;
+      if (parsed.data.settings !== undefined) blob.settings = parsed.data.settings;
+      db.prepare('UPDATE agents SET install_config_enc = ? WHERE id = ?')
+        .run(encryptAgentToken(req.server.jwtSecret as string, JSON.stringify(blob)), agent.id);
+    }
+    repo.insertAuditLog(db, { actor_id: req.user!.id, actor_type: 'user', action: 'agent_install_config', target: String(agent.id), ip: req.ip });
+    return reply.code(204).send();
   });
 
   app.post<{ Params: { id: string } }>('/api/agents/:id/reset-key', { preHandler: pre }, async (req, reply) => {
@@ -111,7 +253,8 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     const agent = repo.getAgentById(db, Number(req.params.id));
     if (!agent || agent.user_id !== req.user!.id) return notFound(reply);
     const { token, hash, mask } = generateAgentToken();
-    db.prepare('UPDATE agents SET token_hash = ?, key_mask = ? WHERE id = ?').run(hash, mask, agent.id);
+    db.prepare('UPDATE agents SET token_hash = ?, key_mask = ?, token_enc = ? WHERE id = ?')
+      .run(hash, mask, encryptAgentToken(req.server.jwtSecret as string, token), agent.id);
     repo.insertAuditLog(db, { actor_id: req.user!.id, actor_type: 'user', action: 'agent_reset_key', target: String(agent.id), ip: req.ip });
     return reply.code(201).send({ token }); // 一次性展示（PRD F2 轮换）
   });

@@ -6,6 +6,7 @@ import type Database from 'better-sqlite3';
 import { authRoutes, type EmailBuckets } from './auth/routes.js';
 import { wsGateway, wsHub, type GatewayOptions } from './ws/gateway.js';
 import { restRoutes } from './routes/rest.js';
+import { installRoutes } from './install/routes.js';
 import { Scheduler } from './scheduler/index.js';
 import * as taskService from './services/task-service.js';
 import type { ScheduleRow } from './db/types.js';
@@ -64,6 +65,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   await app.register(authRoutes);
   await app.register((instance) => wsGateway(instance, opts.gateway ?? {}));
   await app.register(restRoutes);
+  await app.register(installRoutes);
 
   // 调度器接线：tick → 建任务 → 若绑定 Agent 在线则派发
   const scheduler = new Scheduler(opts.db, (scheduleId) => {
