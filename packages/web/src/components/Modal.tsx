@@ -5,10 +5,12 @@ export interface ModalProps {
   title: string;
   onClose?: () => void;
   children: ReactNode;
+  /** 背景点击是否关闭（默认 false：严格模态，防误触丢失已填表单；取消按钮始终可关） */
+  dismissOnBackdrop?: boolean;
 }
 
 /** 轻量模态框（无 UI 库依赖）：backdrop 点击关闭 */
-export function Modal({ testId, title, onClose, children }: ModalProps): ReactElement {
+export function Modal({ testId, title, onClose, children, dismissOnBackdrop = false }: ModalProps): ReactElement {
   return (
     <div
       className="modal-backdrop"
@@ -17,7 +19,7 @@ export function Modal({ testId, title, onClose, children }: ModalProps): ReactEl
       aria-modal="true"
       aria-label={title}
       onClick={(e) => {
-        if (e.target === e.currentTarget && onClose) onClose();
+        if (dismissOnBackdrop && e.target === e.currentTarget && onClose) onClose();
       }}
     >
       <div className="modal-panel">

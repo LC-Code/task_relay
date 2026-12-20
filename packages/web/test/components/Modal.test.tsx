@@ -1,31 +1,31 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { Modal } from '../../src/components/Modal';
 
-describe('Modal', () => {
-  it('backdrop 点击 → onClose；面板内点击 → 不关闭', async () => {
-    const user = userEvent.setup();
+describe('Modal 严格模态', () => {
+  it('默认背景点击不关闭（防误触丢失表单）；取消按钮可关', () => {
     const onClose = vi.fn();
     render(
-      <Modal testId="m" title="T" onClose={onClose}>
-        <button>inside</button>
+      <Modal testId="m1" title="t" onClose={onClose}>
+        <button type="button" onClick={onClose}>
+          取消
+        </button>
       </Modal>,
     );
-    await user.click(screen.getByRole('button', { name: 'inside' }));
+    fireEvent.click(screen.getByTestId('m1'));
     expect(onClose).not.toHaveBeenCalled();
-    await user.click(screen.getByTestId('m'));
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('无 onClose 时 backdrop 点击不抛错', async () => {
-    const user = userEvent.setup();
+  it('dismissOnBackdrop=true 时背景点击关闭', () => {
+    const onClose = vi.fn();
     render(
-      <Modal testId="m2" title="T2">
+      <Modal testId="m2" title="t" onClose={onClose} dismissOnBackdrop>
         <span>x</span>
       </Modal>,
     );
-    await user.click(screen.getByTestId('m2'));
-    expect(screen.getByTestId('m2')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('m2'));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

@@ -376,17 +376,66 @@ form {
   font-size: 12px;
 }
 
-.task-card {
+/* 便利贴墙：任务=贴于泳道的贴纸（颜色=优先级，微倾角，悬停扶正上浮） */
+.task-note {
+  position: relative;
   display: block;
-  margin-top: 8px;
-  padding: 8px 10px;
-  background: var(--panel-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  color: var(--text);
+  margin-top: 12px;
+  padding: 12px 10px 9px;
+  border-radius: 2px;
+  box-shadow: 0 6px 14px #00000066;
+  transform: rotate(var(--rot, 0deg));
+  transition:
+    transform 0.12s ease,
+    box-shadow 0.12s ease;
+  color: #1e293b;
 }
-.task-card:hover {
-  border-color: var(--accent);
+.task-note:hover {
+  transform: rotate(0deg) translateY(-2px);
+  box-shadow: 0 10px 22px #00000088;
+}
+.task-note::before {
+  content: '';
+  position: absolute;
+  top: -7px;
+  left: 50%;
+  width: 54px;
+  height: 15px;
+  transform: translateX(-50%) rotate(-1.5deg);
+  background: #ffffff66;
+  border-radius: 2px;
+  box-shadow: 0 1px 3px #0003;
+}
+.task-note .task-pid {
+  color: #334155;
+  opacity: 0.75;
+}
+.task-note .task-title {
+  color: #0f172a;
+}
+.task-note .task-meta {
+  color: #334155;
+}
+.task-note .priority {
+  border-color: #0f172a33;
+  color: #0f172a;
+  background: #ffffff77;
+}
+.task-note .mark {
+  background: #0f172a1a;
+  color: #0f172a;
+}
+.note-p-low {
+  background: #bfdbfe;
+}
+.note-p-medium {
+  background: #fde68a;
+}
+.note-p-high {
+  background: #fbcfe8;
+}
+.note-p-urgent {
+  background: #fecaca;
 }
 
 .task-card-head {

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState, type FormEvent, type ReactElement } f
 import { ApiError } from '../api/client';
 import { formatDateTime } from '../format';
 import { useAuth } from '../state/auth';
+import { useWsStore } from '../ws/context';
+import type { UserPushFrame } from '../api/types';
 import { Modal } from '../components/Modal';
 import { TokenReveal } from '../components/TokenReveal';
 import { AgentConnectModal } from '../components/AgentConnectModal';
@@ -54,6 +56,8 @@ export function AgentsPage(): ReactElement {
   const [guideOs, setGuideOs] = useState<'linux' | 'mac' | 'windows'>('linux');
   const selectedProject = projects.find((p) => String(p.id) === projectId);
 
+  const store = useWsStore();
+
   const load = useCallback(() => {
     Promise.all([client.listProjects(), client.listAgents()])
       .then(([p, a]) => {
@@ -67,6 +71,25 @@ export function AgentsPage(): ReactElement {
   useEffect(() => {
     load();
   }, [load]);
+
+  // 在线状态实时推送（agent.status 帧）+ 重连全量校准，免手动刷新
+  useEffect(() => {
+    if (!store) return;
+    const offFrame = store.onFrame((frame) => {
+      const f = frame as UserPushFrame;
+      if (f.type !== 'agent.status') return;
+      setAgents((prev) =>
+        prev.map((a) =>
+          String(a.id) === String(f.agent_id) ? { ...a, status: f.status, last_seen_at: f.last_seen_at ?? a.last_seen_at } : a,
+        ),
+      );
+    });
+    const offReconnect = store.onReconnect(load);
+    return () => {
+      offFrame();
+      offReconnect();
+    };
+  }, [store, load]);
 
   const submit = async (e: FormEvent): Promise<void> => {
     e.preventDefault();

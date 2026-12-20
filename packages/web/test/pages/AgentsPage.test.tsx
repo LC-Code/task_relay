@@ -5,6 +5,8 @@ import { AgentsPage } from '../../src/pages/AgentsPage';
 import { AuthProvider } from '../../src/state/auth';
 import { ApiClient } from '../../src/api/client';
 import { SocketProvider } from '../../src/ws/context';
+import { UserSocketStore } from '../../src/ws/socket';
+import { MockWebSocket, lastSocket } from '../helpers/mockSocket';
 import { fakeApi, routeTable, type FakeHandler } from '../helpers/fakeApi';
 import { agent, project } from '../helpers/fixtures';
 
@@ -567,5 +569,32 @@ describe('AgentsPage', () => {
     expect(guide).toHaveTextContent('Node');
     expect(guide).toHaveTextContent('curl');
     expect(guide).toHaveTextContent('--src');
+  });
+  it('Agents 页在线状态经 WS 帧实时更新（免刷新）', async () => {
+    const store = new UserSocketStore({
+      fetchTicket: async () => 'tk',
+      socketFactory: (url) => new MockWebSocket(url) as unknown as WebSocket,
+      backoffBaseMs: 5,
+    });
+    fakeApi(
+      routeTable({
+        'GET /api/projects': { body: { projects: [project({ id: 1 })] } },
+        'GET /api/agents': { body: { agents: [agent({ id: 10, status: 'offline' })] } },
+      }),
+    );
+    render(
+      <SocketProvider store={store}>
+        <AuthProvider client={new ApiClient()}>
+          <AgentsPage />
+        </AuthProvider>
+      </SocketProvider>,
+    );
+    await screen.findByTestId('agent-row-10');
+    expect(screen.getByTestId('agent-row-10')).toHaveTextContent('离线');
+    store.connect();
+    await vi.waitFor(() => expect(lastSocket()).toBeTruthy());
+    lastSocket().simulateOpen();
+    lastSocket().simulateMessage({ type: 'agent.status', agent_id: '10', status: 'online', last_seen_at: '2026-12-20T00:00:00.000Z' });
+    await waitFor(() => expect(screen.getByTestId('agent-row-10')).toHaveTextContent('在线'));
   });
 });
