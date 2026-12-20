@@ -44,19 +44,6 @@ const PERMISSION_MAP: Record<string, string> = {
 };
 
 /** 最小 env 白名单（security S-H1：不盲目 spread process.env） */
-/** SDK env 为子进程环境「替换」而非合并：白名单透传模型认证变量（官方 Key / 网关 AUTH_TOKEN+BASE_URL /
- * 云厂商 Bedrock/Vertex）与基础路径变量；其余进程 env（git 凭据等）不外泄进 executor 子进程 */
-const ENV_PREFIXES = ['ANTHROPIC_', 'CLAUDE_', 'AWS_', 'GOOGLE_', 'CLOUD_ML_'];
-const ENV_EXACT = new Set(['PATH', 'HOME', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR']);
-
-export function minimalEnv(): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (v === undefined) continue;
-    if (ENV_EXACT.has(k) || ENV_PREFIXES.some((p) => k.startsWith(p))) env[k] = v;
-  }
-  return env;
-}
 
 export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: RunnerDeps): Promise<void> {
   const controller = new AbortController();
@@ -95,7 +82,8 @@ export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: Runne
       // 显式三源：用户物化的 ~/.claude/settings.json（claude_settings_file）经 user 源生效
       settingSources: ['user', 'project', 'local'],
       maxBudgetUsd: assign.max_budget_usd,
-      env: minimalEnv(),
+      // 不传 env 选项：SDK env 为替换语义且实测在 systemd 上下文破坏 CLI 认证（子进程秒死/Not logged in）；
+      // 认证变量由 daemon 进程环境继承（unit EnvironmentFile / 进程 env），环境收敛在 unit 层完成
       abortController: controller,
       // 机器级 knob（config：claude_skills/claude_plugins/claude_mcp）透传
       ...(deps.sdkOptions ?? {}),

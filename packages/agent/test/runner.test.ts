@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { resolveOutcome, parseMarkers } from '@taskrelay/shared';
-import { runTask, minimalEnv, type RunnerDeps, type SentFrame } from '../src/runner.js';
+import { runTask, type RunnerDeps, type SentFrame } from '../src/runner.js';
 
 /** 假 SDK 消息流 */
 function fakeQuery(messages: unknown[], opts: { sessionId?: string } = { sessionId: 'sid-1' }) {
@@ -138,20 +138,17 @@ describe('runTask（SDK 封装：started/事件/标记/complete）', () => {
     expect(deps.sent.find((f) => f.type === 'fail')).toMatchObject({ reason: 'executor_error' });
   });
 
-  it('最小 env：仅白名单变量（不盲目 spread process.env）', async () => {
-    let capturedEnv: Record<string, string> | undefined;
+  it('不传 env 选项（子进程继承 daemon 环境；SDK env 替换语义在 systemd 上下文破坏认证）', async () => {
+    let capturedOptions: Record<string, unknown> | null = null;
     const deps = makeDeps({
-      query: (async function* (this: unknown, options: { env?: Record<string, string> }) {
-        capturedEnv = options.env;
+      query: (async function* (options: Record<string, unknown>) {
+        capturedOptions = options;
         yield { type: 'system', subtype: 'init', session_id: 's' };
         yield resultMsg();
       }) as unknown as RunnerDeps['query'],
     });
-    process.env.TASKRELAY_LEAK_TEST = 'should-not-pass';
     await runTask(conn(deps), assign, deps);
-    expect(capturedEnv).toBeDefined();
-    expect(Object.keys(capturedEnv as Record<string, string>)).not.toContain('TASKRELAY_LEAK_TEST');
-    delete process.env.TASKRELAY_LEAK_TEST;
+    expect(capturedOptions).not.toHaveProperty('env');
   });
 });
 
@@ -209,26 +206,5 @@ describe('FILE 标记产物上传（PRD F5）', () => {
     const deps2 = makeDeps({ ...emptyChanges, commitAndPush: commitAndPush as unknown as RunnerDeps['commitAndPush'] });
     await runTask(conn(deps2), { ...assign, auto_commit_push: true }, deps2);
     expect(commitAndPush).toHaveBeenCalledTimes(2);
-  });
-  it('minimalEnv 白名单：认证变量（网关/官方/云厂商）透传，无关秘密不外泄', () => {
-    const saved = { ...process.env };
-    try {
-      process.env.ANTHROPIC_AUTH_TOKEN = 'tok-gw';
-      process.env.ANTHROPIC_BASE_URL = 'https://gw.example.com';
-      process.env.ANTHROPIC_API_KEY = 'sk-ant';
-      process.env.PATH = '/usr/bin';
-      process.env.HOME = '/home/u';
-      process.env.GIT_CREDENTIALS = 'secret';
-      const env = minimalEnv();
-      expect(env.ANTHROPIC_AUTH_TOKEN).toBe('tok-gw');
-      expect(env.ANTHROPIC_BASE_URL).toBe('https://gw.example.com');
-      expect(env.ANTHROPIC_API_KEY).toBe('sk-ant');
-      expect(env.PATH).toBe('/usr/bin');
-      expect(env.HOME).toBe('/home/u');
-      expect(env.GIT_CREDENTIALS).toBeUndefined();
-    } finally {
-      for (const k of Object.keys(process.env)) delete process.env[k];
-      Object.assign(process.env, saved);
-    }
   });
 });
