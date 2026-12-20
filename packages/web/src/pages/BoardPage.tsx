@@ -9,33 +9,6 @@ import { TaskCard } from '../components/TaskCard';
 import { useWsStore } from '../ws/context';
 import type { Agent, Project, Task, UserPushFrame } from '../api/types';
 
-interface OrphanColumnProps {
-  tasks: Task[];
-  agentNameOf: (agentId: number | null) => string | null;
-}
-
-/** 未归类列：project_id 不属于当前项目列表的任务（如 WS task.created 乐观入板、项目已删） */
-function OrphanColumn({ tasks, agentNameOf }: OrphanColumnProps): ReactElement | null {
-  if (tasks.length === 0) return null;
-  return (
-    <section className="board-project board-orphan" data-testid="project-orphan">
-      <h2>未归类</h2>
-      {LANE_ORDER.map((lane) => {
-        const laneTasks = tasks.filter((t) => laneOf(t.status) === lane);
-        if (laneTasks.length === 0) return null;
-        return (
-          <div key={lane} className="board-lane" data-testid={`orphan-lane-${lane}`}>
-            <h3>{LANE_LABELS[lane]}</h3>
-            {laneTasks.map((t) => (
-              <TaskCard key={t.public_id} task={t} agentName={agentNameOf(t.agent_id)} />
-            ))}
-          </div>
-        );
-      })}
-    </section>
-  );
-}
-
 /**
  * 看板：项目列 × 状态泳道（shared KANBAN_LANES 单一事实源）。
  * WS 实时：task.created 入板、task.status 换道、重连后 REST 全量校准。
@@ -120,33 +93,39 @@ export function BoardPage(): ReactElement {
       ) : projects.length === 0 ? (
         <p className="empty">暂无项目，请先到「项目」页创建。</p>
       ) : (
-        <div className="board-grid">
-          {projects.map((p) => (
-            <section key={p.id} className="board-project" data-testid={`project-${p.id}`}>
-              <h2>
-                <span className="color-dot" style={{ background: p.color }} aria-hidden />
-                {p.name}
-              </h2>
-              {LANE_ORDER.map((lane) => {
-                const laneTasks = tasks.filter((t) => t.project_id === p.id && laneOf(t.status) === lane);
-                return (
-                  <div key={lane} className="board-lane" data-testid={`lane-${lane}`}>
-                    <h3>
-                      {LANE_LABELS[lane]}
-                      <span className="lane-count" data-testid={`lane-count-${lane}`}>
-                        {laneTasks.length}
-                      </span>
-                    </h3>
-                    {laneTasks.length === 0 ? <p className="hint lane-empty">暂无任务</p> : null}
-                    {laneTasks.map((t) => (
+        <div className="board-wall">
+          {LANE_ORDER.map((lane) => {
+            const laneTasks = tasks.filter((t) => laneOf(t.status) === lane);
+            const groups: Array<{ key: string; label: string; color: string; ts: typeof laneTasks }> = [];
+            for (const p of projects) {
+              const ts = laneTasks.filter((t) => t.project_id === p.id);
+              if (ts.length > 0) groups.push({ key: `p${p.id}`, label: p.name, color: p.color, ts });
+            }
+            const orphans = laneTasks.filter((t) => !projects.some((p) => p.id === t.project_id));
+            if (orphans.length > 0) groups.push({ key: 'orphan', label: '未归类', color: '#64748b', ts: orphans });
+            return (
+              <section key={lane} className="board-lane-col" data-testid={`lane-${lane}`}>
+                <h3>
+                  {LANE_LABELS[lane]}
+                  <span className="lane-count" data-testid={`lane-count-${lane}`}>
+                    {laneTasks.length}
+                  </span>
+                </h3>
+                {laneTasks.length === 0 ? <p className="hint lane-empty">暂无任务</p> : null}
+                {groups.map((g) => (
+                  <div key={g.key} className="board-project-group" data-testid={`board-group-${g.key}`}>
+                    <span className="group-label">
+                      <span className="color-dot" style={{ background: g.color }} aria-hidden />
+                      {g.label}
+                    </span>
+                    {g.ts.map((t) => (
                       <TaskCard key={t.public_id} task={t} agentName={agentName(t.agent_id)} />
                     ))}
                   </div>
-                );
-              })}
-            </section>
-          ))}
-          <OrphanColumn tasks={tasks.filter((t) => !projects.some((p) => p.id === t.project_id))} agentNameOf={agentName} />
+                ))}
+              </section>
+            );
+          })}
         </div>
       )}
       {dialogOpen && projects ? (

@@ -44,9 +44,9 @@ describe('BoardPage 泳道映射', () => {
   it('泳道计数徽章与空态提示', async () => {
     renderBoard(boardRoutes([task({ public_id: 'T-1', status: 'pending', project_id: 1 })]));
     await waitFor(() => expect(screen.getByTestId('task-T-1')).toBeInTheDocument());
-    const lanePending = within(screen.getByTestId('project-1')).getByTestId('lane-pending_claim');
+    const lanePending = screen.getByTestId('lane-pending_claim');
     expect(within(lanePending).getByTestId('lane-count-pending_claim')).toHaveTextContent('1');
-    const laneDone = within(screen.getByTestId('project-1')).getByTestId('lane-delivered');
+    const laneDone = screen.getByTestId('lane-delivered');
     expect(within(laneDone).getByTestId('lane-count-delivered')).toHaveTextContent('0');
     expect(laneDone).toHaveTextContent('暂无任务');
   });
@@ -65,8 +65,8 @@ describe('BoardPage 泳道映射', () => {
     renderBoard(boardRoutes(tasks));
     await waitFor(() => expect(screen.getByTestId('task-T-1')).toBeInTheDocument());
 
-    const lane = (projectId: number, key: string): HTMLElement =>
-      within(screen.getByTestId(`project-${projectId}`)).getByTestId(`lane-${key}`);
+    // 全幅阶段墙：lane testid 为顶层列（项目分组在列内）
+    const lane = (_projectId: number, key: string): HTMLElement => screen.getByTestId(`lane-${key}`);
 
     expect(within(lane(1, 'pending_claim')).getByTestId('task-T-1')).toBeInTheDocument();
     expect(within(lane(1, 'executing')).getByTestId('task-T-2')).toBeInTheDocument();
@@ -77,7 +77,7 @@ describe('BoardPage 泳道映射', () => {
     expect(lane(1, 'terminated')).toContainElement(screen.getByTestId('task-T-7'));
     expect(lane(1, 'terminated')).toContainElement(screen.getByTestId('task-T-8'));
     // 泳道标题（中文标签）
-    expect(screen.getAllByText('待认领').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText('待认领').length).toBe(1);
   });
 
   it('卡片字段：public_id/title/agent/priority/接续链/自动提交标记', async () => {
@@ -127,7 +127,7 @@ describe('BoardPage 泳道映射', () => {
     lastSocket().simulateOpen();
     lastSocket().simulateMessage({ type: 'task.status', task_id: 'T-1', status: 'running' });
     await waitFor(() => {
-      const lane = within(screen.getByTestId('project-1')).getByTestId('lane-executing');
+      const lane = screen.getByTestId('lane-executing');
       expect(lane).toContainElement(screen.getByTestId('task-T-1'));
     });
     store.disconnect();

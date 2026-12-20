@@ -94,15 +94,15 @@ describe('[TP] BoardPage 组件级泳道渲染', () => {
     );
     renderBoard(tasks);
     await screen.findByTestId('task-T-200');
-    const projectCol = screen.getByTestId('project-1');
+    // 全幅阶段墙：lane = 顶层列（项目分组在列内 board-group-*）
     for (let i = 0; i < statuses.length; i++) {
       const lane = LANE_OF_TASK[statuses[i]];
-      const laneEl = within(projectCol).getByTestId(`lane-${lane}`);
+      const laneEl = screen.getByTestId(`lane-${lane}`);
       expect(laneEl).toContainElement(screen.getByTestId(`task-T-${200 + i}`));
     }
     // 五泳道齐全
     for (const lane of ['pending_claim', 'executing', 'waiting_confirm', 'delivered', 'terminated']) {
-      expect(within(projectCol).getByTestId(`lane-${lane}`)).toBeInTheDocument();
+      expect(screen.getByTestId(`lane-${lane}`)).toBeInTheDocument();
     }
   });
 
@@ -131,11 +131,11 @@ describe('[TP] BoardPage 组件级泳道渲染', () => {
       }),
     });
     await waitFor(() => expect(screen.getByTestId('task-T-9')).toBeInTheDocument());
-    const projectCol = screen.getByTestId('project-1');
+    // 墙 DOM：项目分组在阶段列内（board-group-p1 = 项目 #1 组，orphan = 未归类组）
     expect(
-      within(projectCol).getByTestId('lane-pending_claim'),
-      'task.created（hub 实际推送含 project_id 的完整行）应使卡片进入项目列，而非未归类列',
-    ).toContainElement(screen.getByTestId('task-T-9'));
+      within(screen.getByTestId('board-group-p1')).getByTestId('task-T-9'),
+      'task.created（hub 实际推送含 project_id 的完整行）应使卡片进入项目分组，而非未归类组',
+    ).toBeInTheDocument();
     store.disconnect();
   });
 
