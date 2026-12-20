@@ -51,6 +51,16 @@ describe('runTask（SDK 封装：started/事件/标记/complete）', () => {
     expect(types).toContain('tool_use');
   });
 
+  it('tool_use 事件携带 target：从 input 已知键提取（cmd → ls）', async () => {
+    const deps = makeDeps();
+    await runTask(conn(deps), assign, deps);
+    const events = deps.sent
+      .filter((f) => f.type === 'event_batch')
+      .flatMap((f) => (f as { events: Array<{ type: string; payload: Record<string, unknown> }> }).events);
+    const tu = events.find((e) => e.type === 'tool_use');
+    expect(tu?.payload).toMatchObject({ tool: 'Bash', target: 'ls', tool_use_id: 'tu-1' });
+  });
+
   it('complete 携带 result/cost/model_usage/num_turns/diff/commits', async () => {
     const deps = makeDeps();
     await runTask(conn(deps), assign, deps);

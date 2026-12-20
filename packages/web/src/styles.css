@@ -768,6 +768,116 @@ input[type='radio'] {
   white-space: pre-wrap;
   word-break: break-word;
 }
+.progress-stats {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 6px 0 0;
+}
+.events-panel .event-text {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 10px;
+  margin-top: 6px;
+}
+.events-panel .event-text .event-body {
+  margin-top: 0;
+  font-family: inherit;
+  font-size: 13px;
+  white-space: pre-wrap;
+}
+.events-panel .event-note {
+  background: var(--panel);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  padding: 4px 10px;
+  margin-top: 6px;
+}
+.events-panel .event-note .event-body {
+  margin-top: 0;
+  color: var(--muted);
+}
+.tool-call {
+  display: flex;
+  gap: 8px;
+  padding: 2px 0;
+  color: var(--muted);
+}
+.tool-call code {
+  color: var(--text);
+  flex-shrink: 0;
+}
+.tool-target {
+  word-break: break-all;
+}
+
+.task-content,
+.result-section {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 14px;
+  margin-top: 12px;
+}
+.task-content h3,
+.result-section h3 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.task-content .detail-description,
+.result-section .detail-description {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.changed-files h4,
+.commits-panel h4 {
+  margin: 8px 0 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.changed-files ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.changed-files li {
+  border-top: 1px dashed var(--border);
+  padding: 4px 0;
+}
+.changed-files li:first-child {
+  border-top: none;
+}
+.changed-files summary {
+  cursor: pointer;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  color: var(--text);
+}
+.changed-files pre {
+  margin: 6px 0 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--muted);
+}
+.diff-stat {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.diff-add {
+  color: var(--ok);
+}
+.diff-del {
+  color: var(--danger);
+}
+.diff-panel summary {
+  cursor: pointer;
+  color: var(--muted);
+}
 
 .artifacts-gallery ul {
   list-style: none;

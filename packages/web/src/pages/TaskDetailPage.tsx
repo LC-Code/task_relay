@@ -15,6 +15,9 @@ import { useWsStore } from '../ws/context';
 import { useTaskEvents } from '../ws/useTaskEvents';
 import type { Agent, Message, Project, TaskDetail, UserPushFrame } from '../api/types';
 
+/** 结果摘要超过该长度折叠为可展开块（避免成果区被长文淹没） */
+const RESULT_COLLAPSE_LEN = 300;
+
 function errText(err: unknown): string {
   return err instanceof ApiError ? err.code : 'request_failed';
 }
@@ -105,6 +108,7 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
 
   const task = detail?.task ?? null;
   const terminal = task ? isTerminal(task.status) : false;
+  const hasOutcome = task ? Boolean(task.result_summary || task.diff_snapshot || task.commits_json) : false;
 
   const handleAnswer = async (_m: Message, option: string): Promise<void> => {
     try {
@@ -203,12 +207,29 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
         </p>
       ) : null}
 
-      {task.description ? <p className="detail-description">{task.description}</p> : null}
       {task.error ? <p className="form-error">错误：{task.error}</p> : null}
-      {task.result_summary ? (
-        <section className="result-summary">
-          <h3>结果</h3>
-          <p>{task.result_summary}</p>
+
+      <section className="task-content" data-testid="task-content" aria-label="任务内容">
+        <h3>任务内容</h3>
+        {task.description ? <p className="detail-description">{task.description}</p> : <p className="hint">未填写任务描述</p>}
+      </section>
+
+      {hasOutcome ? (
+        <section className="result-section" data-testid="result-section" aria-label="成果">
+          <h3>成果</h3>
+          {task.result_summary ? (
+            task.result_summary.length > RESULT_COLLAPSE_LEN ? (
+              <details className="result-summary" data-testid="result-summary">
+                <summary>结果摘要（展开查看全文）</summary>
+                <p className="detail-description">{task.result_summary}</p>
+              </details>
+            ) : (
+              <p className="detail-description result-summary" data-testid="result-summary">
+                {task.result_summary}
+              </p>
+            )
+          ) : null}
+          <DiffCommitsPanel task={task} />
         </section>
       ) : null}
 
@@ -216,7 +237,6 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
       <StatusTimeline messages={detail.messages} />
       <EventsPanel events={events} loading={eventsLoading} error={eventsError} />
       <ArtifactsGallery artifacts={detail.artifacts} client={client} />
-      <DiffCommitsPanel task={task} />
 
       {followupOpen ? (
         <NewTaskDialog

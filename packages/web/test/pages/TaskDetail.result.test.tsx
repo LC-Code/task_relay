@@ -1,0 +1,70 @@
+import { describe, expect, it } from 'vitest';
+import { render, screen, within } from '@testing-library/react';
+import { TaskDetailPage } from '../../src/pages/TaskDetailPage';
+import { AuthProvider } from '../../src/state/auth';
+import { ApiClient } from '../../src/api/client';
+import { SocketProvider } from '../../src/ws/context';
+import { fakeApi, routeTable } from '../helpers/fakeApi';
+import { task } from '../helpers/fixtures';
+
+function renderDetail(taskOver: Partial<ReturnType<typeof task>>) {
+  fakeApi(
+    routeTable({
+      'GET /api/tasks/T-1': {
+        body: { task: task({ public_id: 'T-1', status: 'done', ...taskOver }), messages: [], artifacts: [] },
+      },
+      'GET /api/tasks/T-1/events': { body: { events: [] } },
+    }),
+  );
+  return render(
+    <SocketProvider store={null}>
+      <AuthProvider client={new ApiClient()}>
+        <TaskDetailPage publicId="T-1" />
+      </AuthProvider>
+    </SocketProvider>,
+  );
+}
+
+describe('TaskDetailPage 成果聚焦', () => {
+  it('完成后成果区（结果摘要 + 修改文件）出现且位于进度流之前', async () => {
+    renderDetail({
+      description: '把表单改一致',
+      result_summary: '表单已对齐',
+      diff_snapshot: 'diff --git a/x.ts b/x.ts\n+line',
+    });
+    const result = await screen.findByTestId('result-section');
+    expect(result).toHaveTextContent('表单已对齐');
+    expect(within(result).getByTestId('changed-files')).toHaveTextContent('x.ts');
+    const panel = screen.getByTestId('events-panel');
+    expect(result.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('任务内容区常驻展示描述', async () => {
+    renderDetail({ description: '核心目标说明' });
+    expect(await screen.findByTestId('task-content')).toHaveTextContent('核心目标说明');
+  });
+
+  it('无描述时任务内容区给出占位提示', async () => {
+    renderDetail({ description: null });
+    expect(await screen.findByTestId('task-content')).toHaveTextContent('未填写任务描述');
+  });
+
+  it('超长结果摘要折叠为可展开块；短摘要直接展示', async () => {
+    const first = renderDetail({ result_summary: '行内容。\n'.repeat(200) });
+    const collapsed = await within(first.baseElement).findByTestId('result-summary');
+    expect(collapsed.tagName).toBe('DETAILS');
+    expect(collapsed).toHaveTextContent('结果摘要');
+    first.unmount();
+
+    const second = renderDetail({ result_summary: '简短结果' });
+    const plain = await within(second.baseElement).findByTestId('result-summary');
+    expect(plain.tagName).toBe('P');
+    expect(plain).toHaveTextContent('简短结果');
+  });
+
+  it('执行中且无成果数据 → 不渲染成果区', async () => {
+    renderDetail({ status: 'running', result_summary: null, diff_snapshot: null, commits_json: null });
+    await screen.findByTestId('events-panel');
+    expect(screen.queryByTestId('result-section')).toBeNull();
+  });
+});

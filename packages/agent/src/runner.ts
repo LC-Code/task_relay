@@ -1,4 +1,4 @@
-import { parseMarkers, resolveOutcome, type SplitSpec } from '@taskrelay/shared';
+import { extractToolTarget, parseMarkers, resolveOutcome, type SplitSpec } from '@taskrelay/shared';
 
 /**
  * SDK 执行封装（architecture §5）。
@@ -108,7 +108,8 @@ export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: Runne
             lastAssistantText += block.text;
             sendEvent('text', { text: block.text });
           } else if (block.type === 'tool_use') {
-            sendEvent('tool_use', { tool: String(block.name ?? ''), tool_use_id: block.id });
+            // target：input 已知键提取（文件/命令等），web 进度流据此显示可读调用行
+            sendEvent('tool_use', { tool: String(block.name ?? ''), target: extractToolTarget(block.input), tool_use_id: block.id });
           }
         }
         continue;

@@ -1,46 +1,58 @@
-import type { ReactElement } from 'react';
+import { useMemo, type ReactElement } from 'react';
 import type { NormalizedTaskEvent } from '../ws/useTaskEvents';
+import { groupLabel, summarizeProgress } from './progress';
 
-const TYPE_LABELS: Record<string, string> = {
-  text: '文本',
-  tool_use: '工具调用',
-  tool_result: '工具结果',
-  gap: '事件缺口',
-  status: '状态',
-};
-
-function eventBody(ev: NormalizedTaskEvent): string {
-  switch (ev.type) {
-    case 'text': {
-      const text = ev.payload.text;
-      return typeof text === 'string' ? text : JSON.stringify(ev.payload);
-    }
-    case 'tool_use': {
-      const name = typeof ev.payload.name === 'string' ? ev.payload.name : 'tool';
-      const input = ev.payload.input !== undefined ? JSON.stringify(ev.payload.input) : '';
-      return input ? `${name} ${input}` : name;
-    }
-    default:
-      return JSON.stringify(ev.payload);
-  }
-}
-
-/** 实时进度流：task.event 折叠显示（text/tool_use 重点渲染） */
+/**
+ * 实时进度流（聚焦视图）：统计行 + text 叙述段落 + 连续工具调用合并折叠组
+ * （组内保留逐条 event-{seq} 行）+ status/gap note；tool_result 噪音折叠不展示。
+ */
 export function EventsPanel({ events, loading, error }: { events: NormalizedTaskEvent[]; loading: boolean; error: string | null }): ReactElement {
+  const view = useMemo(() => summarizeProgress(events), [events]);
+  const hasEvents = events.length > 0;
   return (
     <section className="events-panel" data-testid="events-panel" aria-label="实时进度">
       <h3>实时进度</h3>
       {loading ? <p className="hint">加载事件…</p> : null}
       {error ? <p className="form-error">进度加载失败：{error}</p> : null}
-      {!loading && events.length === 0 && !error ? <p className="empty">暂无事件</p> : null}
-      {events.map((ev) => (
-        <details key={ev.seq} className={`event event-${ev.type}`} data-testid={`event-${ev.seq}`}>
-          <summary>
-            #{ev.seq} {TYPE_LABELS[ev.type] ?? ev.type}
-          </summary>
-          <div className="event-body">{eventBody(ev)}</div>
-        </details>
-      ))}
+      {!loading && !error && !hasEvents ? <p className="empty">暂无事件</p> : null}
+      {!loading && !error && hasEvents ? (
+        <p className="progress-stats" data-testid="progress-stats">
+          文本 {view.stats.texts} · 工具调用 {view.stats.toolCalls}
+          {view.stats.notes > 0 ? ` · 其他 ${view.stats.notes}` : ''}
+        </p>
+      ) : null}
+      {!loading && !error && hasEvents && view.groups.length === 0 ? <p className="empty">暂无可展示进度（过程事件已折叠）</p> : null}
+      {view.groups.map((g) => {
+        if (g.kind === 'text') {
+          return (
+            <article key={g.seq} className="event event-text" data-testid={`event-${g.seq}`}>
+              <div className="event-body">{g.text}</div>
+            </article>
+          );
+        }
+        if (g.kind === 'tools') {
+          return (
+            <details key={g.seq} className="event event-tools" data-testid={`event-group-${g.seq}`}>
+              <summary data-testid="group-summary">{groupLabel(g.items)}</summary>
+              <div className="event-body">
+                {g.items.map((it) => (
+                  <div key={it.seq} className="tool-call" data-testid={`event-${it.seq}`}>
+                    <code>{it.tool}</code>
+                    {it.target ? <span className="tool-target">{it.target}</span> : null}
+                  </div>
+                ))}
+              </div>
+            </details>
+          );
+        }
+        return (
+          <article key={g.seq} className="event event-note" data-testid={`event-${g.seq}`}>
+            <div className="event-body">
+              {g.label}: {g.body}
+            </div>
+          </article>
+        );
+      })}
     </section>
   );
 }
