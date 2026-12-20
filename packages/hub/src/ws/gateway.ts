@@ -376,6 +376,8 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
         if (!res.ok && res.code === 'terminal_state') {
           send(conn, { type: 'reconcile_reject', task_id: taskId, reason: 'terminal_state' });
         }
+        // 终态让槽即再派发：防并发槽被已完成任务占满导致队列饿死
+        dispatchForAgent(agentId);
         return;
       }
       case 'fail': {
@@ -393,6 +395,8 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
           return;
         }
         if (failRes.ok) pushTaskStatus(taskId, 'failed'); // done_count 仅计完成数（fail/cancelled 不计）
+        // 终态让槽即再派发（同 complete）
+        dispatchForAgent(agentId);
         return;
       }
       case 'cancelled_ack':

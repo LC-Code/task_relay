@@ -127,6 +127,27 @@ describe('WS 集成（agent 通道 + 用户推送 + ticket）', () => {
     agentWs.close();
   });
 
+  it('终态再派发：第一个任务 complete 后第二个自动 assigned（不饿死队列）', async () => {
+    const jwt = await makeUser('re-dispatch@b.co');
+    const userId = (db.prepare('SELECT id FROM users WHERE email = ?').get('re-dispatch@b.co') as { id: number }).id;
+    const { agent, token } = stack(userId);
+    const projId = (db.prepare('SELECT id FROM projects WHERE user_id = ?').get(userId) as { id: number }).id;
+    const t1 = mkTask(userId, projId, 'first');
+    const t2 = mkTask(userId, projId, 'second');
+    void agent;
+    const agentWs = new WebSocket(`ws://127.0.0.1:${port}/api/agent/ws`, { headers: { authorization: `Bearer ${token}` } });
+    await new Promise((r) => agentWs.once('open', r));
+    const assign2 = once(agentWs, (m) => m.type === 'assign' && m.task_id === t2.public_id, 'assign-second');
+    agentWs.send(JSON.stringify({ type: 'hello', protocol: 1, hostname: 'h', version: '0.1.0', project_id: projId, allowed_workdirs: ['/home/u'], max_concurrency: 1, running_tasks: [], completed_pending: [] }));
+    await once(agentWs, (m) => m.type === 'assign' && m.task_id === t1.public_id, 'assign-first');
+    agentWs.send(JSON.stringify({ type: 'started', task_id: t1.public_id, session_id: 'sid-r' }));
+    agentWs.send(JSON.stringify({ type: 'complete', task_id: t1.public_id, session_id: 'sid-r', result: 'ok', cost_usd: 0.1 }));
+    await assign2;
+    const row2 = db.prepare('SELECT status FROM tasks WHERE id = ?').get(t2.id) as { status: string };
+    expect(row2.status).toBe('assigned');
+    agentWs.close();
+  });
+
   it('ticket 单次-use：二次使用被 4401 关闭', async () => {
     const jwt = await makeUser('u2@b.co');
     const ticket = (await app.inject({ method: 'POST', url: '/api/ws/ticket', headers: { authorization: `Bearer ${jwt}` } })).json().ticket;
