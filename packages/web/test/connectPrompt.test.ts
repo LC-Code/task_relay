@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildConnectPrompt, PROMPT_TEMPLATE } from '../src/connectPrompt';
+import { buildConnectPrompt, hubHttpBase, PROMPT_TEMPLATE } from '../src/connectPrompt';
 
 const INPUT = {
   token: 'tr_x_1',
@@ -54,5 +54,27 @@ describe('buildConnectPrompt', () => {
     expect(p).toContain('launchctl');
     expect(p).toContain('schtasks');
     expect(p).toContain('不要');
+  });
+});
+
+describe('hubHttpBase', () => {
+  it('https 页面 → https 基址（TLS 入口下 install.mjs 可下载）', () => {
+    expect(hubHttpBase('https:', '47.94.48.220')).toBe('https://47.94.48.220');
+    expect(hubHttpBase('https:', 'hub.example.com:8443')).toBe('https://hub.example.com:8443');
+  });
+
+  it('http 页面（本地开发）→ http 基址，不误伤明文入口', () => {
+    expect(hubHttpBase('http:', 'localhost:8081')).toBe('http://localhost:8081');
+  });
+
+  it('其他协议回退 http', () => {
+    expect(hubHttpBase('file:', 'h')).toBe('http://h');
+  });
+
+  it('生成的接入提示词随 httpBase 携带正确 scheme', () => {
+    const p = buildConnectPrompt({ ...INPUT, httpBase: 'https://h:8443' });
+    expect(p).toContain('https://h:8443/install.mjs');
+    expect(p).toContain('--src https://h:8443');
+    expect(p).not.toContain('http://h:8443');
   });
 });

@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactElement } from 'react';
 import { Modal } from './Modal';
 import { useCopyFeedback } from '../clipboard';
 import { useAuth } from '../state/auth';
-import { buildConnectPrompt } from '../connectPrompt';
+import { buildConnectPrompt, hubHttpBase } from '../connectPrompt';
 import type { Agent } from '../api/types';
 
 export interface AgentConnectModalProps {
@@ -45,7 +45,7 @@ export function AgentConnectModal({ agent, initialToken = '', defaultWorkdir, on
   }, [agent.id, client, initialToken]);
 
   const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
-  const http = `http://${host}`;
+  const http = hubHttpBase(window.location.protocol, host);
   const command = [
     `curl -fsSL -H "Authorization: Bearer ${key}" ${http}/install.mjs -o /tmp/agent-install.mjs`,
     `node /tmp/agent-install.mjs --src ${http} \\`,

@@ -42,6 +42,14 @@ export function buildConnectPrompt(i: ConnectPromptInput): string {
 - 只在 ${i.workdir} 及其父目录白名单内操作；bypassPermissions 不是沙箱。
 - 不要修改安装器或配置以外的系统文件。`;
 }
+/**
+ * 由页面协议推导 HTTP 基址：https 页面 → https（生产 TLS 入口），其余 → http（本地开发/明文入口）。
+ * 必须与 ws/wss 判定保持一致，否则接入指令会指向已关闭的明文端口（install.mjs 下载超时）。
+ */
+export function hubHttpBase(pageProtocol: string, host: string): string {
+  return `${pageProtocol === 'https:' ? 'https' : 'http'}://${host}`;
+}
+
 /** 主界面展示的通用提示词模板（占位符版；真实参数由「接入」弹窗自动填充） */
 export const PROMPT_TEMPLATE = buildConnectPrompt({
   token: '<Agent Key>',
