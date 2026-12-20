@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { resolveOutcome, parseMarkers } from '@taskrelay/shared';
-import { runTask, type RunnerDeps, type SentFrame } from '../src/runner.js';
+import { runTask, inferArtifactKind, type RunnerDeps, type SentFrame } from '../src/runner.js';
 
 /** 假 SDK 消息流 */
 function fakeQuery(messages: unknown[], opts: { sessionId?: string } = { sessionId: 'sid-1' }) {
@@ -219,6 +219,24 @@ describe('基线快照接线（成果对版修复：执行前基线 → 执行�
   });
 });
 
+describe('inferArtifactKind（FILE 标记 kind 推断）', () => {
+  it('screenshots 目录图 → effect（含 Windows 分隔符/大写扩展名）；其余图 → screenshot', () => {
+    expect(inferArtifactKind('/w/.taskrelay/screenshots/a.png')).toBe('effect');
+    expect(inferArtifactKind('W:\\proj\\.taskrelay\\screenshots\\A.PNG')).toBe('effect');
+    expect(inferArtifactKind('/w/a.png')).toBe('screenshot');
+    expect(inferArtifactKind('/w/a.JPEG')).toBe('screenshot');
+    expect(inferArtifactKind('/w/a.gif')).toBe('screenshot');
+    expect(inferArtifactKind('/w/a.webp')).toBe('screenshot');
+  });
+
+  it('html/htm → html；其余 → document', () => {
+    expect(inferArtifactKind('/w/page.html')).toBe('html');
+    expect(inferArtifactKind('/w/page.HTM')).toBe('html');
+    expect(inferArtifactKind('/w/doc.pdf')).toBe('document');
+    expect(inferArtifactKind('/w/report.md')).toBe('document');
+  });
+});
+
 describe('resolveOutcome 与 parseMarkers 联动（runner 语义同源）', () => {
   it('ASK 优先于 SPLIT/FILE', () => {
     const m = parseMarkers('TASK_RELAY_ASK: q\nTASK_RELAY_SPLIT: s :: d\nTASK_RELAY_FILE: /f.png');
@@ -241,6 +259,25 @@ describe('FILE 标记产物上传（PRD F5）', () => {
       { filePath: '/w/page.html', kind: 'html' },
     ]);
     expect(deps.sent.find((f) => f.type === 'complete')).toBeTruthy();
+  });
+
+  it('.taskrelay/screenshots/ 下图片 → kind=effect（可视化验收效果图）；其余路径图片仍 screenshot', async () => {
+    const uploads: Array<{ filePath: string; kind: string }> = [];
+    const deps = makeDeps({
+      query: fakeQuery([
+        assistantText('TASK_RELAY_FILE: /w/.taskrelay/screenshots/ui.png\nTASK_RELAY_FILE: /w/design.png\n结果'),
+        resultMsg(),
+      ]) as unknown as RunnerDeps['query'],
+      uploadArtifact: async (input) => {
+        uploads.push({ filePath: input.filePath, kind: input.kind });
+        return { ok: true };
+      },
+    });
+    await runTask(conn(deps), assign, deps);
+    expect(uploads).toEqual([
+      { filePath: '/w/.taskrelay/screenshots/ui.png', kind: 'effect' },
+      { filePath: '/w/design.png', kind: 'screenshot' },
+    ]);
   });
 
   it('上传失败不阻断 complete，记 error 事件', async () => {

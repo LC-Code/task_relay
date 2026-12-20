@@ -179,4 +179,19 @@ describe('commitAndPush', () => {
     expect(res.reason).toBeTruthy();
     expect(git(dir, 'log', '--oneline')).toContain('msg');
   });
+
+  it('.taskrelay/ 内部工件（效果图截图等）不进自动提交（与快照裁定一致）', async () => {
+    const remote = mkdtempSync(join(tmpdir(), 'tr-remote-ex-'));
+    git(remote, 'init', '--bare', '-b', 'main');
+    git(dir, 'remote', 'add', 'origin', remote);
+    writeFileSync(join(dir, 'a.txt'), 'v5');
+    mkdirSync(join(dir, '.taskrelay', 'screenshots'), { recursive: true });
+    writeFileSync(join(dir, '.taskrelay', 'screenshots', 'ui.png'), 'fake-png-bytes');
+    const res = await commitAndPush(dir, 'taskrelay: T-9');
+    expect(res.ok).toBe(true);
+    const files = git(dir, 'ls-tree', '-r', 'HEAD', '--name-only');
+    expect(files).toContain('a.txt');
+    expect(files).not.toContain('.taskrelay/screenshots/ui.png');
+    rmSync(remote, { recursive: true, force: true });
+  });
 });

@@ -18,6 +18,7 @@ export interface DetectedMime {
 
 const KIND_ALLOWED_MIMES: Readonly<Record<ArtifactKind, readonly string[]>> = {
   screenshot: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
+  effect: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'], // 可视化验收效果图（Agent 回传）：与参考图同四类图白名单
   document: ['application/pdf', 'image/png', 'image/jpeg'],
   html: ['text/html'],
   other: ['application/octet-stream'],

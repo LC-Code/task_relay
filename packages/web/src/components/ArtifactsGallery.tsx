@@ -7,24 +7,28 @@ import type { Artifact } from '../api/types';
 export interface ArtifactsGalleryProps {
   artifacts: Artifact[];
   client: ApiClient;
+  /** 区块标题（同步用作 aria-label；默认「附件」，效果图区传「效果图 · 可视化验收」） */
+  title?: string;
+  /** data-testid（默认 'artifacts-gallery'；效果图区传独立值避免两区并存时重名） */
+  testId?: string;
 }
 
-function isInline(a: Artifact): boolean {
+export function isInlineArtifact(a: Artifact): boolean {
   return (INLINE_PREVIEW_MIMES as readonly string[]).includes(a.mime_type);
 }
 
 /**
- * 附件画廊：inline 白名单 mime（shared INLINE_PREVIEW_MIMES）→ 缩略图+灯箱；
+ * 产物画廊（附件/效果图共用）：inline 白名单 mime（shared INLINE_PREVIEW_MIMES）→ 缩略图+灯箱；
  * 其余一律 attachment 下载（security H4）。下载端点需 Authorization 头 → blob 取回再 objectURL。
  */
-export function ArtifactsGallery({ artifacts, client }: ArtifactsGalleryProps): ReactElement {
+export function ArtifactsGallery({ artifacts, client, title = '附件', testId = 'artifacts-gallery' }: ArtifactsGalleryProps): ReactElement {
   const [urls, setUrls] = useState<Record<number, string>>({});
   const [lightbox, setLightbox] = useState<{ url: string; filename: string } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     for (const a of artifacts) {
-      if (!isInline(a) || urls[a.id] !== undefined) continue;
+      if (!isInlineArtifact(a) || urls[a.id] !== undefined) continue;
       client
         .fetchArtifact(a.id)
         .then((blob) => {
@@ -56,13 +60,15 @@ export function ArtifactsGallery({ artifacts, client }: ArtifactsGalleryProps): 
   };
 
   return (
-    <section className="artifacts-gallery" data-testid="artifacts-gallery" aria-label="附件">
-      <h3>附件（{artifacts.length}）</h3>
+    <section className="artifacts-gallery" data-testid={testId} aria-label={title}>
+      <h3>
+        {title}（{artifacts.length}）
+      </h3>
       {artifacts.length === 0 ? <p className="empty">暂无附件</p> : null}
       <ul>
         {artifacts.map((a) => (
           <li key={a.id} className="artifact-item">
-            {isInline(a) ? (
+            {isInlineArtifact(a) ? (
               urls[a.id] !== undefined ? (
                 <img
                   className="artifact-thumb"

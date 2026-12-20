@@ -74,10 +74,15 @@ describe('createTaskForUser（IDOR 总规则）', () => {
 });
 
 describe('buildAssignPrompt（上下文烘入）', () => {
-  it('无接续时=描述；有 followup 时含源摘要与最近消息', () => {
+  it('无接续时=描述+可视化验收指令块；有 followup 时含源摘要与最近消息', () => {
     const { u, p } = stack();
     const plain = mk(u.id, p.id);
-    expect(buildAssignPrompt(db, plain)).toBe('描述正文');
+    const plainPrompt = buildAssignPrompt(db, plain);
+    expect(plainPrompt).toContain('描述正文');
+    // 可视化验收块：所有 assign prompt 统一追加（完成后实测+效果图回传）
+    expect(plainPrompt).toContain('可视化验收');
+    expect(plainPrompt).toContain('TASK_RELAY_FILE');
+    expect(plainPrompt).toContain('.taskrelay/screenshots');
     const src = mk(u.id, p.id, 'src');
     updateTaskStatus(db, src.id, u.id, ['pending'], 'done');
     db.prepare('UPDATE tasks SET result_summary = ? WHERE id = ?').run('源任务完成总结'.repeat(100), src.id);
@@ -87,6 +92,7 @@ describe('buildAssignPrompt（上下文烘入）', () => {
     expect(prompt).toContain('描述正文');
     expect(prompt).toContain(src.public_id);
     expect(prompt).toContain('源线程最近消息');
+    expect(prompt).toContain('可视化验收'); // followup 同样追加验收块
     expect(prompt.length).toBeLessThan(4000); // 截断生效
   });
 });

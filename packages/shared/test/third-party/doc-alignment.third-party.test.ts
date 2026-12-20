@@ -133,8 +133,8 @@ describe('配置枚举（client-connection §1.2 / PRD F2/F5）', () => {
     expect([...EXECUTOR_TYPES]).toEqual(['claude']);
   });
 
-  it('ARTIFACT_KINDS 覆盖 PRD F5 三类 + other；内联预览白名单 = png/jpeg/webp/gif', () => {
-    expect([...ARTIFACT_KINDS].sort()).toEqual(['document', 'html', 'other', 'screenshot']);
+  it('ARTIFACT_KINDS 覆盖 PRD F5 三类 + other + effect（Agent 可视化验收效果图回传）；内联预览白名单 = png/jpeg/webp/gif', () => {
+    expect([...ARTIFACT_KINDS].sort()).toEqual(['document', 'effect', 'html', 'other', 'screenshot']);
     expect([...INLINE_PREVIEW_MIMES].sort()).toEqual(['image/gif', 'image/jpeg', 'image/png', 'image/webp']);
   });
 

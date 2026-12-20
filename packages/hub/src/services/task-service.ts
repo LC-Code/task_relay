@@ -123,26 +123,43 @@ export function createTaskForUser(
   return { ok: true, task: getTask(db, row.id, userId) as TaskRow };
 }
 
-/** 上下文烘入（接续主机制）：源摘要≤800 + 源线程最近 10 条≤300/条 + 上层链路 */
+/**
+ * 可视化验收指令块（所有 assign prompt 统一追加）：要求执行方完成后实测并以
+ * TASK_RELAY_FILE 标记回传效果图（存 .taskrelay/screenshots/，Agent 侧推断 kind=effect），
+ * 使平台方在任务详情「效果图」区看到实际交付效果。
+ */
+export const VISUAL_ACCEPTANCE_BLOCK = [
+  '【可视化验收 · 平台自动追加】',
+  '实现完成后必须实际测试验证成果，并把实际效果的效果图回传给中继平台：',
+  '1. 若任务涉及界面/可视化效果：启动应用，用无头浏览器（如 chromium --headless --screenshot=<文件> <url>，或 Playwright）截取关键页面与状态，保存到工作目录下 .taskrelay/screenshots/（该目录已排除出成果快照与自动提交，不会污染 diff）；',
+  '2. 在最终回答里（代码围栏之外）用标记行逐行声明每张效果图的绝对路径：TASK_RELAY_FILE: <截图路径>。平台会自动上传为效果图（kind=effect）并在任务详情「效果图」区展示；',
+  '3. 结果摘要中逐张说明效果图验证了什么实际效果；',
+  '4. 若任务完全不涉及界面，无需截图，但摘要须说明验证方式与结论。',
+].join('\n');
+
+/** 上下文烘入（接续主机制）：源摘要≤800 + 源线程最近 10 条≤300/条 + 上层链路；末尾统一追加可视化验收块 */
 export function buildAssignPrompt(db: Database.Database, task: TaskRow): string {
   const body = task.description ?? '';
   const refPublicId = task.followup_of ?? task.parent_source;
-  if (refPublicId === null) return body;
-  const refRow = db.prepare('SELECT id FROM tasks WHERE id = ?').get(refPublicId) as { id: number } | undefined;
-  if (!refRow) return body;
-  const source = getTask(db, refRow.id, task.user_id);
-  if (!source) return body;
-  const parts: string[] = [`【源任务摘要 · 自动生成】#${source.public_id} · ${source.title} · ${source.status}`];
-  const summary = (source.result_summary ?? source.description ?? '').slice(0, SUMMARY_MAX);
-  if (summary) parts.push(summary);
-  const { messages } = listMessages(db, source.id, -1, MSG_RECENT_MAX);
-  if (messages.length > 0) {
-    parts.push('【最近线程消息】');
-    for (const m of messages) {
-      parts.push(`- [${m.author_type} ${m.kind}] ${m.content.slice(0, MSG_CONTENT_MAX)}`);
+  let base = body;
+  if (refPublicId !== null) {
+    const refRow = db.prepare('SELECT id FROM tasks WHERE id = ?').get(refPublicId) as { id: number } | undefined;
+    const source = refRow ? getTask(db, refRow.id, task.user_id) : null;
+    if (source) {
+      const parts: string[] = [`【源任务摘要 · 自动生成】#${source.public_id} · ${source.title} · ${source.status}`];
+      const summary = (source.result_summary ?? source.description ?? '').slice(0, SUMMARY_MAX);
+      if (summary) parts.push(summary);
+      const { messages } = listMessages(db, source.id, -1, MSG_RECENT_MAX);
+      if (messages.length > 0) {
+        parts.push('【最近线程消息】');
+        for (const m of messages) {
+          parts.push(`- [${m.author_type} ${m.kind}] ${m.content.slice(0, MSG_CONTENT_MAX)}`);
+        }
+      }
+      base = `${parts.join('\n')}\n\n【本次要做】\n${body}`;
     }
   }
-  return `${parts.join('\n')}\n\n【本次要做】\n${body}`;
+  return `${base}\n\n${VISUAL_ACCEPTANCE_BLOCK}`;
 }
 
 /** 并发派发：agent 的 assigned+running 计数 < max_concurrency 时派最旧 pending（同项目）；

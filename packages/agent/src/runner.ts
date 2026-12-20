@@ -1,4 +1,20 @@
-import { extractToolTarget, parseMarkers, resolveOutcome, type SplitSpec } from '@taskrelay/shared';
+import { extractToolTarget, parseMarkers, resolveOutcome, type ArtifactKind, type SplitSpec } from '@taskrelay/shared';
+
+const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.gif', '.webp'] as const;
+/** 可视化验收效果图约定目录（与 Hub VISUAL_ACCEPTANCE_BLOCK 指令一致；快照/自动提交已排除 .taskrelay/） */
+const SHOT_DIR_MARKER = '.taskrelay/screenshots/';
+
+/**
+ * FILE 标记产物 kind 推断：.taskrelay/screenshots/ 下图片 → effect（可视化验收效果图）；
+ * 其余图片 → screenshot（通用截图产物）；html/htm → html；其他 → document。
+ * 路径归一化：Windows 分隔符折平、扩展名/目录段大小写不敏感。
+ */
+export function inferArtifactKind(filePath: string): ArtifactKind {
+  const p = filePath.replace(/\\/g, '/').toLowerCase();
+  if (IMAGE_EXTS.some((ext) => p.endsWith(ext))) return p.includes(SHOT_DIR_MARKER) ? 'effect' : 'screenshot';
+  if (p.endsWith('.html') || p.endsWith('.htm')) return 'html';
+  return 'document';
+}
 
 /**
  * SDK 执行封装（architecture §5）。
@@ -140,11 +156,7 @@ export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: Runne
         // FILE 标记产物上传（PRD F5）；上传失败记 error 事件不阻断 complete
         if (outcome.kind === 'complete') {
           for (const file of outcome.files) {
-            const kind = file.endsWith('.png') || file.endsWith('.jpg') || file.endsWith('.jpeg') || file.endsWith('.gif') || file.endsWith('.webp')
-              ? 'screenshot'
-              : file.endsWith('.html') || file.endsWith('.htm')
-                ? 'html'
-                : 'document';
+            const kind = inferArtifactKind(file);
             const up = deps.uploadArtifact
               ? await deps.uploadArtifact({ taskId: assign.task_id, workdir: assign.workdir, filePath: file, kind })
               : { ok: false, code: 'uploader_unavailable' };

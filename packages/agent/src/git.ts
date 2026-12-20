@@ -112,7 +112,8 @@ export async function captureChanges(workdir: string, baselineTree?: string | nu
 /** 执行后提交并推送（best-effort；冲突/权限拒绝停止并留痕由调用方记录线程） */
 export async function commitAndPush(workdir: string, message: string): Promise<{ ok: boolean; reason?: string; sha?: string }> {
   try {
-    await git(workdir, ['add', '-A']);
+    // 与快照裁定一致：.taskrelay/（效果图截图等内部工件）不进仓库
+    await git(workdir, ['add', '-A', '--', '.', ':(exclude).taskrelay']);
     await git(workdir, ['commit', '-m', message]);
   } catch (err) {
     return { ok: false, reason: err instanceof Error ? err.message : String(err) };

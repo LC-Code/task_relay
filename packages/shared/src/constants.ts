@@ -94,7 +94,8 @@ export type PermissionMode = (typeof PERMISSION_MODES)[number];
 export const EXECUTOR_TYPES = ['claude'] as const;
 export type ExecutorType = (typeof EXECUTOR_TYPES)[number];
 
-export const ARTIFACT_KINDS = ['screenshot', 'document', 'html', 'other'] as const;
+/** 产物类型：screenshot=用户随任务上传的参考截图；effect=Agent 可视化验收回传的效果图；document/html/other=PRD F5 通用产物 */
+export const ARTIFACT_KINDS = ['screenshot', 'effect', 'document', 'html', 'other'] as const;
 export type ArtifactKind = (typeof ARTIFACT_KINDS)[number];
 
 /** 可内联预览的 mime（其余一律 attachment，security H4） */

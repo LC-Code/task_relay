@@ -5,7 +5,7 @@ import { PRIORITY_LABELS, STATUS_LABELS } from '../constants';
 import { formatDateTime } from '../format';
 import { navigate } from '../router';
 import { useAuth } from '../state/auth';
-import { ArtifactsGallery } from '../components/ArtifactsGallery';
+import { ArtifactsGallery, isInlineArtifact } from '../components/ArtifactsGallery';
 import { DiffCommitsPanel } from '../components/DiffCommitsPanel';
 import { EventsPanel } from '../components/EventsPanel';
 import { MessageThread } from '../components/MessageThread';
@@ -43,7 +43,7 @@ export interface TaskDetailPageProps {
 
 /**
  * 任务详情：消息线程（question 选项答复）+ 实时进度流 + 状态时间线 +
- * 附件画廊 + diff/commits + cancel/requeue/followup + WS 实时刷新/重连校准。
+ * 效果图区（可视化验收回传）+ 附件画廊 + diff/commits + cancel/requeue/followup + WS 实时刷新/重连校准。
  */
 export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement {
   const { client } = useAuth();
@@ -109,6 +109,9 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
   const task = detail?.task ?? null;
   const terminal = task ? isTerminal(task.status) : false;
   const hasOutcome = task ? Boolean(task.result_summary || task.diff_snapshot || task.commits_json) : false;
+  // 效果图区：Agent 可视化验收回传（kind=effect 内联图）独立成区；用户参考图与其他产物仍走附件画廊
+  const effectImages = detail ? detail.artifacts.filter((a) => a.kind === 'effect' && isInlineArtifact(a)) : [];
+  const otherArtifacts = detail ? detail.artifacts.filter((a) => !(a.kind === 'effect' && isInlineArtifact(a))) : [];
 
   const handleAnswer = async (_m: Message, option: string): Promise<void> => {
     try {
@@ -233,10 +236,14 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
         </section>
       ) : null}
 
+      {effectImages.length > 0 ? (
+        <ArtifactsGallery title="效果图 · 可视化验收" testId="effect-images-gallery" artifacts={effectImages} client={client} />
+      ) : null}
+
       <MessageThread messages={detail.messages} terminal={terminal} onAnswer={handleAnswer} onSend={handleSend} />
       <StatusTimeline messages={detail.messages} />
       <EventsPanel events={events} loading={eventsLoading} error={eventsError} />
-      <ArtifactsGallery artifacts={detail.artifacts} client={client} />
+      <ArtifactsGallery artifacts={otherArtifacts} client={client} />
 
       {followupOpen ? (
         <NewTaskDialog
