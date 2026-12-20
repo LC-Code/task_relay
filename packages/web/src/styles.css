@@ -328,18 +328,18 @@ form {
   margin-bottom: 12px;
 }
 
-/* 便利贴墙：阶段墙平铺整个内容区（五列横撑满屏），列内便利贴按项目分组 */
+/* 便利贴墙：阶段竖向编列（全幅横带自上而下堆叠），带内便利贴全宽 2D 横铺 */
 .board-wall {
   display: flex;
+  flex-direction: column;
   gap: 12px;
-  align-items: stretch;
-  overflow-x: auto;
   min-height: calc(100vh - 150px);
 }
 
 .board-lane-col {
-  flex: 1 1 0;
-  min-width: 210px;
+  width: 100%;
+  min-width: 0;
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   gap: 4px;
