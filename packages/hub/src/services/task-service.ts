@@ -39,6 +39,8 @@ export interface AssignPayload {
   session_id?: string;
   timeout_s?: number;
   max_budget_usd?: number;
+  /** 任务级自动提交推送旗标（DB 0/1 → bool）；agent 据此条件提交 */
+  auto_commit_push?: boolean;
 }
 
 const SUMMARY_MAX = 800;
@@ -128,6 +130,7 @@ export function dispatchNext(db: Database.Database, agentId: number, exclude: Re
     session_id: next.session_id ?? undefined,
     timeout_s: next.timeout_s ?? undefined,
     max_budget_usd: next.max_budget_usd ?? undefined,
+    auto_commit_push: next.auto_commit_push === 1,
   };
 }
 

@@ -1,0 +1,59 @@
+# 问题报告：Agent 无视 auto_commit_push —— 任务完成即 `git add -A` 提交整个工作区
+
+- **报告时间**：2026-12-20 22:35 CST（接入会话产出，移交修复会话）
+- **严重级**：CRITICAL（数据完整性：无关未提交变更会被吞进任务提交；当前靠「agent 已停机」临时 mitigation，任何任务在脏工作区上执行都会触发）
+- **涉及版本**：bug 在最新 HEAD（2a19c81）与 22:11 镜像构建中均存在（已对当前工作树 grep 验证）
+- **现状**：T-1 已于 22:32 被重建后 hub 的 hello 自动派发并失败（`executor_error`，详见 §7）；agent 用户单元已停止并 **disabled**（22:37 移除自启）；Hub 镜像已于 22:32 重建（含 §5 看门狗补丁，**不含** §4 修复）；仓库零损害（无 `taskrelay:` 提交）
+
+## 1. 症状
+
+用户在 Web 创建任务时明确关闭自动提交推送（T-1「描述项目技术栈」，DB 行 `auto_commit_push=0`）。但 agent 执行完任务后仍会在 workdir 执行 `git add -A && git commit -m "taskrelay: T-1"`，把**所有**脏文件（含并行开发的未提交 WIP、untracked 文件）卷入一个本地提交；随后 `git push origin HEAD` 因无 remote 失败——**提交已落盘**，失败仅被记录。旗标被静默无视，用户意图未生效。
+
+## 2. 证据链（file:line）
+
+1. **Hub 派发载荷不带旗标**：`packages/hub/src/services/task-service.ts` `dispatchNext()`（~L107-131）返回字段仅 `task_id / prompt / workdir / session_id / timeout_s / max_budget_usd`——无 `auto_commit_push`。旗标只在创建时落库（同文件 L69：`input.auto_commit_push === false ? 0 : 1`）。
+2. **Agent 侧零引用**：`grep -rn auto_commit_push packages/agent/src` → **0 命中**（含最新提交 1658b5d 之后）。
+3. **无条件提交**：`packages/agent/src/runner.ts` L144-148：
+   ```ts
+   let commits = changes?.commits ?? [];
+   if (commits.length === 0 && deps.commitAndPush) {
+     const pushRes = await deps.commitAndPush(assign.workdir, `taskrelay: ${assign.task_id}`);
+   ```
+4. **commits 恒为空 + 提交语义过宽**：`packages/agent/src/git.ts` L48 `const commits = status.length > 0 ? [] : [];`（恒 `[]`）；`commitAndPush()` L53-84：`git add -A` → `git commit` → `push origin HEAD`（3 次重试，non-fast-forward 时 `pull --rebase`）。
+5. **注入点**：`packages/agent/src/cli.ts` `depsFor()`（L42-52）无条件携带 `commitAndPush`。
+
+## 3. 复现
+
+1. 任一 git 项目工作区留脏文件（tracked 修改或 untracked）。
+2. Web 创建任务，关闭自动提交推送（`auto_commit_push=false`），派给在线 agent。
+3. 任务跑完 → `git log -1` 出现 `taskrelay: T-<id>` 提交，**包含全部脏文件**；无 remote 时 push 失败但本地提交保留。
+
+## 4. 建议最小修复
+
+- **Hub**：`dispatchNext` 载荷增加 `auto_commit_push: next.auto_commit_push === 1`；若 assign 下行帧有 zod 严格 schema（shared `AGENT_DOWN` 相关），同步加可选字段。
+- **Agent**：`runner.ts` L145 条件改为 `assign.auto_commit_push !== false` 时才调 `commitAndPush`；`AssignFrame` 接口加可选字段；`cli.ts` 已 spread `assign`，预计无需改（验证即可）。
+- **测试**：runner 用例——旗标 false → `commitAndPush` 不被调用；hub 用例——`dispatchNext` 载荷含旗标。
+
+## 5. 同场事故的另一半：看门狗误判（已由接入会话修复，未提交，勿回退）
+
+T-1 创建时未被派发的直接原因是 **Hub 把活连接误判 offline**：
+
+- `gateway.ts` ping 分支只回 pong、不写 `last_seen_at`；看门狗（每 15s，`OFFLINE_AFTER_S=90`）据此把连上 90s 的 agent 置 offline（`scan.ts` L40-47，只改 status 不刷 last_seen——DB 指纹：offline 而 last_seen 冻结在 hello 时刻）。
+- 建任务派发只挑 `status='online'`（`gateway.ts` `dispatchProject`，rest.ts L310 触发）→ T-1（22:21:29 创建）落在翻转（~22:21:0x）之后 → 无人派发。
+- 连带危害：看门狗宽限段（`GRACE_S=120`）会把 `assigned→pending`、`running→interrupted`（scan.ts L56-68）——旧代码下任何任务在连接满 ~210s 后必被打断，与进度无关。
+- **已打补丁（未提交）**：`packages/hub/src/ws/gateway.ts` ping 分支（现 L309-313）补 `updateAgentHeartbeat(db, agent.id, { status: 'online', last_seen_at: now })`。验证：`tsc -b` 干净；ws-scan / tp-watchdog / tp-remediation-ws(2) / tp-reconcile-matrix 共 39/39 绿（22:29）。
+- **注意共存**：同一工作树中该文件还有修复会话的未提交 hunk（close/hello 分支 `seen` 提取 + `wsHub.pushUser` agent.status 推送；scan.ts `String(agent_id)`），与 AgentsPage 改动——**请保留双方 hunk，勿整文件回退**。
+
+## 6. 修复后的恢复步骤（供修复会话/接入会话执行）
+
+1. 修复 §4 后重建镜像：`cd deploy && docker compose up -d --build hub`（同时带上 §5 看门狗补丁；当前运行镜像为 22:11 构建，两者皆无）。
+2. 重装 agent 以刷新已装 dist（`~/.taskrelay-agent` 现为 22:11 tarball）：重跑安装器（`--src` 模式，勿带 `--env-file` 以保留现有 `~/.taskrelay/anthropic.env`），或手动同步 `packages/agent/dist`。
+3. 拉起：`systemctl --user enable --now taskrelay-agent`（单元 22:37 起已 **disabled**——自启符号链接已移除；仅 `start/restart` 也可立即运行但不持久自启）→ 重连 hello 即触发 `dispatchForAgent`。注意 T-1 已 failed（终态，见 §7），验证派发需先查清失败原因后新建任务（或手工改回 pending）。
+4. 验证：T-1 pending→assigned→running→终态；`git log -1` **无** `taskrelay:` 提交（旗标=0 生效）；agent 保持 online 且 `last_seen_at` 随 ping 刷新（>90s 不翻转）。
+
+## 7. 现场状态快照（22:38 CST）
+
+- T-1：**failed**——22:32:41.6 assigned（hub 22:32 重建后 agent 重连 hello 自动派发）→ 22:32:42.7 finished，`error: executor_error: Claude Code process aborted by user`，`started_at=null`（SDK 启动阶段即被中止，非超时/任务逻辑失败；原因待修复会话排查，含 22:32:42 前后是否有人为取消操作）。auto_commit_push=0，project 1（taskRelay，repo_path=/home/lc/workspace/taskRelay，base main，无 origin remote）。仓库零损害。
+- Agent #1：用户级安装（~/.taskrelay-agent + ~/.taskrelay/config.json 0600 + anthropic.env 0600 含 Qwen 网关 8 变量，进程级作用域，全局 ~/.claude/settings.json 未动）；**已装 dist 仍为 22:11 镜像构建**（§6 第 2 步重装未做）；单元 **disabled + inactive**（22:37 移除自启）；Hub 视图 offline（停机所致，非故障）。
+- Hub/Web 容器：**22:32:34 重建**镜像运行中（healthy）——已含 §5 看门狗补丁（随工作树入镜像），不含 §4 修复。
+- 仓库：HEAD=2a19c81；未提交 = 修复会话 WIP（gateway/scan/AgentsPage+test）+ 本会话 §5 补丁；无任务产生的提交。

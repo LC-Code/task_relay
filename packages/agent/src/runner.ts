@@ -16,6 +16,8 @@ export interface AssignFrame {
   permission_mode?: string;
   timeout_s?: number;
   max_budget_usd?: number;
+  /** 任务级自动提交推送旗标；false 时禁止 commitAndPush（缺省保持 legacy 提交行为） */
+  auto_commit_push?: boolean;
 }
 
 export interface RunnerDeps {
@@ -42,11 +44,17 @@ const PERMISSION_MAP: Record<string, string> = {
 };
 
 /** 最小 env 白名单（security S-H1：不盲目 spread process.env） */
-function minimalEnv(): Record<string, string> {
+/** SDK env 为子进程环境「替换」而非合并：白名单透传模型认证变量（官方 Key / 网关 AUTH_TOKEN+BASE_URL /
+ * 云厂商 Bedrock/Vertex）与基础路径变量；其余进程 env（git 凭据等）不外泄进 executor 子进程 */
+const ENV_PREFIXES = ['ANTHROPIC_', 'CLAUDE_', 'AWS_', 'GOOGLE_', 'CLOUD_ML_'];
+const ENV_EXACT = new Set(['PATH', 'HOME', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR']);
+
+export function minimalEnv(): Record<string, string> {
   const env: Record<string, string> = {};
-  if (process.env.ANTHROPIC_API_KEY) env.ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
-  if (process.env.PATH) env.PATH = process.env.PATH;
-  if (process.env.HOME) env.HOME = process.env.HOME;
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v === undefined) continue;
+    if (ENV_EXACT.has(k) || ENV_PREFIXES.some((p) => k.startsWith(p))) env[k] = v;
+  }
   return env;
 }
 
@@ -142,7 +150,7 @@ export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: Runne
           await deps.followups(assign.task_id, outcome.splits); // 顺序保证：followups 先于 complete
         }
         let commits = changes?.commits ?? [];
-        if (commits.length === 0 && deps.commitAndPush) {
+        if (commits.length === 0 && deps.commitAndPush && assign.auto_commit_push !== false) {
           const pushRes = await deps.commitAndPush(assign.workdir, `taskrelay: ${assign.task_id}`);
           if (pushRes.ok && pushRes.sha) commits = [{ sha: pushRes.sha, message: `taskrelay: ${assign.task_id}` }];
         }

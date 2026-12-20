@@ -165,6 +165,7 @@ export const AssignSchema = z
     session_id: z.string().min(1).max(64).optional(),
     timeout_s: z.number().int().positive().optional(),
     max_budget_usd: z.number().nonnegative().optional(),
+    auto_commit_push: z.boolean().optional(),
   })
   .strict();
 

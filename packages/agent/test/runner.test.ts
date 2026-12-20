@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { resolveOutcome, parseMarkers } from '@taskrelay/shared';
-import { runTask, type RunnerDeps, type SentFrame } from '../src/runner.js';
+import { runTask, minimalEnv, type RunnerDeps, type SentFrame } from '../src/runner.js';
 
 /** 假 SDK 消息流 */
 function fakeQuery(messages: unknown[], opts: { sessionId?: string } = { sessionId: 'sid-1' }) {
@@ -188,5 +188,47 @@ describe('FILE 标记产物上传（PRD F5）', () => {
     const events = deps.sent.filter((f) => f.type === 'event_batch').flatMap((f) => (f as { events: Array<{ type: string; payload: Record<string, unknown> }> }).events);
     expect(events.some((e) => e.type === 'status' && (e.payload as { phase?: string }).phase === 'artifact_upload_failed')).toBe(true);
     expect(deps.sent.find((f) => f.type === 'complete')).toBeTruthy();
+  });
+  it('auto_commit_push=false → 不调 commitAndPush（脏工作区不被吞进提交）', async () => {
+    const commitAndPush = vi.fn(async () => ({ ok: true, sha: 'abc' }));
+    const deps = makeDeps({
+      captureChanges: vi.fn(async () => ({ diff: '', commits: [] })),
+      commitAndPush: commitAndPush as unknown as RunnerDeps['commitAndPush'],
+    });
+    await runTask(conn(deps), { ...assign, auto_commit_push: false }, deps);
+    expect(commitAndPush).not.toHaveBeenCalled();
+  });
+
+  it('auto_commit_push 缺省/true → 调 commitAndPush（legacy 行为保持）', async () => {
+    // captureChanges 空 commits 才会走 commitAndPush 兜底分支
+    const emptyChanges = { captureChanges: vi.fn(async () => ({ diff: '', commits: [] })) };
+    const commitAndPush = vi.fn(async () => ({ ok: true, sha: 'abc' }));
+    const deps = makeDeps({ ...emptyChanges, commitAndPush: commitAndPush as unknown as RunnerDeps['commitAndPush'] });
+    await runTask(conn(deps), assign, deps);
+    expect(commitAndPush).toHaveBeenCalledTimes(1);
+    const deps2 = makeDeps({ ...emptyChanges, commitAndPush: commitAndPush as unknown as RunnerDeps['commitAndPush'] });
+    await runTask(conn(deps2), { ...assign, auto_commit_push: true }, deps2);
+    expect(commitAndPush).toHaveBeenCalledTimes(2);
+  });
+  it('minimalEnv 白名单：认证变量（网关/官方/云厂商）透传，无关秘密不外泄', () => {
+    const saved = { ...process.env };
+    try {
+      process.env.ANTHROPIC_AUTH_TOKEN = 'tok-gw';
+      process.env.ANTHROPIC_BASE_URL = 'https://gw.example.com';
+      process.env.ANTHROPIC_API_KEY = 'sk-ant';
+      process.env.PATH = '/usr/bin';
+      process.env.HOME = '/home/u';
+      process.env.GIT_CREDENTIALS = 'secret';
+      const env = minimalEnv();
+      expect(env.ANTHROPIC_AUTH_TOKEN).toBe('tok-gw');
+      expect(env.ANTHROPIC_BASE_URL).toBe('https://gw.example.com');
+      expect(env.ANTHROPIC_API_KEY).toBe('sk-ant');
+      expect(env.PATH).toBe('/usr/bin');
+      expect(env.HOME).toBe('/home/u');
+      expect(env.GIT_CREDENTIALS).toBeUndefined();
+    } finally {
+      for (const k of Object.keys(process.env)) delete process.env[k];
+      Object.assign(process.env, saved);
+    }
   });
 });

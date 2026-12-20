@@ -212,8 +212,10 @@ describe('E3 assign 帧形状与上下文烘入（architecture §4.2/§5；v2.2 
     const assign = frames.find((f) => f.type === 'assign' && f.task_id === child.public_id);
     expect(assign, 'child assign frame').toBeTruthy();
     expect(assign).not.toHaveProperty('permission_mode');
-    const allowedKeys = new Set(['type', 'task_id', 'prompt', 'workdir', 'session_id', 'timeout_s', 'max_budget_usd']);
+    // auto_commit_push 为契约演进新增字段（docs/bugreport-agent-auto-commit-push.md §4）：agent 据此条件提交
+    const allowedKeys = new Set(['type', 'task_id', 'prompt', 'workdir', 'session_id', 'timeout_s', 'max_budget_usd', 'auto_commit_push']);
     for (const k of Object.keys(assign)) expect(allowedKeys.has(k), `unexpected key ${k}`).toBe(true);
+    expect(typeof assign.auto_commit_push).toBe('boolean');
     const prompt = String(assign.prompt);
     expect(prompt, 'source summary baked').toContain('SUMMARY-MARK');
     expect(prompt, 'recent thread message baked').toContain('MSG-MARK');
