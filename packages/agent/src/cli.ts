@@ -8,6 +8,7 @@ import { runTask, type AssignFrame, type RunnerDeps } from './runner.js';
 import { captureChanges, commitAndPush } from './git.js';
 import { WorkdirLock, ensureLockDir } from './queue.js';
 import { uploadArtifactFile } from './uploader.js';
+import { cliQuery, resolveClaudeCli } from './cli-executor.js';
 
 /**
  * Agent 守护进程入口（deploy/agent-install.sh 安装为 systemd 服务）。
@@ -55,11 +56,24 @@ async function main(): Promise<void> {
     if (!r.ok) throw new Error(`followups failed: ${r.status}`);
   };
 
+  const cliBinary = resolveClaudeCli(cfg.claude_cli_path);
   const depsFor = (taskId: string): RunnerDeps => ({
     query: (options) => {
       const controller = (options as { abortController?: AbortController }).abortController;
       if (controller) aborts.set(taskId, controller);
-      return sdkQuery(options as never) as AsyncGenerator<unknown>;
+      if (cfg.executor_backend === 'sdk') return sdkQuery(options as never) as AsyncGenerator<unknown>;
+      const o = options as Record<string, unknown>;
+      return cliQuery({
+        prompt: String(o.prompt ?? ''),
+        cwd: String(o.cwd ?? ''),
+        resume: typeof o.resume === 'string' ? o.resume : undefined,
+        allowDangerouslySkipPermissions: o.allowDangerouslySkipPermissions === true,
+        includePartialMessages: o.includePartialMessages === true,
+        maxBudgetUsd: typeof o.maxBudgetUsd === 'number' ? o.maxBudgetUsd : undefined,
+        settingsPath: cfg.claude_settings_file,
+        abortController: controller,
+        binary: cliBinary,
+      }) as AsyncGenerator<unknown>;
     },
     followups,
     captureChanges,

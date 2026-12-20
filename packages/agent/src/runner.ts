@@ -73,6 +73,7 @@ export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: Runne
 
   const iterate = (async () => {
     const stream = deps.query({
+      prompt: assign.prompt,
       cwd: assign.workdir,
       resume: assign.session_id,
       permissionMode: PERMISSION_MAP[assign.permission_mode ?? 'dontAsk'] ?? 'dontAsk',

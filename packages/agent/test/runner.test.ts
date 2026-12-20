@@ -138,6 +138,19 @@ describe('runTask（SDK 封装：started/事件/标记/complete）', () => {
     expect(deps.sent.find((f) => f.type === 'fail')).toMatchObject({ reason: 'executor_error' });
   });
 
+  it('query 选项携带 assign.prompt（回归：缺 prompt 时 CLI 子进程空输入秒死）', async () => {
+    let captured: Record<string, unknown> | null = null;
+    const deps = makeDeps({
+      query: (async function* (options: Record<string, unknown>) {
+        captured = options;
+        yield { type: 'system', subtype: 'init', session_id: 's' };
+        yield resultMsg();
+      }) as unknown as RunnerDeps['query'],
+    });
+    await runTask(conn(deps), { ...assign, prompt: 'DO THE THING' }, deps);
+    expect(captured?.prompt).toBe('DO THE THING');
+  });
+
   it('不传 env 选项（子进程继承 daemon 环境；SDK env 替换语义在 systemd 上下文破坏认证）', async () => {
     let capturedOptions: Record<string, unknown> | null = null;
     const deps = makeDeps({

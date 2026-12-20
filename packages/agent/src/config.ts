@@ -30,6 +30,10 @@ export interface AgentConfig {
   claude_extra_args?: string[];
   /** settings 由安装器从中枢生成（claude-root 已就位）；cli 仅传 projectConfigRoot，不再启动时物化 */
   claude_settings_managed?: boolean;
+  /** 执行器后端：cli（默认，直接 spawn 原生 CLI + stream-json）| sdk（SDK 控制通道） */
+  executor_backend?: 'cli' | 'sdk';
+  /** 自定义 CLI 二进制路径（缺省：SDK 捆绑平台包原生二进制 → PATH claude） */
+  claude_cli_path?: string;
 }
 
 export function segmentAwareContains(root: string, target: string): boolean {
@@ -95,6 +99,12 @@ export function validateConfig(raw: unknown, env: ValidateEnv = {}): ValidateRes
   if (c.claude_settings_managed !== undefined && typeof c.claude_settings_managed !== 'boolean') {
     errors.push('claude_settings_managed');
   }
+  if (c.executor_backend !== undefined && c.executor_backend !== 'cli' && c.executor_backend !== 'sdk') {
+    errors.push('executor_backend');
+  }
+  if (c.claude_cli_path !== undefined && (typeof c.claude_cli_path !== 'string' || c.claude_cli_path.length === 0)) {
+    errors.push('claude_cli_path');
+  }
   if (c.permission_mode === 'bypass' && env.isRoot === true) errors.push('bypass_requires_non_root');
   if (errors.length > 0) return { ok: false, errors };
   return {
@@ -119,6 +129,8 @@ export function validateConfig(raw: unknown, env: ValidateEnv = {}): ValidateRes
       claude_executable: typeof c.claude_executable === 'string' ? c.claude_executable : undefined,
       claude_extra_args: Array.isArray(c.claude_extra_args) ? (c.claude_extra_args as string[]) : undefined,
       claude_settings_managed: c.claude_settings_managed === true,
+      executor_backend: c.executor_backend === 'sdk' ? 'sdk' : 'cli',
+      claude_cli_path: typeof c.claude_cli_path === 'string' ? c.claude_cli_path : undefined,
     },
   };
 }
