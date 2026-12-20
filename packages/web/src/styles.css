@@ -622,6 +622,25 @@ input[type='radio'] {
   max-width: 760px;
 }
 
+.modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 6px; /* 承接原 h3 的下边距，保持标题与内容间距不变 */
+}
+
+.modal-header h3 {
+  margin: 0;
+}
+
+.modal-close {
+  flex: none;
+  padding: 0 8px;
+  font-size: 18px;
+  line-height: 1.4;
+}
+
 /* ---------- 任务详情 ---------- */
 
 .task-detail {

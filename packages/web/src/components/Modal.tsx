@@ -23,7 +23,20 @@ export function Modal({ testId, title, onClose, children, dismissOnBackdrop = fa
       }}
     >
       <div className="modal-panel">
-        <h3>{title}</h3>
+        <div className="modal-header">
+          <h3>{title}</h3>
+          {onClose ? (
+            <button
+              type="button"
+              className="modal-close"
+              data-testid={`${testId}-close`}
+              aria-label="关闭"
+              onClick={onClose}
+            >
+              ×
+            </button>
+          ) : null}
+        </div>
         {children}
       </div>
     </div>

@@ -28,4 +28,24 @@ describe('Modal 严格模态', () => {
     fireEvent.click(screen.getByTestId('m2'));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('右上角关闭按钮（×）可关闭', () => {
+    const onClose = vi.fn();
+    render(
+      <Modal testId="m3" title="t" onClose={onClose}>
+        <span>x</span>
+      </Modal>,
+    );
+    fireEvent.click(screen.getByTestId('m3-close'));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('未提供 onClose 时不渲染关闭按钮', () => {
+    render(
+      <Modal testId="m4" title="t">
+        <span>x</span>
+      </Modal>,
+    );
+    expect(screen.queryByTestId('m4-close')).toBeNull();
+  });
 });
