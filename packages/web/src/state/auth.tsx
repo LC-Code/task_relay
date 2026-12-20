@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import { ApiClient, UNAUTHORIZED_EVENT, clearStoredToken, getStoredToken, setStoredToken } from '../api/client';
 import type { AuthUser, RegisteredUser } from '../api/types';
 
@@ -31,12 +31,9 @@ export function AuthProvider({ children, client }: AuthProviderProps): ReactElem
   const api = useMemo(() => client ?? defaultClient(), [client]);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [status, setStatus] = useState<AuthStatus>(() => (getStoredToken() ? 'loading' : 'anon'));
-  const bootRef = useRef(false);
 
-  // 启动：有 token → /api/auth/me 校准会话
+  // 启动：有 token → /api/auth/me 校准会话（StrictMode 重挂载会重跑，幂等）
   useEffect(() => {
-    if (bootRef.current) return;
-    bootRef.current = true;
     if (!getStoredToken()) return;
     let cancelled = false;
     api

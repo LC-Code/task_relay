@@ -45,6 +45,7 @@ function renderAgents() {
 }
 
 async function createAgent(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByTestId('agent-create-open'));
   await user.type(screen.getByTestId('agent-name'), 'agent-new');
   await user.selectOptions(screen.getByTestId('agent-project'), '1');
   await user.click(screen.getByTestId('agent-create-submit'));
@@ -129,6 +130,7 @@ describe('[TP] Agent 一次性 token', () => {
     });
     renderAgents();
     await screen.findByTestId('agents-list');
+    await user.click(screen.getByTestId('agent-create-open'));
     await user.type(screen.getByTestId('agent-name'), 'agent-new');
     await user.selectOptions(screen.getByTestId('agent-project'), '1');
     await user.click(screen.getByTestId('agent-create-submit'));

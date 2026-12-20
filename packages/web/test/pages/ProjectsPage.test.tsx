@@ -24,6 +24,12 @@ function renderProjects(): { calls: ReturnType<typeof fakeApi>['calls'] } {
       createdNow = true;
       return { status: 201, body: { project: project({ id: 2, name: 'proj-b' }) } };
     }
+    if (call.method === 'PATCH' && call.path === '/api/projects/1') {
+      return { body: { project: project({ id: 1, name: (call.body as { name?: string }).name ?? 'proj-a' }) } };
+    }
+    if (call.method === 'DELETE' && call.path === '/api/projects/1') {
+      return { status: 409, body: { error: 'project_in_use' } };
+    }
     return { status: 404, body: { error: 'not_found' } };
   });
   render(
@@ -49,6 +55,7 @@ describe('ProjectsPage', () => {
     const user = userEvent.setup();
     const { calls } = renderProjects();
     await screen.findByTestId('project-row-1');
+    await user.click(screen.getByTestId('project-create-open'));
     await user.type(screen.getByTestId('project-name'), 'proj-b');
     await user.type(screen.getByTestId('project-repo-path'), '/srv/repos/b');
     await user.type(screen.getByTestId('project-base-branch'), 'develop');
@@ -70,6 +77,7 @@ describe('ProjectsPage', () => {
     const user = userEvent.setup();
     const { calls } = renderProjects();
     await screen.findByTestId('project-row-1');
+    await user.click(screen.getByTestId('project-create-open'));
     await user.type(screen.getByTestId('project-name'), 'x');
     await user.click(screen.getByTestId('project-create-submit'));
     await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument());
@@ -80,6 +88,7 @@ describe('ProjectsPage', () => {
     const user = userEvent.setup();
     const { calls } = renderProjects();
     await screen.findByTestId('project-row-1');
+    await user.click(screen.getByTestId('project-create-open'));
     await user.type(screen.getByTestId('project-name'), 'minimal');
     await user.type(screen.getByTestId('project-repo-path'), '/srv/r');
     await user.type(screen.getByTestId('project-base-branch'), 'main');
@@ -92,11 +101,29 @@ describe('ProjectsPage', () => {
     });
   });
 
-  it('后端不支持更新/删除 → 页面不渲染编辑/删除入口（契约偏差见报告）', async () => {
+  it('编辑 → 弹窗预填 → PATCH 提交', async () => {
+    const user = userEvent.setup();
+    const { calls } = renderProjects();
+    await screen.findByTestId('project-row-1');
+    await user.click(screen.getByTestId('project-edit-1'));
+    const modal = await screen.findByTestId('project-form-modal');
+    expect(within(modal).getByTestId('project-name')).toHaveValue('proj-a');
+    await user.clear(within(modal).getByTestId('project-name'));
+    await user.type(within(modal).getByTestId('project-name'), 'renamed');
+    await user.click(within(modal).getByTestId('project-create-submit'));
+    await waitFor(() => {
+      const patch = calls.find((c) => c.method === 'PATCH' && c.path === '/api/projects/1');
+      expect(patch?.body).toMatchObject({ name: 'renamed' });
+    });
+  });
+
+  it('删除被引用项目（409）→ 横幅提示引用冲突', async () => {
+    const user = userEvent.setup();
     renderProjects();
     await screen.findByTestId('project-row-1');
-    const row = screen.getByTestId('project-row-1');
-    expect(within(row).queryByTestId('project-edit-1')).toBeNull();
-    expect(within(row).queryByTestId('project-delete-1')).toBeNull();
+    await user.click(screen.getByTestId('project-delete-1'));
+    const confirm = await screen.findByTestId('project-delete-confirm');
+    await user.click(within(confirm).getByTestId('project-delete-confirm-yes'));
+    await waitFor(() => expect(screen.getByTestId('projects-page')).toHaveTextContent('引用'));
   });
 });

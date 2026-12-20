@@ -4,17 +4,40 @@ import { formatDateTime } from '../format';
 import { useAuth } from '../state/auth';
 import { Modal } from '../components/Modal';
 import { TokenReveal } from '../components/TokenReveal';
+import { AgentConnectModal } from '../components/AgentConnectModal';
+import { AgentEditModal } from '../components/AgentEditModal';
+import { PROMPT_TEMPLATE } from '../connectPrompt';
+import { useCopyFeedback } from '../clipboard';
 import type { Agent, Project } from '../api/types';
 
+/** 接入指导 Linux 列安装命令（跨平台 node 安装器；占位符需手填，按 agent 自动组装请用行内「接入」弹窗） */
+const GUIDE_COMMAND = [
+  'curl -fsSL -H "Authorization: Bearer <Agent Key>" http://<hub-host>:8081/install.mjs -o /tmp/agent-install.mjs',
+  'sudo node /tmp/agent-install.mjs --src http://<hub-host>:8081 \\',
+  '    --hub ws://<hub-host>:8081 --token <Agent Key> --project-id 1 --workdir /home/u/proj',
+].join('\n');
+
+/** macOS 列命令：用户级安装，无需 sudo（sudo 会把配置落进 root 家目录） */
+const MAC_GUIDE_COMMAND = GUIDE_COMMAND.replace('sudo node', 'node');
+
+/** Windows 列命令：curl.exe + node（任务计划程序自启；推荐 WSL2 走 Linux 流程） */
+const WIN_GUIDE_COMMAND = [
+  'curl.exe -fsSL -H "Authorization: Bearer <Agent Key>" http://<hub-host>:8081/install.mjs -o %TEMP%\\agent-install.mjs',
+  'node %TEMP%\\agent-install.mjs --src http://<hub-host>:8081 \\',
+  '    --hub ws://<hub-host>:8081 --token <Agent Key> --project-id 1 --workdir C:\\proj',
+].join('\n');
+
 /**
- * Agent 管理：创建（一次性 token 展示，不持久化）+ 列表（掩码/在线/last_seen/done_count）
- * + 删除（确认提示 running/waiting_confirm/assigned → interrupted，与后端 DELETE 语义一致）。
+ * Agent 管理：创建表单弹窗化（一次性 token 展示，不持久化）+ 列表（掩码/在线/last_seen/done_count）
+ * + 重置 Key（确认弹窗，旧 Key 立即失效）+ 删除（确认提示 running/waiting_confirm/assigned → interrupted）
+ * + 列表下方接入指导。
  */
 export function AgentsPage(): ReactElement {
   const { client } = useAuth();
   const [projects, setProjects] = useState<Project[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState('');
   const [projectId, setProjectId] = useState('');
   const [description, setDescription] = useState('');
@@ -22,6 +45,14 @@ export function AgentsPage(): ReactElement {
   const [formError, setFormError] = useState<string | null>(null);
   const [createdToken, setCreatedToken] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Agent | null>(null);
+  const [resetTarget, setResetTarget] = useState<Agent | null>(null);
+  const [connectTarget, setConnectTarget] = useState<Agent | null>(null);
+  const [editTarget, setEditTarget] = useState<Agent | null>(null);
+  const [lastRevealed, setLastRevealed] = useState<{ id: number; token: string } | null>(null);
+  const { state: guideCopyState, run: runGuideCopy } = useCopyFeedback();
+  const { state: macCopyState, run: runMacCopy } = useCopyFeedback();
+  const [guideOs, setGuideOs] = useState<'linux' | 'mac' | 'windows'>('linux');
+  const selectedProject = projects.find((p) => String(p.id) === projectId);
 
   const load = useCallback(() => {
     Promise.all([client.listProjects(), client.listAgents()])
@@ -57,12 +88,28 @@ export function AgentsPage(): ReactElement {
       });
       // token 仅存内存：刷新/关闭后不可再得（Hub 不存可逆副本）
       setCreatedToken(res.token);
+      setLastRevealed({ id: res.agent.id, token: res.token });
+      setCreateOpen(false);
       setName('');
       setDescription('');
       setLocation('');
       load();
     } catch (err) {
       setFormError(err instanceof ApiError ? err.code : 'create_failed');
+    }
+  };
+
+  const confirmReset = async (): Promise<void> => {
+    if (!resetTarget) return;
+    try {
+      const res = await client.resetAgentKey(resetTarget.id);
+      setLastRevealed({ id: resetTarget.id, token: res.token });
+      setResetTarget(null);
+      setCreatedToken(res.token);
+      load();
+    } catch (err) {
+      setResetTarget(null);
+      setError(err instanceof ApiError ? err.code : 'reset_failed');
     }
   };
 
@@ -80,7 +127,13 @@ export function AgentsPage(): ReactElement {
 
   return (
     <div className="agents-page" data-testid="agents-page">
-      <h1>Agents</h1>
+      <div className="board-header">
+        <h1>Agents</h1>
+        <button type="button" data-testid="agent-create-open" onClick={() => setCreateOpen(true)}>
+          创建 Agent
+        </button>
+      </div>
+
       {error ? (
         <p role="alert" className="form-error">
           加载失败：{error}
@@ -89,32 +142,45 @@ export function AgentsPage(): ReactElement {
 
       {createdToken ? <TokenReveal token={createdToken} onDismiss={() => setCreatedToken(null)} /> : null}
 
-      <form className="agent-form" onSubmit={(e) => void submit(e)} noValidate>
-        <h2>创建 Agent</h2>
-        <label htmlFor="ag-name">名称</label>
-        <input id="ag-name" data-testid="agent-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={200} />
-        <label htmlFor="ag-project">项目</label>
-        <select id="ag-project" data-testid="agent-project" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
-          <option value="">选择项目…</option>
-          {projects.map((p) => (
-            <option key={p.id} value={String(p.id)}>
-              {p.name}
-            </option>
-          ))}
-        </select>
-        <label htmlFor="ag-description">描述（可选）</label>
-        <input id="ag-description" value={description} onChange={(e) => setDescription(e.target.value)} maxLength={2000} />
-        <label htmlFor="ag-location">位置（可选）</label>
-        <input id="ag-location" value={location} onChange={(e) => setLocation(e.target.value)} maxLength={100} />
-        {formError ? (
-          <p role="alert" className="form-error">
-            {formError}
-          </p>
-        ) : null}
-        <button type="submit" data-testid="agent-create-submit">
-          创建
-        </button>
-      </form>
+      {createOpen ? (
+        <Modal testId="agent-create-modal" title="创建 Agent" onClose={() => setCreateOpen(false)}>
+          <form onSubmit={(e) => void submit(e)} noValidate>
+            <label htmlFor="ag-name">名称</label>
+            <input id="ag-name" data-testid="agent-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={200} />
+            <label htmlFor="ag-project">项目</label>
+            <select id="ag-project" data-testid="agent-project" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+              <option value="">选择项目…</option>
+              {projects.map((p) => (
+                <option key={p.id} value={String(p.id)}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            {selectedProject ? (
+              <p className="hint" data-testid="agent-project-path">
+                项目目录：{selectedProject.repo_path}
+              </p>
+            ) : null}
+            <label htmlFor="ag-description">描述（可选）</label>
+            <input id="ag-description" value={description} onChange={(e) => setDescription(e.target.value)} maxLength={2000} />
+            <label htmlFor="ag-location">位置（可选）</label>
+            <input id="ag-location" value={location} onChange={(e) => setLocation(e.target.value)} maxLength={100} />
+            {formError ? (
+              <p role="alert" className="form-error">
+                {formError}
+              </p>
+            ) : null}
+            <div className="form-actions">
+              <button type="button" onClick={() => setCreateOpen(false)}>
+                取消
+              </button>
+              <button type="submit" data-testid="agent-create-submit">
+                创建
+              </button>
+            </div>
+          </form>
+        </Modal>
+      ) : null}
 
       <table className="agents-list" data-testid="agents-list">
         <thead>
@@ -133,13 +199,22 @@ export function AgentsPage(): ReactElement {
             <tr key={a.id} data-testid={`agent-row-${a.id}`}>
               <td>{a.name}</td>
               <td>
-                <code>{a.key_mask}</code>
+                <code>{a.key_mask}</code>{' '}
+                <button type="button" data-testid={`agent-reset-${a.id}`} onClick={() => setResetTarget(a)}>
+                  重置
+                </button>
               </td>
               <td>{a.status === 'online' ? '在线' : '离线'}</td>
               <td>{formatDateTime(a.last_seen_at)}</td>
               <td>{a.done_count}</td>
               <td>{projects.find((p) => p.id === a.project_id)?.name ?? `project#${a.project_id}`}</td>
               <td>
+                <button type="button" data-testid={`agent-edit-${a.id}`} onClick={() => setEditTarget(a)}>
+                  编辑
+                </button>{' '}
+                <button type="button" data-testid={`agent-connect-${a.id}`} onClick={() => setConnectTarget(a)}>
+                  接入
+                </button>{' '}
                 <button type="button" data-testid={`agent-delete-${a.id}`} onClick={() => setDeleteTarget(a)}>
                   删除
                 </button>
@@ -148,6 +223,178 @@ export function AgentsPage(): ReactElement {
           ))}
         </tbody>
       </table>
+
+      <section className="agent-onboarding" data-testid="agent-onboarding" aria-label="Agent 接入指导">
+        <h2>Agent 接入中继平台</h2>
+        <div className="os-tabs" role="tablist" aria-label="目标操作系统">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={guideOs === 'linux'}
+            data-testid="guide-tab-linux"
+            onClick={() => setGuideOs('linux')}
+          >
+            Linux
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={guideOs === 'mac'}
+            data-testid="guide-tab-mac"
+            onClick={() => setGuideOs('mac')}
+          >
+            macOS
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={guideOs === 'windows'}
+            data-testid="guide-tab-windows"
+            onClick={() => setGuideOs('windows')}
+          >
+            Windows
+          </button>
+        </div>
+        <p className="hint">
+          Agent 自接入（推荐）：列表行「接入」→「复制接入提示词」→ 粘进目标机 Claude Code 会话，Agent 自行下载安装、验证并回报；无需手动拼命令。
+        </p>
+        <p className="hint">
+          说明：安装逻辑三 OS 共用单一代码源（下载/解压/依赖/配置）；仅自启机制按 OS 监督器适配（systemd / launchd /
+          任务计划程序），自接入流程中用户无感。执行器为 Claude Agent SDK（executor_type=claude）；第三方模型须 Anthropic
+          协议兼容网关；自定义监控脚本替代系统自启时安装命令追加 --no-service。
+        </p>
+        <details className="guide-advanced">
+          <summary>高级说明（默认折叠：持久化语义 / 定制执行环境 / 个人能力透传）</summary>
+        <p className="hint">
+            持久化语义：agent 是独立常驻进程（连接由进程持有，与 Claude 会话/终端无关）——进程存活即在线，关机或进程被终止才下线。
+            用户级常驻（tmux/nohup/用户单元）零管理员权限但无开机自启与崩溃自愈；系统服务提供两者；会话级临时=前台运行，会话结束即下线。
+          </p>
+          <p className="hint">
+            定制执行环境：--claude-settings &lt;file&gt; 指定自定义 Claude 配置（如第三方模型/权限规则），agent 启动时校验并原子写入
+            TaskRelay 自管根 ~/.taskrelay/claude-root/.claude/settings.json（SDK projectConfigRoot 项目级 source），
+            不修改你的 ~/.claude/settings.json；配置该项时仓库 .claude 项目设置不加载（项目级 source 取自自管根）；
+            --permission-mode 指定权限模式（bypass / dontAsk / acceptEdits，任务帧可覆盖）；--env-file &lt;file&gt;
+            放置认证/环境变量文件（复制写入 ~/.taskrelay/anthropic.env，0600，cli 启动自加载——不依赖监督器 EnvironmentFile，--no-service 亦生效）。
+          </p>
+          <p className="hint">
+            个人能力透传（写 ~/.taskrelay/config.json，0600）：claude_skills: 'all' 或名单（启用 ~/.claude/skills 与插件 skill）；
+            claude_plugins: 本地插件目录列表（marketplace 插件指向其安装目录——SDK plugins 仅支持 local 类型）；
+            claude_mcp: MCP 服务器配置表（SDK mcpServers 选项透传）；claude_executable: 指向本地 claude CLI
+            （SDK pathToClaudeCodeExecutable 选项；executable 是 JS 运行时选择器，非 CLI 路径），缺省用 SDK 内置同版本原生 CLI；
+            claude_extra_args: 追加 CLI 参数（extraArgs 透传）。均经 runner 并入 SDK query options。
+          </p>
+          <div data-testid="guide-os-steps">
+          {guideOs === 'linux' ? (
+            <ol>
+              <li>
+                目标机准备：Node ≥ 18.14；配置模型接入（服务进程环境变量）：官方 ANTHROPIC_API_KEY，或第三方网关（Anthropic 协议兼容）
+                ANTHROPIC_AUTH_TOKEN + ANTHROPIC_BASE_URL，或 Bedrock/Vertex 官方环境变量（claude login 订阅无人值守不推荐）。
+              </li>
+              <li>获取 Agent Key：创建/重置时一次性展示明文；属主可在「接入」弹窗自动取回，遗失用列表「重置」轮换。</li>
+              <li>
+                下发并安装（目标机无需仓库：hub 分发脚本与源码 tarball，用 Agent Key 鉴权）：
+                <pre>
+                  <code>{GUIDE_COMMAND}</code>
+                </pre>
+                <div className="form-actions">
+                  <button type="button" data-testid="guide-copy" onClick={() => void runGuideCopy(GUIDE_COMMAND)}>
+                    {guideCopyState === 'ok' ? '已复制' : guideCopyState === 'fail' ? '复制失败' : '复制命令'}
+                  </button>
+                </div>
+                {guideCopyState === 'fail' ? (
+                  <p className="copy-fail-hint">自动复制失败（非 HTTPS/localhost 上下文）：请手动选择命令复制。</p>
+                ) : null}
+                仓库 checkout 模式同理：sudo bash deploy/agent-install.sh --hub … --token … --project-id … --workdir …。测试期本机部署可用
+                ws://&lt;host&gt;:8081（仅 loopback 允许）；生产必须 wss + 备案域名。
+                sudo 仅用于安装时刻建专用非 root 用户与系统级自启（agent 进程不以 root 运行）；不愿用 sudo 走用户级分支（手动起/自有
+                supervisor），或容器部署（见安全注意事项推荐）。
+              </li>
+              <li>安装完成后 systemd 守护进程自动 WSS 反向连接 Hub（NAT 友好）；列表「状态」变在线后即可派发任务。</li>
+            </ol>
+          ) : guideOs === 'mac' ? (
+            <ol>
+              <li>目标机准备：Node ≥ 18.14；模型接入环境变量同 Linux 栏（官方 Key / 第三方网关 / 云厂商）。</li>
+              <li>获取 Agent Key：同 Linux 栏（创建/重置一次性明文；「接入」弹窗自动取回）。</li>
+              <li>
+                运行安装命令（macOS 用户级安装，<strong>无需 sudo</strong>——sudo 会把配置落进 root 家目录）：当前用户安装、不建专用系统用户，配置落
+                ~/.taskrelay/config.json（0600），launchd LaunchAgent 自启。
+                <pre>
+                  <code>{MAC_GUIDE_COMMAND}</code>
+                </pre>
+                <div className="form-actions">
+                  <button type="button" data-testid="guide-copy-mac" onClick={() => void runMacCopy(MAC_GUIDE_COMMAND)}>
+                    {macCopyState === 'ok' ? '已复制' : macCopyState === 'fail' ? '复制失败' : '复制命令'}
+                  </button>
+                </div>
+              </li>
+              <li>launchctl 加载 LaunchAgent 后自动 WSS 反连 Hub；列表「状态」变在线后即可派发任务。</li>
+            </ol>
+          ) : (
+            <ol>
+              <li>
+                <strong>推荐：WSL2</strong> —— Windows 内安装 Ubuntu 后进入 WSL2 按 Linux 栏安装；agent 跑在 WSL2 内，hub 地址用
+                localhost 转发或 Windows 主机 IP。
+              </li>
+              <li>
+                <strong>原生 Windows（实验性）</strong>：node ≥ 18.14；下载跨平台安装器并运行（配置落
+                %USERPROFILE%\.taskrelay\config.json，任务计划程序登录自启）：
+                <pre>
+                  <code>{WIN_GUIDE_COMMAND}</code>
+                </pre>
+              </li>
+              <li>SDK 的 win32 原生 CLI 由 npm 平台可选依赖自动安装；bypassPermissions 非沙箱，任何平台都见安全注意事项。</li>
+            </ol>
+          )}
+          </div>
+          <div className="prompt-preview">
+            <h3 className="prompt-preview-title">接入提示词模板（实际参数由「接入」弹窗自动填充）</h3>
+            <pre>
+              <code data-testid="agent-guide-prompt-template">{PROMPT_TEMPLATE}</code>
+            </pre>
+          </div>
+        </details>
+        <dl className="param-desc">
+          <dt>--hub</dt>
+          <dd>Agent 连接 Hub 的地址（ws:// 或 wss://；生产必须 wss + 备案域名）</dd>
+          <dt>--src</dt>
+          <dd>Hub 分发安装脚本/源码 tarball 的 HTTP 地址（与 Web 入口同主机）</dd>
+          <dt>--token</dt>
+          <dd>Agent Key（一次性明文；遗失用列表「重置」轮换）；行内「接入」弹窗可自动组装整条命令</dd>
+          <dt>--project-id</dt>
+          <dd>Agent 所属项目（「接入」弹窗按行自动填充）</dd>
+          <dt>--workdir</dt>
+          <dd>目标机工作目录（任务执行白名单根目录；「接入」弹窗默认带入所属项目目录路径）</dd>
+          <dt>--user</dt>
+          <dd>可选：专用非 root 运行用户（默认 taskrelay）</dd>
+        </dl>
+      </section>
+
+      {editTarget ? (
+        <AgentEditModal agent={editTarget} projects={projects} onDone={load} onClose={() => setEditTarget(null)} />
+      ) : null}
+
+      {resetTarget ? (
+        <Modal testId="agent-reset-confirm" title={`重置 Agent「${resetTarget.name}」Key`} onClose={() => setResetTarget(null)}>
+          <p>重置后旧 Key 立即失效，新 Key 仅一次性展示；仍在使用旧 Key 的 Agent 将断开，需重新配置。确认重置？</p>
+          <div className="form-actions">
+            <button type="button" onClick={() => setResetTarget(null)}>
+              取消
+            </button>
+            <button type="button" data-testid="agent-reset-confirm-yes" onClick={() => void confirmReset()}>
+              确认重置
+            </button>
+          </div>
+        </Modal>
+      ) : null}
+
+      {connectTarget ? (
+        <AgentConnectModal
+          agent={connectTarget}
+          initialToken={lastRevealed?.id === connectTarget.id ? lastRevealed.token : ''}
+          defaultWorkdir={projects.find((p) => p.id === connectTarget.project_id)?.repo_path}
+          onClose={() => setConnectTarget(null)}
+        />
+      ) : null}
 
       {deleteTarget ? (
         <Modal testId="agent-delete-confirm" title={`删除 Agent「${deleteTarget.name}」`} onClose={() => setDeleteTarget(null)}>

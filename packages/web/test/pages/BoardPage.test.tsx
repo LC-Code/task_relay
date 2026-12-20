@@ -41,6 +41,16 @@ describe('BoardPage 泳道映射', () => {
     MockWebSocket.reset();
   });
 
+  it('泳道计数徽章与空态提示', async () => {
+    renderBoard(boardRoutes([task({ public_id: 'T-1', status: 'pending', project_id: 1 })]));
+    await waitFor(() => expect(screen.getByTestId('task-T-1')).toBeInTheDocument());
+    const lanePending = within(screen.getByTestId('project-1')).getByTestId('lane-pending_claim');
+    expect(within(lanePending).getByTestId('lane-count-pending_claim')).toHaveTextContent('1');
+    const laneDone = within(screen.getByTestId('project-1')).getByTestId('lane-delivered');
+    expect(within(laneDone).getByTestId('lane-count-delivered')).toHaveTextContent('0');
+    expect(laneDone).toHaveTextContent('暂无任务');
+  });
+
   it('状态 → 泳道：pending=待认领；assigned/running=执行中；waiting_confirm=待确认；done=交付；failed/cancelled/interrupted=终止', async () => {
     const tasks = [
       task({ public_id: 'T-1', status: 'pending', project_id: 1 }),

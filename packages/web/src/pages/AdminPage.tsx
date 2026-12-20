@@ -14,8 +14,8 @@ const STATUS_LABELS: Record<AdminUser['status'], string> = {
 
 /**
  * 管理员工具（仅 role=admin 入口，App 层守卫）：用户审批 + 审计日志。
- * 契约偏差：后端当前未提供 GET /api/users（repositories.listUsers 未挂路由），
- * 用户列表加载失败时优雅降级提示；审批/角色/重置密码动作按已发布契约对接。
+ * 用户列表走 GET /api/users（hub 已挂载，仅暴露审批所需字段）；
+ * 加载失败时仍优雅降级提示，审批/角色/重置密码动作按已发布契约对接。
  */
 export function AdminPage(): ReactElement {
   const { client } = useAuth();

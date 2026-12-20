@@ -26,6 +26,8 @@ export function agent(over: Partial<Agent> = {}): Agent {
     key_mask: 'tr_abc…cdef',
     allowed_workdirs: '[]',
     max_concurrency: 1,
+    workdir: null,
+    permission_mode: 'bypass',
     status: 'online',
     last_seen_at: '2026-12-18T00:00:00.000Z',
     version: '0.1.0',

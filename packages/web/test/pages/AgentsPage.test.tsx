@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AgentsPage } from '../../src/pages/AgentsPage';
 import { AuthProvider } from '../../src/state/auth';
@@ -9,6 +9,7 @@ import { fakeApi, routeTable, type FakeHandler } from '../helpers/fakeApi';
 import { agent, project } from '../helpers/fixtures';
 
 const TOKEN = 'tr_secret_token_value_9000';
+const RESET_TOKEN = 'tr_reset_token_value_9000';
 
 function agentsRoutes(over: { created?: boolean; deleteStatus?: number } = {}): FakeHandler {
   return routeTable({
@@ -21,6 +22,7 @@ function agentsRoutes(over: { created?: boolean; deleteStatus?: number } = {}): 
       },
     },
     'POST /api/agents': { status: 201, body: { agent: agent({ id: 11, name: 'new-agent' }), token: TOKEN } },
+    'POST /api/agents/10/reset-key': { status: 201, body: { token: RESET_TOKEN } },
     'DELETE /api/agents/10': { status: over.deleteStatus ?? 204 },
   });
 }
@@ -36,6 +38,10 @@ function renderAgents(routes: FakeHandler) {
   );
 }
 
+async function openCreateModal(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+  await user.click(screen.getByTestId('agent-create-open'));
+}
+
 describe('AgentsPage', () => {
   it('列表展示掩码/在线状态/last_seen/done_count', async () => {
     renderAgents(agentsRoutes());
@@ -46,6 +52,16 @@ describe('AgentsPage', () => {
     expect(row).toHaveTextContent('3');
   });
 
+  it('创建表单在弹窗内：默认隐藏，点击「创建 Agent」后出现', async () => {
+    const user = userEvent.setup();
+    renderAgents(agentsRoutes());
+    await screen.findByTestId('agent-row-10');
+    expect(screen.queryByTestId('agent-name')).toBeNull();
+    await openCreateModal(user);
+    expect(screen.getByTestId('agent-create-modal')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-name')).toBeInTheDocument();
+  });
+
   it('创建 Agent → 一次性 token 面板：明文 token + 复制按钮 + 「仅展示一次」警告', async () => {
     const user = userEvent.setup();
     // 注意：userEvent.setup() 会替换 navigator.clipboard → spy 必须在 setup 之后安装
@@ -53,6 +69,7 @@ describe('AgentsPage', () => {
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
     renderAgents(agentsRoutes());
     await screen.findByTestId('agent-row-10');
+    await openCreateModal(user);
     await user.type(screen.getByTestId('agent-name'), 'new-agent');
     await user.selectOptions(screen.getByTestId('agent-project'), '1');
     await user.click(screen.getByTestId('agent-create-submit'));
@@ -63,9 +80,22 @@ describe('AgentsPage', () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(TOKEN));
   });
 
+  it('创建成功后弹窗关闭', async () => {
+    const user = userEvent.setup();
+    renderAgents(agentsRoutes());
+    await screen.findByTestId('agent-row-10');
+    await openCreateModal(user);
+    await user.type(screen.getByTestId('agent-name'), 'new-agent');
+    await user.selectOptions(screen.getByTestId('agent-project'), '1');
+    await user.click(screen.getByTestId('agent-create-submit'));
+    await screen.findByTestId('agent-token-panel');
+    expect(screen.queryByTestId('agent-create-modal')).toBeNull();
+  });
+
   it('token 不持久化：卸载重挂载（模拟刷新）后不再显示，列表仍显示掩码', async () => {
     const user = userEvent.setup();
     const first = renderAgents(agentsRoutes({ created: true }));
+    await openCreateModal(user);
     await user.type(screen.getByTestId('agent-name'), 'new-agent');
     await user.selectOptions(screen.getByTestId('agent-project'), '1');
     await user.click(screen.getByTestId('agent-create-submit'));
@@ -77,6 +107,26 @@ describe('AgentsPage', () => {
     expect(screen.queryByTestId('agent-token-panel')).toBeNull();
     expect(screen.queryByText(TOKEN)).toBeNull();
     expect(screen.getByTestId('agent-row-11')).toHaveTextContent('tr_abc…9000');
+  });
+
+  it('重置 Key → 确认对话框提示旧 Key 失效；确认后 POST reset-key 并一次性展示新 token', async () => {
+    const user = userEvent.setup();
+    const { calls } = fakeApi(agentsRoutes());
+    render(
+      <SocketProvider store={null}>
+        <AuthProvider client={new ApiClient()}>
+          <AgentsPage />
+        </AuthProvider>
+      </SocketProvider>,
+    );
+    await screen.findByTestId('agent-row-10');
+    await user.click(screen.getByTestId('agent-reset-10'));
+    const confirm = await screen.findByTestId('agent-reset-confirm');
+    expect(confirm).toHaveTextContent('失效');
+    await user.click(within(confirm).getByTestId('agent-reset-confirm-yes'));
+    await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.path === '/api/agents/10/reset-key')).toBe(true));
+    const panel = await screen.findByTestId('agent-token-panel');
+    expect(within(panel).getByTestId('agent-token-value')).toHaveTextContent(RESET_TOKEN);
   });
 
   it('删除 → 确认对话框提示 running 任务转 interrupted；确认后 DELETE', async () => {
@@ -126,6 +176,7 @@ describe('AgentsPage', () => {
       </SocketProvider>,
     );
     await screen.findByTestId('agent-row-10');
+    await openCreateModal(user);
     await user.selectOptions(screen.getByTestId('agent-project'), '1');
     await user.click(screen.getByTestId('agent-create-submit'));
     await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument());
@@ -148,6 +199,7 @@ describe('AgentsPage', () => {
         </AuthProvider>
       </SocketProvider>,
     );
+    await openCreateModal(user);
     await user.type(screen.getByTestId('agent-name'), 'x');
     await user.selectOptions(screen.getByTestId('agent-project'), '1');
     await user.click(screen.getByTestId('agent-create-submit'));
@@ -180,11 +232,340 @@ describe('AgentsPage', () => {
     // userEvent.setup() 会装回自己的 clipboard 实现；删除后 TokenReveal 走 catch 分支
     Reflect.deleteProperty(navigator, 'clipboard');
     renderAgents(agentsRoutes({ created: true }));
+    await openCreateModal(user);
     await user.type(screen.getByTestId('agent-name'), 'new-agent');
     await user.selectOptions(screen.getByTestId('agent-project'), '1');
     await user.click(screen.getByTestId('agent-create-submit'));
     const panel = await screen.findByTestId('agent-token-panel');
     await user.click(within(panel).getByTestId('agent-token-copy'));
     await waitFor(() => expect(screen.getByTestId('agent-token-panel')).toBeInTheDocument());
+  });
+
+  it('接入弹窗按 agent 组装命令：project-id/host 自动填充，粘贴 key 生效，复制按钮写入完整命令', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn(async (_text: string) => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    renderAgents(agentsRoutes());
+    await screen.findByTestId('agent-row-10');
+    await user.click(screen.getByTestId('agent-connect-10'));
+    const modal = await screen.findByTestId('agent-connect-modal');
+    const pre = within(modal).getByTestId('agent-connect-command');
+    expect(pre).toHaveTextContent('--project-id 1');
+    expect(pre).toHaveTextContent('--src http://localhost:3000');
+    expect(pre).toHaveTextContent('--hub ws://localhost:3000');
+    await user.type(within(modal).getByTestId('agent-connect-key'), 'tr_paste_key_1');
+    expect(pre).toHaveTextContent('--token tr_paste_key_1');
+    expect(pre).toHaveTextContent('Bearer tr_paste_key_1');
+    await user.click(within(modal).getByTestId('agent-connect-copy'));
+    await waitFor(() => expect(writeText).toHaveBeenCalled());
+    expect(writeText.mock.calls[0]?.[0]).toContain('--token tr_paste_key_1');
+  });
+
+  it('接入指导按 OS 分栏：Linux/macOS/Windows 切换', async () => {
+    const user = userEvent.setup();
+    renderAgents(agentsRoutes());
+    const guide = await screen.findByTestId('agent-onboarding');
+    expect(within(guide).getByTestId('guide-tab-linux')).toBeInTheDocument();
+    // 负向断言限定在 OS 步骤区（提示词模板全局可见，含 systemd 属合法内容）
+    const steps = within(guide).getByTestId('guide-os-steps');
+    expect(steps).toHaveTextContent('systemd');
+    await user.click(within(guide).getByTestId('guide-tab-mac'));
+    expect(steps).toHaveTextContent('launchd');
+    expect(steps).not.toHaveTextContent('systemd');
+    await user.click(within(guide).getByTestId('guide-tab-windows'));
+    expect(steps).toHaveTextContent('WSL2');
+    expect(steps).not.toHaveTextContent('launchd');
+  });
+
+  it('接入弹窗 workdir 默认带入项目目录路径', async () => {
+    const user = userEvent.setup();
+    fakeApi(
+      routeTable({
+        'GET /api/projects': { body: { projects: [project({ id: 1, repo_path: '/srv/repos/proj-a' })] } },
+        'GET /api/agents': { body: { agents: [agent({ id: 10, project_id: 1 })] } },
+        'GET /api/agents/10/token': { body: { token: 'tr_x' } },
+      }),
+    );
+    render(
+      <SocketProvider store={null}>
+        <AuthProvider client={new ApiClient()}>
+          <AgentsPage />
+        </AuthProvider>
+      </SocketProvider>,
+    );
+    await screen.findByTestId('agent-row-10');
+    await user.click(screen.getByTestId('agent-connect-10'));
+    const modal = await screen.findByTestId('agent-connect-modal');
+    expect(within(modal).getByTestId('agent-connect-workdir')).toHaveValue('/srv/repos/proj-a');
+    expect(within(modal).getByTestId('agent-connect-command')).toHaveTextContent('--workdir /srv/repos/proj-a');
+  });
+
+  it('创建表单选择项目后显示项目目录路径', async () => {
+    const user = userEvent.setup();
+    renderAgents(agentsRoutes());
+    await screen.findByTestId('agent-row-10');
+    await openCreateModal(user);
+    expect(screen.queryByTestId('agent-project-path')).toBeNull();
+    await user.selectOptions(screen.getByTestId('agent-project'), '1');
+    expect(screen.getByTestId('agent-project-path')).toHaveTextContent('/srv/repos/a');
+  });
+
+  it('接入弹窗自动取回 Key：端点可用时免粘贴', async () => {
+    const user = userEvent.setup();
+    fakeApi(
+      routeTable({
+        'GET /api/projects': { body: { projects: [project({ id: 1 })] } },
+        'GET /api/agents': { body: { agents: [agent({ id: 10 })] } },
+        'GET /api/agents/10/token': { body: { token: 'tr_fetched_key_1' } },
+      }),
+    );
+    render(
+      <SocketProvider store={null}>
+        <AuthProvider client={new ApiClient()}>
+          <AgentsPage />
+        </AuthProvider>
+      </SocketProvider>,
+    );
+    await screen.findByTestId('agent-row-10');
+    await user.click(screen.getByTestId('agent-connect-10'));
+    const modal = await screen.findByTestId('agent-connect-modal');
+    await waitFor(() => expect(within(modal).getByTestId('agent-connect-key')).toHaveValue('tr_fetched_key_1'));
+  });
+
+  it('Key 不可恢复（409）→ 提示手动粘贴或重置，输入框留空可编辑', async () => {
+    const user = userEvent.setup();
+    fakeApi(
+      routeTable({
+        'GET /api/projects': { body: { projects: [project({ id: 1 })] } },
+        'GET /api/agents': { body: { agents: [agent({ id: 10 })] } },
+        'GET /api/agents/10/token': { status: 409, body: { error: 'token_not_recoverable' } },
+      }),
+    );
+    render(
+      <SocketProvider store={null}>
+        <AuthProvider client={new ApiClient()}>
+          <AgentsPage />
+        </AuthProvider>
+      </SocketProvider>,
+    );
+    await screen.findByTestId('agent-row-10');
+    await user.click(screen.getByTestId('agent-connect-10'));
+    const modal = await screen.findByTestId('agent-connect-modal');
+    await waitFor(() => expect(modal).toHaveTextContent('重置'));
+    expect(within(modal).getByTestId('agent-connect-key')).toHaveValue('');
+  });
+
+  it('接入弹窗一键复制接入提示词（含安装/验证指令与取回的 Key）', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn(async (_t: string) => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    fakeApi(
+      routeTable({
+        'GET /api/projects': { body: { projects: [project({ id: 1 })] } },
+        'GET /api/agents': { body: { agents: [agent({ id: 10 })] } },
+        'GET /api/agents/10/token': { body: { token: 'tr_fetched_key_1' } },
+      }),
+    );
+    render(
+      <SocketProvider store={null}>
+        <AuthProvider client={new ApiClient()}>
+          <AgentsPage />
+        </AuthProvider>
+      </SocketProvider>,
+    );
+    await screen.findByTestId('agent-row-10');
+    await user.click(screen.getByTestId('agent-connect-10'));
+    const modal = await screen.findByTestId('agent-connect-modal');
+    await waitFor(() => expect(within(modal).getByTestId('agent-connect-key')).toHaveValue('tr_fetched_key_1'));
+    await user.click(within(modal).getByTestId('agent-connect-prompt-copy'));
+    await waitFor(() => expect(writeText).toHaveBeenCalled());
+    const prompt = writeText.mock.calls[0]?.[0] ?? '';
+    expect(prompt).toContain('install.mjs');
+    expect(prompt).toContain('tr_fetched_key_1');
+    expect(prompt).toContain('systemctl');
+  });
+
+  it('主界面指导展示提示词模板（占位符版）', async () => {
+    renderAgents(agentsRoutes());
+    const guide = await screen.findByTestId('agent-onboarding');
+    expect(within(guide).getByTestId('agent-guide-prompt-template')).toHaveTextContent('<Agent Key>');
+  });
+
+  it('编辑弹窗预填并保存（PATCH 后关闭）', async () => {
+    const user = userEvent.setup();
+    const { calls } = fakeApi(
+      routeTable({
+        'GET /api/projects': { body: { projects: [project({ id: 1 })] } },
+        'GET /api/agents': { body: { agents: [agent({ id: 10 })] } },
+        'PATCH /api/agents/10': { status: 200, body: { agent: agent({ id: 10, name: 'renamed' }) } },
+        'PUT /api/agents/10/install-config': { status: 204 },
+      }),
+    );
+    render(
+      <SocketProvider store={null}>
+        <AuthProvider client={new ApiClient()}>
+          <AgentsPage />
+        </AuthProvider>
+      </SocketProvider>,
+    );
+    await screen.findByTestId('agent-row-10');
+    await user.click(screen.getByTestId('agent-edit-10'));
+    const modal = await screen.findByTestId('agent-edit-modal');
+    expect(within(modal).getByTestId('agent-edit-name')).toHaveValue('agent-one');
+    await user.clear(within(modal).getByTestId('agent-edit-name'));
+    await user.type(within(modal).getByTestId('agent-edit-name'), 'renamed');
+    await user.click(within(modal).getByTestId('agent-edit-submit'));
+    await waitFor(() => expect(calls.some((c) => c.method === 'PATCH' && c.path === '/api/agents/10')).toBe(true));
+    await waitFor(() => expect(screen.queryByTestId('agent-edit-modal')).toBeNull());
+  });
+
+  it('编辑弹窗高级字段：workdir/permission/env/settings 写入 PUT install-config', async () => {
+    const user = userEvent.setup();
+    const { calls } = fakeApi(
+      routeTable({
+        'GET /api/projects': { body: { projects: [project({ id: 1 })] } },
+        'GET /api/agents': { body: { agents: [agent({ id: 10, workdir: '/srv/old' })] } },
+        'PATCH /api/agents/10': { status: 200, body: { agent: agent({ id: 10 }) } },
+        'PUT /api/agents/10/install-config': { status: 204 },
+      }),
+    );
+    render(
+      <SocketProvider store={null}>
+        <AuthProvider client={new ApiClient()}>
+          <AgentsPage />
+        </AuthProvider>
+      </SocketProvider>,
+    );
+    await screen.findByTestId('agent-row-10');
+    await user.click(screen.getByTestId('agent-edit-10'));
+    const modal = await screen.findByTestId('agent-edit-modal');
+    expect(within(modal).getByTestId('agent-edit-workdir')).toHaveValue('/srv/old');
+    await user.clear(within(modal).getByTestId('agent-edit-workdir'));
+    await user.type(within(modal).getByTestId('agent-edit-workdir'), '/srv/new');
+    await user.selectOptions(within(modal).getByTestId('agent-edit-permission'), 'dontAsk');
+    await user.type(within(modal).getByTestId('agent-edit-env'), 'K=V');
+    fireEvent.change(within(modal).getByTestId('agent-edit-settings'), { target: { value: '{"model":"m"}' } });
+    await user.click(within(modal).getByTestId('agent-edit-submit'));
+    await waitFor(() => {
+      const put = calls.find((c) => c.method === 'PUT' && c.path === '/api/agents/10/install-config');
+      expect(put?.body).toMatchObject({ workdir: '/srv/new', permission_mode: 'dontAsk', env: { K: 'V' }, settings: { model: 'm' } });
+    });
+  });
+
+  it('接入弹窗提示词直接显示（非折叠，标题常驻）', async () => {
+    const user = userEvent.setup();
+    fakeApi(
+      routeTable({
+        'GET /api/projects': { body: { projects: [project({ id: 1 })] } },
+        'GET /api/agents': { body: { agents: [agent({ id: 10 })] } },
+        'GET /api/agents/10/token': { body: { token: 'tr_fetched_key_1' } },
+      }),
+    );
+    render(
+      <SocketProvider store={null}>
+        <AuthProvider client={new ApiClient()}>
+          <AgentsPage />
+        </AuthProvider>
+      </SocketProvider>,
+    );
+    await screen.findByTestId('agent-row-10');
+    await user.click(screen.getByTestId('agent-connect-10'));
+    const modal = await screen.findByTestId('agent-connect-modal');
+    expect(modal).toHaveTextContent('实时生成');
+    expect(within(modal).queryByTestId('agent-connect-prompt-text')).toBeInTheDocument();
+  });
+
+  it('接入弹窗含提示词预览（文本随 Key 生成）', async () => {
+    const user = userEvent.setup();
+    fakeApi(
+      routeTable({
+        'GET /api/projects': { body: { projects: [project({ id: 1 })] } },
+        'GET /api/agents': { body: { agents: [agent({ id: 10 })] } },
+        'GET /api/agents/10/token': { body: { token: 'tr_fetched_key_1' } },
+      }),
+    );
+    render(
+      <SocketProvider store={null}>
+        <AuthProvider client={new ApiClient()}>
+          <AgentsPage />
+        </AuthProvider>
+      </SocketProvider>,
+    );
+    await screen.findByTestId('agent-row-10');
+    await user.click(screen.getByTestId('agent-connect-10'));
+    const modal = await screen.findByTestId('agent-connect-modal');
+    const preview = await within(modal).findByTestId('agent-connect-prompt-text');
+    await waitFor(() => expect(preview).toHaveTextContent('tr_fetched_key_1'));
+    expect(preview).toHaveTextContent('install.mjs');
+    expect(preview).toHaveTextContent('systemctl');
+  });
+
+  it('接入弹窗复制：clipboard 不可用走 execCommand 兜底并反馈「已复制」', async () => {
+    const user = userEvent.setup();
+    Reflect.deleteProperty(navigator, 'clipboard');
+    let captured = '';
+    const exec = vi.fn(() => {
+      // jsdom 的 textarea.select() 不设置 activeElement；execCommand 调用时 textarea 仍在 DOM 中
+      captured = document.querySelector('textarea')?.value ?? '';
+      return true;
+    });
+    Object.defineProperty(document, 'execCommand', { value: exec, configurable: true });
+    renderAgents(agentsRoutes());
+    await screen.findByTestId('agent-row-10');
+    await user.click(screen.getByTestId('agent-connect-10'));
+    const modal = await screen.findByTestId('agent-connect-modal');
+    await user.click(within(modal).getByTestId('agent-connect-copy'));
+    await waitFor(() => expect(within(modal).getByTestId('agent-connect-copy')).toHaveTextContent('已复制'));
+    expect(exec).toHaveBeenCalledWith('copy');
+    expect(captured).toContain('install.mjs');
+  });
+
+  it('接入弹窗复制失败 → 按钮反馈「复制失败」并提示手动复制', async () => {
+    const user = userEvent.setup();
+    Reflect.deleteProperty(navigator, 'clipboard');
+    Object.defineProperty(document, 'execCommand', { value: () => false, configurable: true });
+    renderAgents(agentsRoutes());
+    await screen.findByTestId('agent-row-10');
+    await user.click(screen.getByTestId('agent-connect-10'));
+    const modal = await screen.findByTestId('agent-connect-modal');
+    await user.click(within(modal).getByTestId('agent-connect-copy'));
+    await waitFor(() => expect(within(modal).getByTestId('agent-connect-copy')).toHaveTextContent('复制失败'));
+    expect(modal).toHaveTextContent('手动选择');
+  });
+
+  it('新创建/重置后接入弹窗预填该 agent 的会话 Key', async () => {
+    const user = userEvent.setup();
+    renderAgents(agentsRoutes({ created: true }));
+    await screen.findByTestId('agent-row-11');
+    await openCreateModal(user);
+    await user.type(screen.getByTestId('agent-name'), 'new-agent');
+    await user.selectOptions(screen.getByTestId('agent-project'), '1');
+    await user.click(screen.getByTestId('agent-create-submit'));
+    await screen.findByTestId('agent-token-panel');
+    await user.click(screen.getByTestId('agent-connect-11'));
+    expect(screen.getByTestId('agent-connect-key')).toHaveValue(TOKEN);
+  });
+
+  it('接入指导：命令带复制按钮且含参数描述', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn(async (_text: string) => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    renderAgents(agentsRoutes());
+    const guide = await screen.findByTestId('agent-onboarding');
+    expect(guide).toHaveTextContent('工作目录');
+    await user.click(within(guide).getByTestId('guide-copy'));
+    await waitFor(() => expect(writeText).toHaveBeenCalled());
+    expect(writeText.mock.calls[0]?.[0]).toContain('install.mjs');
+    expect(within(guide).getByTestId('guide-copy')).toHaveTextContent('已复制');
+  });
+
+  it('列表下方有 Agent 接入中继平台的操作指导', async () => {
+    renderAgents(agentsRoutes());
+    const guide = await screen.findByTestId('agent-onboarding');
+    expect(guide).toHaveTextContent('agent-install.sh');
+    expect(guide).toHaveTextContent('--workdir');
+    expect(guide).toHaveTextContent('Node');
+    expect(guide).toHaveTextContent('curl');
+    expect(guide).toHaveTextContent('--src');
   });
 });

@@ -41,6 +41,9 @@ export interface Agent {
   key_mask: string;
   allowed_workdirs: string;
   max_concurrency: number;
+  /** 默认工作目录（中枢侧配置；安装器生成 config 用） */
+  workdir?: string | null;
+  permission_mode?: 'bypass' | 'dontAsk' | 'acceptEdits';
   status: 'online' | 'offline';
   last_seen_at: string | null;
   version: string | null;

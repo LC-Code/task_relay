@@ -8,15 +8,28 @@ import { ProjectsPage } from './pages/ProjectsPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { SchedulesPage } from './pages/SchedulesPage';
 import { TaskDetailPage } from './pages/TaskDetailPage';
-import { TopNav } from './components/TopNav';
+import { SideNav, type SideNavProps } from './components/SideNav';
 import { AuthProvider, useAuth } from './state/auth';
-import { navigate, useHashRoute } from './router';
+import { navigate, useHashRoute, type Route } from './router';
 import { SocketProvider } from './ws/context';
 import { UserSocketStore, type SocketStatus } from './ws/socket';
 
 export interface AppProps {
   /** 测试注入；缺省模块单例 */
   client?: ApiClient;
+}
+
+/** 路由 → 侧边栏高亮项（task 详情归看板） */
+function activeNavOf(route: Route): SideNavProps['active'] {
+  switch (route.name) {
+    case 'agents':
+    case 'projects':
+    case 'schedules':
+    case 'admin':
+      return route.name;
+    default:
+      return 'board';
+  }
 }
 
 export function App({ client }: AppProps): ReactElement {
@@ -68,13 +81,19 @@ function Shell(): ReactElement {
   const isPublicRoute = route.name === 'login' || route.name === 'register';
   if (status === 'anon' && !isPublicRoute) return <p className="hint app-hint">正在跳转登录…</p>;
 
+  // 公开路由（登录/注册）为全屏品牌布局，不包裹 app-shell：
+  // 否则侧栏卸载后 .app-main 落入 232px 首列，把认证页挤成窄条（登出后崩溃现场）。
+  if (isPublicRoute) {
+    return (
+      <SocketProvider store={store}>{route.name === 'login' ? <LoginPage /> : <RegisterPage />}</SocketProvider>
+    );
+  }
+
   return (
     <SocketProvider store={store}>
       <div className="app-shell">
-        {user && !isPublicRoute ? <TopNav user={user} wsStatus={wsStatus} onLogout={() => void logout()} /> : null}
+        {user ? <SideNav user={user} wsStatus={wsStatus} active={activeNavOf(route)} onLogout={() => void logout()} /> : null}
         <main className="app-main">
-          {route.name === 'login' ? <LoginPage /> : null}
-          {route.name === 'register' ? <RegisterPage /> : null}
           {route.name === 'board' ? <BoardPage /> : null}
           {route.name === 'task' ? <TaskDetailPage publicId={route.params.publicId} /> : null}
           {route.name === 'agents' ? <AgentsPage /> : null}

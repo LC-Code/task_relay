@@ -2,6 +2,7 @@ import { useState, type FormEvent, type ReactElement } from 'react';
 import { ApiError } from '../api/client';
 import { authErrorText, useAuth } from '../state/auth';
 import { navigate } from '../router';
+import { AuthShell } from '../components/AuthShell';
 
 export function LoginPage(): ReactElement {
   const { login } = useAuth();
@@ -25,8 +26,9 @@ export function LoginPage(): ReactElement {
   };
 
   return (
-    <div className="auth-page">
-      <h1>登录 TaskRelay</h1>
+    <AuthShell>
+      <h1>登录</h1>
+      <p className="auth-sub">欢迎回来，登录后即可下发与追踪任务。</p>
       <form onSubmit={(e) => void submit(e)} noValidate>
         <label htmlFor="login-email">邮箱</label>
         <input id="login-email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} />
@@ -41,9 +43,9 @@ export function LoginPage(): ReactElement {
           {busy ? '登录中…' : '登录'}
         </button>
       </form>
-      <p>
+      <p className="auth-alt">
         还没有账号？<a href="#/register">注册</a>
       </p>
-    </div>
+    </AuthShell>
   );
 }

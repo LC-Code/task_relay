@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -39,6 +40,15 @@ describe('App 路由守卫与全局壳', () => {
     expect(screen.getByLabelText('邮箱')).toBeInTheDocument();
   });
 
+  it('公开路由不包裹 app-shell（登出后登录页不被侧栏 grid 挤压）', async () => {
+    fakeApi(routeTable({}));
+    window.location.hash = '#/login';
+    render(<App client={new ApiClient()} />);
+    await waitFor(() => expect(screen.getByLabelText('邮箱')).toBeInTheDocument());
+    expect(document.querySelector('.auth-layout')).toBeInTheDocument();
+    expect(document.querySelector('.app-shell')).toBeNull();
+  });
+
   it('已认证（role=user）→ #/board；导航无「管理」入口；WS 指示器随连接更新', async () => {
     localStorage.setItem(TOKEN_KEY, 'tok');
     fakeApi(routeTable(shellRouteRecord({ id: 1, email: 'a@b.co', name: 'A', role: 'user' })));
@@ -46,7 +56,7 @@ describe('App 路由守卫与全局壳', () => {
     await waitFor(() => expect(window.location.hash).toBe('#/board'));
     expect(await screen.findByTestId('task-T-1')).toBeInTheDocument();
 
-    const nav = screen.getByTestId('topnav');
+    const nav = screen.getByTestId('sidenav');
     expect(within(nav).getByTestId('nav-board')).toBeInTheDocument();
     expect(within(nav).queryByTestId('nav-admin')).toBeNull();
 
@@ -56,6 +66,18 @@ describe('App 路由守卫与全局壳', () => {
     lastSocket().simulateOpen();
     await waitFor(() => expect(screen.getByTestId('ws-status')).toHaveAttribute('data-status', 'open'));
     expect(screen.getByTestId('ws-status')).toHaveTextContent('在线');
+  });
+
+  it('StrictMode 双调用下会话校准仍完成，不停留在加载态', async () => {
+    localStorage.setItem(TOKEN_KEY, 'tok');
+    fakeApi(routeTable(shellRouteRecord({ id: 1, email: 'a@b.co', name: 'A', role: 'user' })));
+    render(
+      <StrictMode>
+        <App client={new ApiClient()} />
+      </StrictMode>,
+    );
+    await waitFor(() => expect(window.location.hash).toBe('#/board'));
+    expect(await screen.findByTestId('task-T-1')).toBeInTheDocument();
   });
 
   it('role=admin → 导航含「管理」入口，可进入审批页', async () => {

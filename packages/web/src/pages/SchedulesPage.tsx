@@ -3,6 +3,7 @@ import { ApiError } from '../api/client';
 import { timezoneOptions } from '../constants';
 import { formatDateTime } from '../format';
 import { useAuth } from '../state/auth';
+import { Modal } from '../components/Modal';
 import type { Agent, Project, Schedule } from '../api/types';
 
 function scheduleErrorText(code: string): string {
@@ -38,6 +39,7 @@ export function SchedulesPage(): ReactElement {
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState<ScheduleFormState>(EMPTY_FORM);
   const [editing, setEditing] = useState<Schedule | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const timezones = timezoneOptions();
 
@@ -58,9 +60,21 @@ export function SchedulesPage(): ReactElement {
 
   const set = (patch: Partial<ScheduleFormState>): void => setForm((prev) => ({ ...prev, ...patch }));
 
+  const closeForm = (): void => {
+    setFormOpen(false);
+    setEditing(null);
+    setForm(EMPTY_FORM);
+  };
+
+  const openCreate = (): void => {
+    closeForm();
+    setFormOpen(true);
+  };
+
   const startEdit = (s: Schedule): void => {
     setEditing(s);
     setError(null);
+    setFormOpen(true);
     set({
       name: s.name,
       cron: s.cron,
@@ -90,8 +104,7 @@ export function SchedulesPage(): ReactElement {
       };
       if (editing) await client.updateSchedule(editing.id, payload);
       else await client.createSchedule(payload);
-      setEditing(null);
-      setForm(EMPTY_FORM);
+      closeForm();
       load();
     } catch (err) {
       setError(scheduleErrorText(err instanceof ApiError ? err.code : 'save_failed'));
@@ -124,15 +137,21 @@ export function SchedulesPage(): ReactElement {
 
   return (
     <div className="schedules-page" data-testid="schedules-page">
-      <h1>调度</h1>
+      <div className="board-header">
+        <h1>调度</h1>
+        <button type="button" data-testid="schedule-create-open" onClick={openCreate}>
+          新建调度
+        </button>
+      </div>
       {error ? (
         <p role="alert" className="form-error" data-testid="schedules-error">
           {error}
         </p>
       ) : null}
 
-      <form className="schedule-form" data-testid="schedule-form" onSubmit={(e) => void submit(e)} noValidate>
-        <h2>{editing ? `编辑调度「${editing.name}」` : '新建调度'}</h2>
+      {formOpen ? (
+      <Modal testId="schedule-form-modal" title={editing ? `编辑调度「${editing.name}」` : '新建调度'} onClose={closeForm}>
+      <form data-testid="schedule-form" onSubmit={(e) => void submit(e)} noValidate>
         <label htmlFor="sc-name">名称</label>
         <input id="sc-name" data-testid="schedule-name" value={form.name} onChange={(e) => set({ name: e.target.value })} maxLength={200} />
         <label htmlFor="sc-cron">cron 表达式</label>
@@ -167,22 +186,16 @@ export function SchedulesPage(): ReactElement {
           ))}
         </select>
         <div className="form-actions">
-          {editing ? (
-            <button
-              type="button"
-              onClick={() => {
-                setEditing(null);
-                setForm(EMPTY_FORM);
-              }}
-            >
-              取消编辑
-            </button>
-          ) : null}
+          <button type="button" onClick={closeForm}>
+            取消
+          </button>
           <button type="submit" data-testid="schedule-submit" disabled={busy}>
             {editing ? '保存' : '创建'}
           </button>
         </div>
       </form>
+      </Modal>
+      ) : null}
 
       <table className="schedules-list">
         <thead>

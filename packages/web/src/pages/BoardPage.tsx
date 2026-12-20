@@ -131,7 +131,13 @@ export function BoardPage(): ReactElement {
                 const laneTasks = tasks.filter((t) => t.project_id === p.id && laneOf(t.status) === lane);
                 return (
                   <div key={lane} className="board-lane" data-testid={`lane-${lane}`}>
-                    <h3>{LANE_LABELS[lane]}</h3>
+                    <h3>
+                      {LANE_LABELS[lane]}
+                      <span className="lane-count" data-testid={`lane-count-${lane}`}>
+                        {laneTasks.length}
+                      </span>
+                    </h3>
+                    {laneTasks.length === 0 ? <p className="hint lane-empty">暂无任务</p> : null}
                     {laneTasks.map((t) => (
                       <TaskCard key={t.public_id} task={t} agentName={agentName(t.agent_id)} />
                     ))}

@@ -60,6 +60,7 @@ describe('SchedulesPage', () => {
     const user = userEvent.setup();
     const { calls } = renderSchedules();
     await screen.findByTestId('schedule-row-20');
+    await user.click(screen.getByTestId('schedule-create-open'));
     await user.type(screen.getByTestId('schedule-name'), 'daily');
     await user.type(screen.getByTestId('schedule-cron'), '30 8 * * *');
     await user.selectOptions(screen.getByTestId('schedule-timezone'), 'UTC');
@@ -81,6 +82,7 @@ describe('SchedulesPage', () => {
     const user = userEvent.setup();
     renderSchedules();
     await screen.findByTestId('schedule-row-20');
+    await user.click(screen.getByTestId('schedule-create-open'));
     await user.type(screen.getByTestId('schedule-name'), 'bad');
     await user.type(screen.getByTestId('schedule-cron'), 'bad cron');
     await user.selectOptions(screen.getByTestId('schedule-timezone'), 'UTC');
@@ -131,6 +133,7 @@ describe('SchedulesPage', () => {
     const user = userEvent.setup();
     const { calls } = renderSchedules();
     await screen.findByTestId('schedule-row-20');
+    await user.click(screen.getByTestId('schedule-create-open'));
     await user.type(screen.getByTestId('schedule-name'), 'x');
     await user.click(screen.getByTestId('schedule-submit'));
     await waitFor(() => expect(screen.getByTestId('schedules-error')).toBeInTheDocument());
@@ -158,13 +161,15 @@ describe('SchedulesPage', () => {
     await waitFor(() => expect(screen.getByTestId('schedules-error')).toHaveTextContent('internal_error'));
   });
 
-  it('取消编辑 → 表单清空回创建模式', async () => {
+  it('取消编辑 → 弹窗关闭；再新建时为创建模式', async () => {
     const user = userEvent.setup();
     renderSchedules();
     const row = await screen.findByTestId('schedule-row-20');
     await user.click(within(row).getByTestId('schedule-edit-20'));
-    await user.click(within(screen.getByTestId('schedule-form')).getByRole('button', { name: '取消编辑' }));
-    expect(screen.getByTestId('schedule-name')).toHaveValue('');
+    await user.click(within(screen.getByTestId('schedule-form-modal')).getByRole('button', { name: '取消' }));
+    expect(screen.queryByTestId('schedule-form-modal')).toBeNull();
+    await user.click(screen.getByTestId('schedule-create-open'));
     expect(screen.getByTestId('schedule-submit')).toHaveTextContent('创建');
+    expect(screen.getByTestId('schedule-name')).toHaveValue('');
   });
 });

@@ -1,22 +1,27 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactElement } from 'react';
 import { ApiError } from '../api/client';
 import { useAuth } from '../state/auth';
+import { Modal } from '../components/Modal';
 import type { Project } from '../api/types';
 
+const DELETE_IN_USE = 'project_in_use';
+
 /**
- * 项目管理：创建 + 列表。
- * 契约偏差：后端 Phase 3 未提供 PUT/DELETE /api/projects（见交付报告），故无编辑/删除入口。
+ * 项目管理：创建/编辑弹窗 + 列表 + 删除（hub 引用守卫：agents/tasks/schedules 任一引用 → 409 横幅提示）。
  */
 export function ProjectsPage(): ReactElement {
   const { client } = useAuth();
   const [projects, setProjects] = useState<Project[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState<Project | null>(null);
   const [name, setName] = useState('');
   const [repoPath, setRepoPath] = useState('');
   const [baseBranch, setBaseBranch] = useState('');
   const [color, setColor] = useState('');
   const [description, setDescription] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Project | null>(null);
 
   const load = useCallback(() => {
     client
@@ -32,6 +37,28 @@ export function ProjectsPage(): ReactElement {
     load();
   }, [load]);
 
+  const openCreate = (): void => {
+    setEditing(null);
+    setName('');
+    setRepoPath('');
+    setBaseBranch('');
+    setColor('');
+    setDescription('');
+    setFormError(null);
+    setFormOpen(true);
+  };
+
+  const openEdit = (p: Project): void => {
+    setEditing(p);
+    setName(p.name);
+    setRepoPath(p.repo_path);
+    setBaseBranch(p.base_branch);
+    setColor(p.color);
+    setDescription(p.description ?? '');
+    setFormError(null);
+    setFormOpen(true);
+  };
+
   const submit = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
     setFormError(null);
@@ -40,54 +67,92 @@ export function ProjectsPage(): ReactElement {
       return;
     }
     try {
-      await client.createProject({
-        name: name.trim(),
-        repo_path: repoPath.trim(),
-        base_branch: baseBranch.trim(),
-        color: color.trim() || undefined,
-        description: description.trim() || undefined,
-      });
-      setName('');
-      setRepoPath('');
-      setBaseBranch('');
-      setColor('');
-      setDescription('');
+      if (editing) {
+        await client.updateProject(editing.id, {
+          name: name.trim(),
+          repo_path: repoPath.trim(),
+          base_branch: baseBranch.trim(),
+          color: color.trim() || null,
+          description: description.trim() || null,
+        });
+      } else {
+        await client.createProject({
+          name: name.trim(),
+          repo_path: repoPath.trim(),
+          base_branch: baseBranch.trim(),
+          color: color.trim() || undefined,
+          description: description.trim() || undefined,
+        });
+      }
+      setFormOpen(false);
       load();
     } catch (err) {
-      setFormError(err instanceof ApiError ? err.code : 'create_failed');
+      setFormError(err instanceof ApiError ? err.code : editing ? 'update_failed' : 'create_failed');
+    }
+  };
+
+  const confirmDelete = async (): Promise<void> => {
+    if (!deleteTarget) return;
+    try {
+      await client.deleteProject(deleteTarget.id);
+      setDeleteTarget(null);
+      load();
+    } catch (err) {
+      setDeleteTarget(null);
+      setError(
+        err instanceof ApiError && err.code === DELETE_IN_USE
+          ? '项目被 Agent/任务/调度引用，无法删除'
+          : err instanceof ApiError
+            ? err.code
+            : 'delete_failed',
+      );
     }
   };
 
   return (
     <div className="projects-page" data-testid="projects-page">
-      <h1>项目</h1>
+      <div className="board-header">
+        <h1>项目</h1>
+        <button type="button" data-testid="project-create-open" onClick={openCreate}>
+          创建项目
+        </button>
+      </div>
+
       {error ? (
         <p role="alert" className="form-error">
-          加载失败：{error}
+          {error}
         </p>
       ) : null}
 
-      <form className="project-form" onSubmit={(e) => void submit(e)} noValidate>
-        <h2>创建项目</h2>
-        <label htmlFor="pr-name">名称</label>
-        <input id="pr-name" data-testid="project-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={200} />
-        <label htmlFor="pr-repo">仓库路径</label>
-        <input id="pr-repo" data-testid="project-repo-path" value={repoPath} onChange={(e) => setRepoPath(e.target.value)} maxLength={4096} />
-        <label htmlFor="pr-branch">基线分支</label>
-        <input id="pr-branch" data-testid="project-base-branch" value={baseBranch} onChange={(e) => setBaseBranch(e.target.value)} maxLength={200} />
-        <label htmlFor="pr-color">颜色（可选）</label>
-        <input id="pr-color" data-testid="project-color" value={color} onChange={(e) => setColor(e.target.value)} maxLength={20} placeholder="#64748B" />
-        <label htmlFor="pr-description">描述（可选）</label>
-        <input id="pr-description" data-testid="project-description" value={description} onChange={(e) => setDescription(e.target.value)} maxLength={2000} />
-        {formError ? (
-          <p role="alert" className="form-error">
-            {formError}
-          </p>
-        ) : null}
-        <button type="submit" data-testid="project-create-submit">
-          创建
-        </button>
-      </form>
+      {formOpen ? (
+        <Modal testId="project-form-modal" title={editing ? `编辑项目「${editing.name}」` : '创建项目'} onClose={() => setFormOpen(false)}>
+          <form onSubmit={(e) => void submit(e)} noValidate>
+            <label htmlFor="pr-name">名称</label>
+            <input id="pr-name" data-testid="project-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={200} />
+            <label htmlFor="pr-repo">仓库路径</label>
+            <input id="pr-repo" data-testid="project-repo-path" value={repoPath} onChange={(e) => setRepoPath(e.target.value)} maxLength={4096} />
+            <label htmlFor="pr-branch">基线分支</label>
+            <input id="pr-branch" data-testid="project-base-branch" value={baseBranch} onChange={(e) => setBaseBranch(e.target.value)} maxLength={200} />
+            <label htmlFor="pr-color">颜色（可选）</label>
+            <input id="pr-color" data-testid="project-color" value={color} onChange={(e) => setColor(e.target.value)} maxLength={20} placeholder="#64748B" />
+            <label htmlFor="pr-description">描述（可选）</label>
+            <input id="pr-description" data-testid="project-description" value={description} onChange={(e) => setDescription(e.target.value)} maxLength={2000} />
+            {formError ? (
+              <p role="alert" className="form-error">
+                {formError}
+              </p>
+            ) : null}
+            <div className="form-actions">
+              <button type="button" onClick={() => setFormOpen(false)}>
+                取消
+              </button>
+              <button type="submit" data-testid="project-create-submit">
+                {editing ? '保存' : '创建'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      ) : null}
 
       <table className="projects-list">
         <thead>
@@ -96,6 +161,7 @@ export function ProjectsPage(): ReactElement {
             <th>仓库路径</th>
             <th>基线分支</th>
             <th>描述</th>
+            <th />
           </tr>
         </thead>
         <tbody>
@@ -110,11 +176,32 @@ export function ProjectsPage(): ReactElement {
               </td>
               <td>{p.base_branch}</td>
               <td>{p.description ?? ''}</td>
+              <td>
+                <button type="button" data-testid={`project-edit-${p.id}`} onClick={() => openEdit(p)}>
+                  编辑
+                </button>{' '}
+                <button type="button" data-testid={`project-delete-${p.id}`} onClick={() => setDeleteTarget(p)}>
+                  删除
+                </button>
+              </td>
             </tr>
           ))}
         </tbody>
       </table>
-      <p className="hint">后端暂未提供项目更新/删除接口（Phase 3 契约），如需编辑请联系管理员。</p>
+
+      {deleteTarget ? (
+        <Modal testId="project-delete-confirm" title={`删除项目「${deleteTarget.name}」`} onClose={() => setDeleteTarget(null)}>
+          <p>被 Agent/任务/调度引用的项目将被拒绝删除（409）。确认删除？</p>
+          <div className="form-actions">
+            <button type="button" onClick={() => setDeleteTarget(null)}>
+              取消
+            </button>
+            <button type="button" data-testid="project-delete-confirm-yes" onClick={() => void confirmDelete()}>
+              确认删除
+            </button>
+          </div>
+        </Modal>
+      ) : null}
     </div>
   );
 }

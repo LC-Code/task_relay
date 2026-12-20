@@ -168,6 +168,59 @@ export class ApiClient {
     await this.request<void>('DELETE', `/api/agents/${id}`);
   }
 
+  /** 轮换 Agent Key：旧 Key 立即失效，新 token 一次性返回 */
+  async resetAgentKey(id: number): Promise<{ token: string }> {
+    return this.request<{ token: string }>('POST', `/api/agents/${id}/reset-key`);
+  }
+
+  /** 属主取回加密落库的 Key（接入命令自动带入；加密存储上线前的旧行 409 token_not_recoverable） */
+  async getAgentToken(id: number): Promise<string> {
+    const res = await this.request<{ token: string }>('GET', `/api/agents/${id}/token`);
+    return res.token;
+  }
+
+  /** 编辑项目（name/repo_path/base_branch/color/description 白名单字段） */
+  async updateProject(
+    id: number,
+    patch: { name?: string; repo_path?: string; base_branch?: string; color?: string | null; description?: string | null },
+  ): Promise<Project> {
+    const res = await this.request<{ project: Project }>('PATCH', `/api/projects/${id}`, patch);
+    return res.project;
+  }
+
+  /** 删除项目（被 agents/tasks/schedules 引用时 hub 返回 409 project_in_use） */
+  async deleteProject(id: number): Promise<void> {
+    await this.request<void>('DELETE', `/api/projects/${id}`);
+  }
+
+  /** 写 agent 安装配置（workdir/permission_mode 明文；env/settings 中枢加密存储） */
+  async updateAgentInstallConfig(
+    id: number,
+    payload: {
+      workdir?: string | null;
+      permission_mode?: 'bypass' | 'dontAsk' | 'acceptEdits';
+      env?: Record<string, string>;
+      settings?: Record<string, unknown>;
+    },
+  ): Promise<void> {
+    await this.request<void>('PUT', `/api/agents/${id}/install-config`, payload);
+  }
+
+  /** 编辑 Agent（name/project_id/description/location/max_concurrency 白名单字段） */
+  async updateAgent(
+    id: number,
+    patch: {
+      name?: string;
+      project_id?: number;
+      description?: string | null;
+      location?: string | null;
+      max_concurrency?: number;
+    },
+  ): Promise<Agent> {
+    const res = await this.request<{ agent: Agent }>('PATCH', `/api/agents/${id}`, patch);
+    return res.agent;
+  }
+
   /* ---------- tasks ---------- */
 
   async listTasks(): Promise<Task[]> {
@@ -264,7 +317,7 @@ export class ApiClient {
 
   /* ---------- admin ---------- */
 
-  /** 后端当前未提供 GET /api/users（见交付报告偏差项）；404 由调用方降级处理 */
+  /** 用户列表（仅 admin）：GET /api/users 返回 id/email/name/role/status */
   async listUsers(): Promise<Array<AuthUser & { status: 'pending' | 'active' | 'disabled' }>> {
     const res = await this.request<{ users: Array<AuthUser & { status: 'pending' | 'active' | 'disabled' }> }>('GET', '/api/users');
     return res.users;
