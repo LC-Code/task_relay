@@ -1,0 +1,86 @@
+# TaskRelay all-in-one 镜像（发布形态）：hub(Fastify:8080) + web(nginx:8082 静态+反代) 单容器单端口
+# 与两容器版（Dockerfile.hub + Dockerfile.web）差异仅在 runtime 层：合并 nginx 与静态产物，
+# hub 进程模型/安装产物分发链路（/opt/installer）保持不变。
+# 发布流程见 docs/deploy-allinone.md：build → push 私仓 → 服务器 pull + docker run
+# ---------------------------------------------------------------------------
+# builder：四 workspace 编译（shared/hub/agent TS + web vite dist）+ agent 源码 tarball 打包
+# ---------------------------------------------------------------------------
+FROM node:24-bookworm-slim AS builder
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && rm -rf /var/lib/apt/lists/*
+COPY package.json package-lock.json ./
+COPY packages/shared/package.json packages/shared/
+COPY packages/hub/package.json packages/hub/
+COPY packages/agent/package.json packages/agent/
+COPY packages/web/package.json packages/web/
+RUN npm ci --workspace @taskrelay/shared --workspace @taskrelay/hub --workspace @taskrelay/agent --workspace @taskrelay/web --include-workspace-root
+COPY tsconfig.base.json ./
+COPY packages/shared packages/shared
+COPY packages/hub packages/hub
+COPY packages/agent packages/agent
+COPY packages/web packages/web
+RUN npm run build -w @taskrelay/shared \
+ && npm run build -w @taskrelay/hub \
+ && npm run build -w @taskrelay/agent \
+ && npm run build -w @taskrelay/web
+
+# ---------------------------------------------------------------------------
+# proddeps：runtime 专用生产依赖（--omit=dev，剔除 vite/vitest/tsc 等构建工具链）
+# 仅 hub+shared 运行所需；agent tarball 不含 node_modules（目标机自行 npm ci）
+# 编译工具链兜底 better-sqlite3 prebuild 缺失场景（不进入最终镜像）
+# ---------------------------------------------------------------------------
+FROM node:24-bookworm-slim AS proddeps
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && rm -rf /var/lib/apt/lists/*
+COPY package.json package-lock.json ./
+COPY packages/shared/package.json packages/shared/
+COPY packages/hub/package.json packages/hub/
+RUN npm ci --omit=dev --workspace @taskrelay/shared --workspace @taskrelay/hub --include-workspace-root
+
+# ---------------------------------------------------------------------------
+# runtime：node slim + Debian nginx；node 用户运行；对外仅 8082
+# ---------------------------------------------------------------------------
+FROM node:24-bookworm-slim AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends nginx && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+ENV NODE_ENV=production HUB_DATA_DIR=/data
+
+COPY --from=builder /app/package.json ./
+COPY --from=proddeps /app/node_modules ./node_modules
+COPY --from=builder /app/packages/shared/dist ./packages/shared/dist
+COPY --from=builder /app/packages/shared/package.json ./packages/shared/
+COPY --from=builder /app/packages/hub/dist ./packages/hub/dist
+COPY --from=builder /app/packages/hub/package.json ./packages/hub/
+
+# ---- 安装产物分发（Agent 接入下发链路）：/install.mjs 与 /install/agent-src.tgz，agent token 鉴权 ----
+# tarball 含四 workspace package.json（npm ci 一致性）+ agent/shared 构建产物（目标机免编译）+ systemd 模板
+COPY package.json package-lock.json /tmp/stage/
+COPY packages/web/package.json /tmp/stage/packages/web/
+COPY deploy/systemd /tmp/stage/deploy/systemd/
+COPY deploy/agent-install.mjs /opt/installer/agent-install.mjs
+COPY --from=builder /app/packages/agent/package.json /tmp/stage/packages/agent/
+COPY --from=builder /app/packages/agent/dist /tmp/stage/packages/agent/dist/
+COPY --from=builder /app/packages/hub/package.json /tmp/stage/packages/hub/
+COPY --from=builder /app/packages/shared/package.json /tmp/stage/packages/shared/
+COPY --from=builder /app/packages/shared/dist /tmp/stage/packages/shared/dist/
+RUN mkdir -p /opt/installer && tar -czf /opt/installer/agent-src.tgz -C /tmp/stage . && rm -rf /tmp/stage
+
+# ---- web 静态产物 + nginx 配置 + 入口脚本 ----
+COPY --from=builder /app/packages/web/dist /usr/share/nginx/html
+COPY deploy/nginx/allinone-main.conf /etc/nginx/nginx-allinone.conf
+COPY deploy/nginx/allinone.conf /etc/nginx/conf.d/allinone.conf
+COPY deploy/entrypoint.allinone.sh /usr/local/bin/entrypoint-allinone.sh
+
+# 运行目录：/data（SQLite+产物，卷挂载点）；nginx 临时目录与日志目录属主 node；
+# 访问/错误日志软链至容器 stdout/stderr（docker logs 可见，非 root 可写已验证）
+RUN mkdir -p /data /var/lib/nginx /var/log/nginx \
+ && chown -R node:node /data /var/lib/nginx /var/log/nginx \
+ && ln -sf /dev/stdout /var/log/nginx/access.log \
+ && ln -sf /dev/stderr /var/log/nginx/error.log \
+ && chmod +x /usr/local/bin/entrypoint-allinone.sh
+
+USER node
+EXPOSE 8082
+# 健康检查走 nginx 全链路：静态首页 + /api/health（同时验证 nginx、hub、反代三段）
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD node -e "Promise.all([fetch('http://127.0.0.1:8082/'),fetch('http://127.0.0.1:8082/api/health')]).then(([a,b])=>process.exit(a.ok&&b.ok?0:1)).catch(()=>process.exit(1))"
+ENTRYPOINT ["/usr/local/bin/entrypoint-allinone.sh"]

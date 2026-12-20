@@ -1,0 +1,14 @@
+# 构建上下文瘦身：Dockerfile 均按需 COPY，以下目录/文件无需进入上下文
+# （node_modules 数百 MB，排除后 build context 从数百 MB 降至数 MB）
+node_modules
+**/node_modules
+.git
+.github
+.taskrelay
+data
+coverage
+**/dist
+*.log
+.env
+.env.example
+docs
