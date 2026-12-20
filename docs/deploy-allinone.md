@@ -37,14 +37,18 @@ docker push 47.94.48.220:5000/taskrelay:$VER
 注：`.dockerignore` 已排除 node_modules/.git 等，构建上下文仅数 MB。
 镜像包含未提交改动时以工作区为准——发布前建议先提交（发布镜像应可溯源）。
 
-## 3. 服务器端部署（47.94.48.220:8082，已部署 2026-12-21）
+## 3. 服务器端部署（47.94.48.220，已部署 2026-12-21）
+
+**公网入口：`https://47.94.48.220/`**（443，Caddy TLS 终结，见 §8）；taskrelay 容器只绑宿主机 loopback 8082。
 
 服务器侧布局（`user@47.94.48.220`，SSH 免密；user 无免密 sudo）：
 
 | 文件 | 说明 |
 |------|------|
 | `~/taskrelay/jwt-secret.env`（0600） | `HUB_JWT_SECRET=...`（openssl rand -hex 32 生成；勿入库勿回显；轮换见 architecture.md §6） |
-| `~/taskrelay/run-taskrelay.sh`（0700） | 幂等部署/更新脚本：pull → rm -f → run（含内存护栏，见下） |
+| `~/taskrelay/run-taskrelay.sh`（0700） | 幂等部署/更新脚本：pull → rm -f → run（含内存护栏，见下；`-p 127.0.0.1:8082:8082` 仅 loopback） |
+| `~/taskrelay/run-caddy.sh`（0700） | TLS 层幂等脚本（host 网络 443；证书/ACME 账户持久化在 caddy-data 卷） |
+| `~/taskrelay/caddy/Caddyfile` | Caddy 站点配置（IP 证书要点见 §8，**default_sni 不可删**） |
 
 **服务器拉镜像必须走 `127.0.0.1:5000`**：ECS 访问自身 EIP（47.94.48.220:5000）被公网 hairpin 黑洞——
 实测 pull 挂死（rx 3KB/s 停滞）。registry:2 容器绑 0.0.0.0:5000，回环直达且秒级完成。
@@ -60,8 +64,8 @@ gupiao 是内存大头（重启后仍持续增长至 700MB+），建议后续为
 
 验证：
 ```bash
-curl -s http://127.0.0.1:8082/api/health                    # {"status":"ok",...}（服务器本机）
-curl -s http://47.94.48.220:8082/api/health                 # 外网
+curl -s http://127.0.0.1:8082/api/health                    # {"status":"ok",...}（服务器本机，经 loopback）
+curl -s https://47.94.48.220/api/health                     # 外网（TLS 全链路）
 docker inspect -f '{{.State.Health.Status}}' taskrelay      # healthy
 docker logs taskrelay --tail 20                             # nginx+hub 日志均入 docker logs
 ```
@@ -89,10 +93,10 @@ node agent-install.mjs --hub ws://47.94.48.220:8082 --token tr_xxx \
 
 既有连本地 hub 的 agent 不受影响（各连各的 hub）；迁移到服务器 hub 需在服务器侧重新建 Agent 并重新 onboarding。
 
-## 6. 安全注记（HTTP 明文部署的已知边界）
+## 6. 安全注记
 
-- **无 TLS**：8082 为 HTTP 明文，JWT/agent token 公网可被嗅探。当前为 IP+端口直连形态；
-  后续有域名建议按 `deploy/nginx/taskrelay.conf.template` 在宿主加 443 反代（证书+HSTS），容器端口改绑 127.0.0.1。
+- **TLS 已上线**（2026-12-21）：Caddy 443 + Let's Encrypt IP 证书（§8），taskrelay 只绑 loopback，明文 HTTP 入口已关闭。
+  遗留项：无 HSTS（Caddy 未加，IP 站点意义有限）；agent token 同样走 HTTPS ✓。
 - **限速桶共享**：nginx 反代后 hub 见 `request.ip=127.0.0.1`（未开 trustProxy），全局 120/分桶所有用户共享——
   与两容器版现状一致，非本次引入；如需按真实 IP 限速，hub 侧开 Fastify `trustProxy` 后再收紧。
 - **数据备份**：SQLite WAL checkpoint 后文件级备份 `/data` 卷，runbook 见 docs/architecture.md §7。
@@ -107,3 +111,29 @@ docker run -d --name taskrelay-test -p 127.0.0.1:8099:8082 \
 # 验证后清理
 docker rm -f taskrelay-test && docker volume rm taskrelay-test-data
 ```
+
+## 8. TLS 层：Caddy + Let's Encrypt IP 证书（2026-12-21 上线）
+
+无域名场景用 **LE IP 地址证书**（2026 年已 GA）：短命证书（~160h）+ TLS-ALPN-01 验证（只需 443，无需 80）+ 自动续期。
+
+架构：`taskrelay-caddy` 容器（host 网络，绑 443）→ 反代 `127.0.0.1:8082`（taskrelay loopback）。
+证书与 ACME 账户持久化在 `caddy-data` 卷；续期由 Caddy 内置完成（容器常驻即可，无需 cron）。
+
+**Caddyfile 三个关键点（踩过坑，勿删改）**：
+1. `tls { issuer acme <LE目录URL> { profile shortlived } }` 必须**显式指定**——Caddy 默认 issuer
+   不给 IP 签公网证书，会自动退回内置 local CA（日志特征 `"issuer":"local"`），浏览器不信任。
+2. 全局 `default_sni 47.94.48.220` 必须配置——浏览器按 RFC 对 IP 访问**不发 SNI**，
+   无 SNI 时 CertMagic 匹配不到 IP 证书，握手直接 `alert internal error`（curl/浏览器均失败）。
+3. 站点地址用裸 IP（`47.94.48.220 { ... }`，issue #7399 验证过的形态）。
+
+**镜像来源**：服务器本地 mirror（7htpccnv.mirror.aliyuncs.com）已停更（caddy:latest 只有 2.4.6，无 IP 证书支持）。
+经 `docker.1ms.run/library/caddy:latest` 拉取（得 v2.11.9 ≥ 2.11.4 要求）后 re-tag 为 `caddy:2.11.9` 固定版本。
+升级 Caddy 时同样走 1ms.run 前缀拉取；LE IP 证书支持要求 Caddy ≥ 2.11.4。
+
+**运维**：
+```bash
+sh ~/taskrelay/run-caddy.sh                 # 幂等重建（证书在卷里，不重签）
+docker logs taskrelay-caddy | grep -i obtain # 查看签发/续期记录
+```
+续期窗口由 LE 下发（证书到期前 ~3h），Caddy 自动完成；若连续续期失败（如 443 被安全组误关）会在日志报 error。
+安全组 8082 规则可删除（宿主已只绑 loopback，公网本就不可达）；80 无需开放（TLS-ALPN-01 不用它）。
