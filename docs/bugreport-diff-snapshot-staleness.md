@@ -71,3 +71,8 @@
   `question` 返回后即删除 `activeWorkdirs`/`activeSessions` 条目；随后 answer 帧查不到 workdir →
   `ignored{unknown_task}`，任务卡 waiting_confirm。修复方向：finally 仅在终态帧后清理（可复用本次
   「终态帧清理基线」的同一信号）。
+  - **已修复（2026-12-21）**：assign 路径以 `endedInQuestion` 标记 question 退出，`finally` 仅在非
+    question 退出时清理 workdir/session（锁释放与 aborts 清理保持无条件）；answer 路径接续 run 在
+    终态帧成对清理 workdir/session（接续 run 再次 question 则保留，支持多轮追问）。验证：一次性
+    hub + 真实守护进程（cli.ts）+ 假 CLI 的端到端链路——修复前任务答复后卡死（执行器仅 1 次调用），
+    修复后 waiting_confirm → 点选答复 → 接续 run → done 全链路贯通（执行器 2 次调用，第 2 次带答复）。

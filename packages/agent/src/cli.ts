@@ -171,6 +171,9 @@ async function main(): Promise<void> {
           }
         }
         activeWorkdirs.set(assign.task_id, assign.workdir);
+        // question→answer 接续（bugreport-diff-snapshot-staleness.md §7 断链修复）：run 以 question 帧
+        // 结束时保留 workdir/session 供 answer 帧接续 run 使用；仅非 question 退出才清理
+        let endedInQuestion = false;
         void runTask(
           {
             send: (f) => {
@@ -179,6 +182,7 @@ async function main(): Promise<void> {
                 conn.send({ ...f, permission_mode: cfg.permission_mode }); // N5 审计快照
                 return;
               }
+              if (f.type === 'question') endedInQuestion = true;
               // 终态帧 → 清理基线记忆（question 非终态，保留给 answer 接续复用）
               if (f.type === 'complete' || f.type === 'fail' || f.type === 'cancelled_ack') activeBaselines.delete(String(f.task_id));
               conn.send(f);
@@ -188,8 +192,11 @@ async function main(): Promise<void> {
           depsFor(assign.task_id),
         ).finally(() => {
           lock.release();
-          activeWorkdirs.delete(assign.task_id);
           aborts.delete(assign.task_id);
+          if (!endedInQuestion) {
+            activeWorkdirs.delete(assign.task_id);
+            activeSessions.delete(assign.task_id);
+          }
         });
         return;
       }
@@ -205,7 +212,13 @@ async function main(): Promise<void> {
         void runTask(
           {
             send: (f) => {
-              if (f.type === 'complete' || f.type === 'fail' || f.type === 'cancelled_ack') activeBaselines.delete(String(f.task_id));
+              if (f.type === 'complete' || f.type === 'fail' || f.type === 'cancelled_ack') {
+                activeBaselines.delete(String(f.task_id));
+                // 接续 run 终态 → 清理 workdir/session（与 assign 路径 question 退出时的保留成对）
+                activeWorkdirs.delete(String(f.task_id));
+                activeSessions.delete(String(f.task_id));
+              }
+              // 接续 run 再次 question → 保留，等待下一次 answer（支持多轮追问）
               conn.send(f);
             },
           },
