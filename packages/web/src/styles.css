@@ -464,21 +464,32 @@ input[type='radio'] {
   align-items: center;
   gap: 6px;
 }
+/* 分类背景板：泳道内的项目色柔色面板——顶边=项目色强调条、底色=项目色低占比混入面板色，
+   标题行（色点+名称+分隔线）与便签构成「板 → 贴」两层结构，便签在视觉上归属其分类 */
 .board-project-group {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
-  gap: 8px;
+  gap: 10px 8px;
   align-items: start;
+  padding: 8px 10px 12px;
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--group-color, var(--border));
+  border-radius: var(--radius);
+  background: var(--panel-2); /* color-mix 不支持的浏览器回退：保持面板实色 */
+  background: color-mix(in srgb, var(--group-color, #64748b) 7%, var(--panel-2));
 }
 .group-label {
   grid-column: 1 / -1;
   display: flex;
   align-items: center;
-  font-size: 11px;
-  color: var(--muted);
-  margin: 8px 0 2px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  margin: 0;
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--border);
 }
-/* 泳道内便利贴 2D 平铺（软木墙式），非单列直排 */
+/* 分类板内便利贴 2D 平铺（软木墙式），非单列直排；行距 10px > 胶带 protrude 7px，胶带不压标题分隔线 */
 .board-project-group .task-note {
   margin-top: 0;
 }
@@ -504,14 +515,15 @@ input[type='radio'] {
   font-size: 12px;
 }
 
-/* 便利贴墙：任务=贴于泳道的贴纸（颜色=优先级，微倾角，悬停扶正上浮） */
+/* 便利贴墙：任务=贴于分类板的贴纸（颜色=优先级，微倾角，悬停扶正上浮）；
+   投影柔化贴合暗色主题（重黑晕在深色面板上显脏旧） */
 .task-note {
   position: relative;
   display: block;
   margin-top: 12px;
   padding: 12px 10px 9px;
   border-radius: 2px;
-  box-shadow: 0 6px 14px #00000066;
+  box-shadow: 0 3px 8px #0000004d;
   transform: rotate(var(--rot, 0deg));
   transition:
     transform 0.12s ease,
@@ -521,7 +533,7 @@ input[type='radio'] {
 @media (hover: hover) {
   .task-note:hover {
     transform: rotate(0deg) translateY(-2px);
-    box-shadow: 0 10px 22px #00000088;
+    box-shadow: 0 8px 18px #00000066;
   }
 }
 .task-note::before {
@@ -593,17 +605,19 @@ input[type='radio'] {
 .task-note-actions button:hover {
   background: #fff;
 }
+/* 便签纸色：中调纸色（较浅粉彩沉稳一档，与暗色主题协调且保留贴纸质感）；颜色=优先级语义。
+   深字（#0f172a/#1e293b）在其上对比度 ≥7:1 */
 .note-p-low {
-  background: #bfdbfe;
+  background: #93c5fd;
 }
 .note-p-medium {
-  background: #fde68a;
+  background: #fcd34d;
 }
 .note-p-high {
-  background: #fbcfe8;
+  background: #f9a8d4;
 }
 .note-p-urgent {
-  background: #fecaca;
+  background: #fca5a5;
 }
 
 .task-card-head {

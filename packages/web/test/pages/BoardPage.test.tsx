@@ -80,6 +80,19 @@ describe('BoardPage 泳道映射', () => {
     expect(screen.getAllByText('待认领').length).toBe(1);
   });
 
+  it('分类背景板：项目分组携带项目色 --group-color，未归类分组携带兜底灰', async () => {
+    renderBoard(
+      boardRoutes([
+        task({ public_id: 'T-1', status: 'pending', project_id: 1 }),
+        task({ public_id: 'T-2', status: 'pending', project_id: 99 }),
+      ]),
+    );
+    await waitFor(() => expect(screen.getByTestId('task-T-2')).toBeInTheDocument());
+    // 分类板以项目色变量驱动底色/顶边强调色（CSS 侧 color-mix 混色）
+    expect(screen.getByTestId('board-group-p1').style.getPropertyValue('--group-color')).toBe('#22c55e');
+    expect(screen.getByTestId('board-group-orphan').style.getPropertyValue('--group-color')).toBe('#64748b');
+  });
+
   it('卡片字段：public_id/title/agent/priority/接续链/自动提交标记', async () => {
     const tasks = [
       task({

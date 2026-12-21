@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactElement } from 'react';
 import { Icon } from '../components/Icon';
 import { laneOf } from '@taskrelay/shared';
 import { ApiError } from '../api/client';
@@ -174,7 +174,13 @@ export function BoardPage(): ReactElement {
                 </h3>
                 {laneTasks.length === 0 ? <p className="hint lane-empty">暂无任务</p> : null}
                 {groups.map((g) => (
-                  <div key={g.key} className="board-project-group" data-testid={`board-group-${g.key}`}>
+                  <div
+                    key={g.key}
+                    className="board-project-group"
+                    data-testid={`board-group-${g.key}`}
+                    /* 分类背景板配色源：项目色注入 CSS 变量（顶边强调条 + color-mix 底色），便签贴于板内 */
+                    style={{ '--group-color': g.color } as CSSProperties}
+                  >
                     <span className="group-label">
                       <span className="color-dot" style={{ background: g.color }} aria-hidden />
                       {g.label}
