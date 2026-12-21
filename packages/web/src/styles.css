@@ -1344,6 +1344,8 @@ input[type='radio'] {
   border-radius: 10px;
   border: 1px solid var(--border);
   color: var(--text);
+  /* 徽章文本短（在线/最新/落后待升级…）：窄列（版本列）也不折行 */
+  white-space: nowrap;
 }
 /* Agent 升级状态徽章（docs/agent-upgrade.md §4 一期）：最新/落后待升级/需手动升级 */
 .upgrade-latest {
