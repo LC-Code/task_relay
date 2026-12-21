@@ -203,6 +203,15 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
   const agentName = task.agent_id === null ? null : (agents.find((a) => a.id === task.agent_id)?.name ?? `agent#${task.agent_id}`);
   const canRequeue = nextStatuses(task.status).includes('pending');
 
+  // 动作按钮图例（T-40）：按当前可见按钮动态组装一行浅色小字说明各按钮含义
+  const actionHints: string[] = [];
+  if (task.status === 'pending') actionHints.push('编辑：修改待认领任务的标题/描述/优先级');
+  if (canCancel(task.status)) actionHints.push('取消：终止执行，任务置为已取消');
+  if (canRequeue) actionHints.push('重新排队：退回待认领泳道重新派发');
+  if (terminal && !task.archived_at) actionHints.push('归档：移入归档区留档，不再占用看板');
+  if (task.archived_at) actionHints.push('取消归档：移回看板');
+  actionHints.push('接续：以本任务上下文新建后续任务');
+
   return (
     <div className="task-detail" data-testid="task-detail">
       <header className="detail-header">
@@ -260,6 +269,10 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
             接续任务
           </button>
         </div>
+        {/* 动作图例（T-40）：解释当前可见动作按钮的含义 */}
+        <p className="field-hint detail-actions-hint" data-testid="detail-actions-hint">
+          {actionHints.join('；')}
+        </p>
       </header>
 
       {/* 任务链条（前置任务追溯）：followup_of 谱系；旧版响应缺 chain 字段时容错为空 */}
@@ -281,6 +294,8 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
       {hasOutcome ? (
         <section className="result-section" data-testid="result-section" aria-label="成果">
           <h3>成果</h3>
+          {/* 分区说明（T-40）：成果区内容与读法 */}
+          <p className="field-hint">Agent 执行完成后回传的成果：结果摘要、变更文件与 diff、提交记录</p>
           {task.result_summary ? (
             task.result_summary.length > RESULT_COLLAPSE_LEN ? (
               <details className="result-summary" data-testid="result-summary">
@@ -298,13 +313,19 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
       ) : null}
 
       {effectImages.length > 0 ? (
-        <ArtifactsGallery title="效果图 · 可视化验收" testId="effect-images-gallery" artifacts={effectImages} client={client} />
+        <ArtifactsGallery
+          title="效果图 · 可视化验收"
+          testId="effect-images-gallery"
+          artifacts={effectImages}
+          client={client}
+          hint="Agent 可视化验收回传的效果截图：点击放大查看"
+        />
       ) : null}
 
       <MessageThread messages={detail.messages} terminal={terminal} onAnswer={handleAnswer} onSend={handleSend} />
       <StatusTimeline messages={detail.messages} />
       <EventsPanel events={events} loading={eventsLoading} error={eventsError} />
-      <ArtifactsGallery artifacts={otherArtifacts} client={client} />
+      <ArtifactsGallery artifacts={otherArtifacts} client={client} hint="任务执行产物与上传文件：点击缩略图预览、名称下载" />
 
       {editOpen ? (
         <EditTaskDialog

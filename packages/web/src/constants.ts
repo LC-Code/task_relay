@@ -11,6 +11,15 @@ export const LANE_LABELS: Record<KanbanLane, string> = {
   terminated: '终止',
 };
 
+/** 看板泳道说明（T-40）：泳道标题下的浅色小字——该泳道语义 + 用户在此能做什么 */
+export const LANE_DESC: Record<KanbanLane, string> = {
+  pending_claim: '新建任务在此等待在线 Agent 认领；待认领任务可编辑',
+  executing: 'Agent 已认领并执行中：打开详情可看实时进度、发消息或答复提问',
+  waiting_confirm: 'Agent 发来提问等待你的答复：打开详情点选选项或回复消息后继续执行',
+  delivered: '已交付任务：结果摘要、代码 diff 与提交记录在详情中留档',
+  terminated: '终止态任务（失败/已取消/已中断）：可归档留档或接续为新任务',
+};
+
 export const STATUS_LABELS: Record<TaskStatus, string> = {
   pending: '等待认领',
   assigned: '已派发',

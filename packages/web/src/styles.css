@@ -161,6 +161,34 @@ form {
   color: var(--muted);
 }
 
+/* ---------- 可用性说明文字（T-40：浅色小号一行字，帮陌生用户理解模块/字段/数据） ---------- */
+
+/* 字段/分区说明：表单字段或详情页分区下方的一行用途解释 */
+.field-hint {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 2px 0 0;
+}
+
+/* 页面级模块说明：页头下方解释本页用途与数据读法 */
+.page-desc {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+  margin: -6px 0 12px;
+}
+
+/* 看板泳道说明：泳道标题下的一行语义解释 */
+.lane-desc {
+  margin: -2px 0 4px;
+}
+
+/* 任务详情动作按钮图例：解释当前可见按钮的含义 */
+.detail-actions-hint {
+  margin: 6px 0 0;
+}
+
 /* 字段标题（非 label 元素，如 radiogroup 的可见标签）：与 label 同款样式 */
 .field-label {
   color: var(--muted);

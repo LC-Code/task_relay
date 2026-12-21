@@ -126,6 +126,10 @@ export function ProjectsPage({ onProjectsChanged }: ProjectsPageProps): ReactEle
           创建项目
         </button>
       </div>
+      {/* 页面级模块说明（T-40） */}
+      <p className="page-desc" data-testid="projects-page-desc">
+        项目 = 目标机上的一个代码仓库 + 基线分支。任务都在所属项目的仓库目录内执行；看板分类板与侧栏项目过滤也按项目组织。
+      </p>
 
       {error ? (
         <p role="alert" className="form-error">
@@ -138,14 +142,19 @@ export function ProjectsPage({ onProjectsChanged }: ProjectsPageProps): ReactEle
           <form onSubmit={(e) => void submit(e)} noValidate>
             <label htmlFor="pr-name">名称</label>
             <input id="pr-name" data-testid="project-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={200} />
+            <span className="field-hint">项目展示名称：看板分组、侧栏过滤与列表标识均用它</span>
             <label htmlFor="pr-repo">仓库路径</label>
             <input id="pr-repo" data-testid="project-repo-path" value={repoPath} onChange={(e) => setRepoPath(e.target.value)} maxLength={4096} />
+            <span className="field-hint">目标机上仓库的绝对路径，即任务执行根目录（Agent 安装的默认工作目录）</span>
             <label htmlFor="pr-branch">基线分支</label>
             <input id="pr-branch" data-testid="project-base-branch" value={baseBranch} onChange={(e) => setBaseBranch(e.target.value)} maxLength={200} />
+            <span className="field-hint">Agent 执行前检出的基准分支，执行后变更提交推送到该分支</span>
             <label htmlFor="pr-color">颜色（可选）</label>
             <input id="pr-color" data-testid="project-color" value={color} onChange={(e) => setColor(e.target.value)} maxLength={20} placeholder="#64748B" />
+            <span className="field-hint">十六进制色号（如 #22C55E）：看板分类板顶边与侧栏圆点用色，留空默认灰色</span>
             <label htmlFor="pr-description">描述（可选）</label>
             <input id="pr-description" data-testid="project-description" value={description} onChange={(e) => setDescription(e.target.value)} maxLength={2000} />
+            <span className="field-hint">项目用途说明，展示于列表；可留空</span>
             {formError ? (
               <p role="alert" className="form-error">
                 {formError}

@@ -83,6 +83,10 @@ export function AdminPage(): ReactElement {
   return (
     <div className="admin-page" data-testid="admin-page">
       <h1>管理员工具</h1>
+      {/* 页面级模块说明（T-40） */}
+      <p className="page-desc" data-testid="admin-page-desc">
+        管理员工具仅管理员可见：审批新用户注册、管理角色与密码，并查看平台关键操作的审计日志。
+      </p>
       {actionError ? (
         <p role="alert" className="form-error">
           {actionError}
@@ -91,6 +95,9 @@ export function AdminPage(): ReactElement {
 
       <section className="admin-users" aria-label="用户审批">
         <h2>用户审批</h2>
+        <p className="field-hint">
+          新注册账号处于「待启用」状态，须管理员启用后才能登录；「禁用」立即失去登录能力；管理员拥有包括本页在内的全部功能。
+        </p>
         {usersError !== null && users === null ? (
           <p className="form-error" data-testid="users-unavailable">
             用户列表接口不可用（后端未提供 GET /api/users），暂时无法在此审批（错误码：{usersError}）。
@@ -156,6 +163,7 @@ export function AdminPage(): ReactElement {
 
       <section className="admin-audit" aria-label="审计日志">
         <h2>审计日志</h2>
+        <p className="field-hint">记录谁在何时对什么目标做了什么操作（含来源 IP），用于安全审计与问题追溯；展示最近 200 条。</p>
         {logsError !== null ? (
           <p className="form-error">审计日志加载失败：{logsError}</p>
         ) : logs.length === 0 ? (

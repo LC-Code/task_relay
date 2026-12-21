@@ -32,8 +32,10 @@ export function LoginPage(): ReactElement {
       <form onSubmit={(e) => void submit(e)} noValidate>
         <label htmlFor="login-email">邮箱</label>
         <input id="login-email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+        <span className="field-hint">注册时使用的邮箱（注意区分大小写）</span>
         <label htmlFor="login-password">密码</label>
         <input id="login-password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+        <span className="field-hint">账号登录密码；忘记密码请联系管理员重置</span>
         {error ? (
           <p role="alert" className="form-error">
             {error}

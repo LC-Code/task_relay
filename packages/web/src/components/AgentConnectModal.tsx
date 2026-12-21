@@ -70,16 +70,20 @@ export function AgentConnectModal({ agent, initialToken = '', defaultWorkdir, on
     <Modal testId="agent-connect-modal" title={`Agent 接入命令 · ${agent.name}`} onClose={onClose}>
       <label htmlFor="connect-host">Hub 地址（host:port）</label>
       <input id="connect-host" data-testid="agent-connect-host" value={host} onChange={(e) => setHost(e.target.value)} />
+      <span className="field-hint">Hub 服务地址，已按当前浏览器访问地址自动填充</span>
       <label htmlFor="connect-key">
         Agent Key{initialToken ? '（已预填本会话 Key）' : keyUnavailable ? '（不可恢复，可手动粘贴）' : '（已自动带入，可修改）'}
       </label>
       <input id="connect-key" data-testid="agent-connect-key" value={key} onChange={(e) => setKey(e.target.value)} autoComplete="off" />
+      <span className="field-hint">目标机 Agent 连接中枢的身份凭证，安装命令用它鉴权下载；遗失用列表「重置」轮换</span>
       {keyUnavailable ? (
         <p className="copy-fail-hint">该 Agent 的 Key 无法取回（加密存储上线前创建）：可手动粘贴，或在列表用「重置」轮换后自动带入。</p>
       ) : null}
       <label htmlFor="connect-workdir">目标机工作目录{defaultWorkdir ? '（默认项目目录路径）' : ''}</label>
       <input id="connect-workdir" data-testid="agent-connect-workdir" value={workdir} onChange={(e) => setWorkdir(e.target.value)} />
+      <span className="field-hint">Agent 执行任务时只能在该目录内读写代码（执行白名单根目录）</span>
 
+      <span className="field-hint">以下两条命令由上方参数自动组装：复制到目标机执行即完成安装与自启</span>
       <pre className="connect-command">
         <code data-testid="agent-connect-command">{command}</code>
       </pre>

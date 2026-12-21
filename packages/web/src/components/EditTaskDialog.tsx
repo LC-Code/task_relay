@@ -92,9 +92,11 @@ export function EditTaskDialog({ task, projects, onClose, onSaved, client }: Edi
             </option>
           ))}
         </select>
+        <span className="field-hint">任务归属的项目：任务将在该项目的仓库目录内执行</span>
 
         <label htmlFor="et-title">标题</label>
         <input id="et-title" data-testid="edit-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={500} />
+        <span className="field-hint">一句话说明任务内容，展示于看板便签与通知列表</span>
 
         <label htmlFor="et-description">描述</label>
         <textarea
@@ -105,6 +107,7 @@ export function EditTaskDialog({ task, projects, onClose, onSaved, client }: Edi
           rows={4}
           placeholder="任务工作内容（图片附件不可编辑，可在描述中补充说明）"
         />
+        <span className="field-hint">Agent 要执行的具体工作内容，描述越明确执行越准确</span>
 
         <span className="field-label" id="et-priority-label">
           优先级
@@ -123,6 +126,7 @@ export function EditTaskDialog({ task, projects, onClose, onSaved, client }: Edi
             </button>
           ))}
         </div>
+        <span className="field-hint">任务紧急程度，影响处理顺序与便签标记</span>
 
         <label className="check-label" htmlFor="et-autocommit">
           <input
@@ -134,6 +138,7 @@ export function EditTaskDialog({ task, projects, onClose, onSaved, client }: Edi
           />
           自动提交推送
         </label>
+        <span className="field-hint">勾选后 Agent 执行完成自动提交并推送代码变更；不勾选则仅回传 diff 不入库</span>
 
         {formError ? (
           <p role="alert" className="form-error">

@@ -35,6 +35,8 @@ export interface ArtifactsGalleryProps {
   title?: string;
   /** data-testid（默认 'artifacts-gallery'；效果图区传独立值避免两区并存时重名） */
   testId?: string;
+  /** 分区说明（T-40，可选）：标题下一行浅色小字解释本区内容与操作方式 */
+  hint?: string;
 }
 
 export function isInlineArtifact(a: Artifact): boolean {
@@ -45,7 +47,7 @@ export function isInlineArtifact(a: Artifact): boolean {
  * 产物画廊（附件/效果图共用）：inline 白名单 mime（shared INLINE_PREVIEW_MIMES）→ 缩略图+灯箱；
  * 其余一律 attachment 下载（security H4）。下载端点需 Authorization 头 → blob 取回再 objectURL。
  */
-export function ArtifactsGallery({ artifacts, client, title = '附件', testId = 'artifacts-gallery' }: ArtifactsGalleryProps): ReactElement {
+export function ArtifactsGallery({ artifacts, client, title = '附件', testId = 'artifacts-gallery', hint }: ArtifactsGalleryProps): ReactElement {
   const [urls, setUrls] = useState<Record<number, string>>({});
   const [lightboxId, setLightboxId] = useState<number | null>(null);
   // 滑动过渡：slide = 方向+序号；ghost = 滑出中的上一张（animationend 后移除）
@@ -181,6 +183,7 @@ export function ArtifactsGallery({ artifacts, client, title = '附件', testId =
       <h3>
         {title}（{artifacts.length}）
       </h3>
+      {hint ? <p className="field-hint">{hint}</p> : null}
       {artifacts.length === 0 ? <p className="empty">暂无附件</p> : null}
       <ul>
         {artifacts.map((a) => (

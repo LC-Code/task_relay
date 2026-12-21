@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type CSSProperties, type Rea
 import { Icon } from '../components/Icon';
 import { laneOf } from '@taskrelay/shared';
 import { ApiError } from '../api/client';
-import { LANE_LABELS, LANE_ORDER } from '../constants';
+import { LANE_DESC, LANE_LABELS, LANE_ORDER } from '../constants';
 import { navigate } from '../router';
 import { useAuth } from '../state/auth';
 import { EditTaskDialog } from '../components/EditTaskDialog';
@@ -162,6 +162,11 @@ export function BoardPage({ selectedProjectId = null }: BoardPageProps): ReactEl
           新建任务
         </button>
       </header>
+      {/* 页面级模块说明（T-40）：看板结构与数据读法，帮陌生用户上手 */}
+      <p className="page-desc" data-testid="board-page-desc">
+        看板按任务生命周期组织：每条横带是一个状态泳道（自上而下：待认领 → 执行中 → 待确认 → 交付 → 终止），
+        便签按项目分类板分组（顶边色条=项目色）、颜色代表优先级。点击便签查看任务详情。
+      </p>
       {error ? (
         <p role="alert" className="form-error">
           看板加载失败：{error}
@@ -195,6 +200,8 @@ export function BoardPage({ selectedProjectId = null }: BoardPageProps): ReactEl
                     {laneTasks.length}
                   </span>
                 </h3>
+                {/* 泳道说明（T-40）：该泳道语义 + 用户在此能做什么 */}
+                <p className="field-hint lane-desc">{LANE_DESC[lane]}</p>
                 {laneTasks.length === 0 ? <p className="hint lane-empty">暂无任务</p> : null}
                 {groups.map((g) => (
                   <div

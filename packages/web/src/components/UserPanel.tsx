@@ -117,6 +117,7 @@ export function UserPanel({ user, wsStatus, client, onClose, onLogout }: UserPan
               onChange={(e) => setOldPassword(e.target.value)}
               required
             />
+            <span className="field-hint">当前登录密码，用于验证身份</span>
             <label htmlFor="up-new">新密码</label>
             <input
               id="up-new"
@@ -127,6 +128,7 @@ export function UserPanel({ user, wsStatus, client, onClose, onLogout }: UserPan
               onChange={(e) => setNewPassword(e.target.value)}
               required
             />
+            <span className="field-hint">至少 10 位；修改成功后所有旧会话立即失效</span>
             <label htmlFor="up-confirm">确认新密码</label>
             <input
               id="up-confirm"
@@ -137,6 +139,7 @@ export function UserPanel({ user, wsStatus, client, onClose, onLogout }: UserPan
               onChange={(e) => setConfirmPassword(e.target.value)}
               required
             />
+            <span className="field-hint">两次输入需一致</span>
             {error ? (
               <p role="alert" className="form-error" data-testid="password-error">
                 {error}

@@ -206,9 +206,11 @@ export function NewTaskDialog({ projects, onClose, onCreated, client, followupSo
             </option>
           ))}
         </select>
+        <span className="field-hint">任务归属的项目：任务将在该项目的仓库目录内执行，看板按项目分组展示</span>
 
         <label htmlFor="nt-title">标题</label>
         <input id="nt-title" data-testid="task-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={500} />
+        <span className="field-hint">一句话说明任务内容，展示于看板便签与通知列表</span>
 
         <label htmlFor="nt-description">描述</label>
         <textarea
@@ -220,6 +222,7 @@ export function NewTaskDialog({ projects, onClose, onCreated, client, followupSo
           rows={4}
           placeholder="支持 Ctrl+V 粘贴截图"
         />
+        <span className="field-hint">Agent 要执行的具体工作内容，描述越明确执行越准确；支持 Ctrl+V 粘贴参考截图</span>
 
         <span className="field-label" id="nt-priority-label">
           优先级
@@ -234,8 +237,10 @@ export function NewTaskDialog({ projects, onClose, onCreated, client, followupSo
             </button>
           ))}
         </div>
+        <span className="field-hint">任务紧急程度，影响处理顺序与便签标记；不选默认按「中」处理</span>
 
         <span className="field-label">图片附件</span>
+        <span className="field-hint">随任务上传的参考图（截图/设计稿等），Agent 执行时可查看；支持 png/jpeg/webp/gif</span>
         <div className="img-upload-row">
           <button type="button" data-testid="task-image-pick" disabled={uploading} onClick={() => fileInputRef.current?.click()}>
             <Icon name="image-plus" />
@@ -273,6 +278,7 @@ export function NewTaskDialog({ projects, onClose, onCreated, client, followupSo
           <input id="nt-autocommit" data-testid="task-autocommit" type="checkbox" checked={autoCommit} onChange={(e) => setAutoCommit(e.target.checked)} />
           自动提交推送
         </label>
+        <span className="field-hint">勾选后 Agent 执行完成自动提交并推送代码变更；不勾选则仅回传 diff 不入库</span>
 
         <label htmlFor="nt-followup">{isFollowup ? '接续来源' : '参考接续任务'}</label>
         <input
@@ -283,6 +289,7 @@ export function NewTaskDialog({ projects, onClose, onCreated, client, followupSo
           onChange={(e) => setFollowupOf(e.target.value)}
           placeholder="来源任务编号，如 T-5"
         />
+        <span className="field-hint">填写已有任务编号（如 T-5）建立接续关系：新任务将继承来源任务的上下文继续工作</span>
 
         {formError ? (
           <p role="alert" className="form-error">

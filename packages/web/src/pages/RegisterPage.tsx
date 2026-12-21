@@ -61,10 +61,13 @@ export function RegisterPage(): ReactElement {
       <form onSubmit={(e) => void submit(e)} noValidate>
         <label htmlFor="reg-name">昵称</label>
         <input id="reg-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={100} />
+        <span className="field-hint">系统中展示的名字（侧栏用户区与通知列表）</span>
         <label htmlFor="reg-email">邮箱</label>
         <input id="reg-email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+        <span className="field-hint">登录账号（注意区分大小写）；注册后需管理员启用方可登录</span>
         <label htmlFor="reg-password">密码</label>
         <input id="reg-password" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+        <span className="field-hint">至少 10 位，建议包含大小写字母、数字与符号</span>
         {error ? (
           <p role="alert" className="form-error">
             {error}

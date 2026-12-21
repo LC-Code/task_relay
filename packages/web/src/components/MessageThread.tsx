@@ -43,6 +43,9 @@ export function MessageThread({ messages, terminal, onAnswer, onSend }: MessageT
 
   return (
     <section className="message-thread-section" aria-label="消息线程">
+      <h3>消息线程</h3>
+      {/* 分区说明（T-40）：消息区用途 + question 答复方式 */}
+      <p className="field-hint">执行期间可发消息向 Agent 补充指令；Agent 提问时点选选项或在下方输入框答复</p>
       <div className="message-thread" data-testid="message-thread">
         {messages.length === 0 ? <p className="empty">暂无消息</p> : null}
         {messages.map((m) => {

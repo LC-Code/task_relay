@@ -12,6 +12,8 @@ export function EventsPanel({ events, loading, error }: { events: NormalizedTask
   return (
     <section className="events-panel" data-testid="events-panel" aria-label="实时进度">
       <h3>实时进度</h3>
+      {/* 分区说明（T-40）：进度流内容与读法 */}
+      <p className="field-hint">Agent 执行过程的实时事件流：文本叙述与工具调用记录（可展开），执行中自动刷新</p>
       {loading ? <p className="hint">加载事件…</p> : null}
       {error ? <p className="form-error">进度加载失败：{error}</p> : null}
       {!loading && !error && !hasEvents ? <p className="empty">暂无事件</p> : null}

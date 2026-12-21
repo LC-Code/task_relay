@@ -158,6 +158,11 @@ export function AgentsPage(): ReactElement {
           创建 Agent
         </button>
       </div>
+      {/* 页面级模块说明（T-40）：Agent 语义 + 列表关键列读法 */}
+      <p className="page-desc" data-testid="agents-page-desc">
+        Agent = 目标机上的常驻执行进程（无头运行 Claude Code）。创建后按下方接入指导安装到目标机，状态变「在线」即可派发任务；
+        Key 掩码为凭证掩码（明文仅创建/重置时展示一次），完成数为累计成功执行的任务数。
+      </p>
 
       {error ? (
         <p role="alert" className="form-error">
@@ -172,6 +177,7 @@ export function AgentsPage(): ReactElement {
           <form onSubmit={(e) => void submit(e)} noValidate>
             <label htmlFor="ag-name">名称</label>
             <input id="ag-name" data-testid="agent-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={200} />
+            <span className="field-hint">Agent 展示名称，用于区分多台执行机器</span>
             <label htmlFor="ag-project">项目</label>
             <select id="ag-project" data-testid="agent-project" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
               <option value="">选择项目…</option>
@@ -181,6 +187,7 @@ export function AgentsPage(): ReactElement {
                 </option>
               ))}
             </select>
+            <span className="field-hint">Agent 所属项目：任务按项目匹配派发给它</span>
             {selectedProject ? (
               <p className="hint" data-testid="agent-project-path">
                 项目目录：{selectedProject.repo_path}
@@ -188,8 +195,10 @@ export function AgentsPage(): ReactElement {
             ) : null}
             <label htmlFor="ag-description">描述（可选）</label>
             <input id="ag-description" value={description} onChange={(e) => setDescription(e.target.value)} maxLength={2000} />
+            <span className="field-hint">机器用途或环境备注，便于团队识别；可留空</span>
             <label htmlFor="ag-location">位置（可选）</label>
             <input id="ag-location" value={location} onChange={(e) => setLocation(e.target.value)} maxLength={100} />
+            <span className="field-hint">机器所在物理位置（如「工位 A」）；可留空</span>
             {formError ? (
               <p role="alert" className="form-error">
                 {formError}

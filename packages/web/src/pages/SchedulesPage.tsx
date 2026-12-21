@@ -145,6 +145,10 @@ export function SchedulesPage(): ReactElement {
           新建调度
         </button>
       </div>
+      {/* 页面级模块说明（T-40） */}
+      <p className="page-desc" data-testid="schedules-page-desc">
+        调度按 cron 时间表自动创建任务并派发给指定 Agent（或进入待认领泳道等待认领），适合每日构建、周期巡检等重复性任务。
+      </p>
       {error ? (
         <p role="alert" className="form-error" data-testid="schedules-error">
           {error}
@@ -156,8 +160,10 @@ export function SchedulesPage(): ReactElement {
       <form data-testid="schedule-form" onSubmit={(e) => void submit(e)} noValidate>
         <label htmlFor="sc-name">名称</label>
         <input id="sc-name" data-testid="schedule-name" value={form.name} onChange={(e) => set({ name: e.target.value })} maxLength={200} />
+        <span className="field-hint">调度展示名称，便于识别</span>
         <label htmlFor="sc-cron">cron 表达式</label>
         <input id="sc-cron" data-testid="schedule-cron" value={form.cron} onChange={(e) => set({ cron: e.target.value })} placeholder="0 2 * * *" maxLength={200} />
+        <span className="field-hint">触发时刻表，5 段 cron（分 时 日 月 星期），如 0 2 * * * 即每天 02:00</span>
         <label htmlFor="sc-timezone">时区</label>
         <select id="sc-timezone" data-testid="schedule-timezone" value={form.timezone} onChange={(e) => set({ timezone: e.target.value })}>
           <option value="">选择时区…</option>
@@ -167,8 +173,10 @@ export function SchedulesPage(): ReactElement {
             </option>
           ))}
         </select>
+        <span className="field-hint">cron 表达式按此时区解释（机器跨时区时注意核对）</span>
         <label htmlFor="sc-prompt">prompt 模板</label>
         <textarea id="sc-prompt" data-testid="schedule-prompt" value={form.prompt} onChange={(e) => set({ prompt: e.target.value })} rows={3} />
+        <span className="field-hint">触发时自动生成的任务内容，写入新任务描述交给 Agent 执行</span>
         <label htmlFor="sc-project">项目</label>
         <select id="sc-project" data-testid="schedule-project" value={form.projectId} onChange={(e) => set({ projectId: e.target.value })}>
           <option value="">选择项目…</option>
@@ -178,6 +186,7 @@ export function SchedulesPage(): ReactElement {
             </option>
           ))}
         </select>
+        <span className="field-hint">自动创建的任务归属的项目</span>
         <label htmlFor="sc-agent">Agent（可选）</label>
         <select id="sc-agent" data-testid="schedule-agent" value={form.agentId} onChange={(e) => set({ agentId: e.target.value })}>
           <option value="">不指定（等待认领）</option>
@@ -187,6 +196,7 @@ export function SchedulesPage(): ReactElement {
             </option>
           ))}
         </select>
+        <span className="field-hint">指定执行该任务的 Agent；不指定则任务进入待认领泳道等待本项目 Agent 认领</span>
         <div className="form-actions">
           <button type="button" onClick={closeForm}>
             <Icon name="x" />
