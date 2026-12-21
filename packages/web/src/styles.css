@@ -1440,14 +1440,15 @@ input[type='radio'] {
   color: var(--text);
 }
 
-.events-panel details {
+/* T-45 对话流：进度气泡内的工具组折叠块 */
+.event-tools details {
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 6px 10px;
   margin-top: 6px;
 }
-.events-panel summary {
+.event-tools summary {
   cursor: pointer;
   color: var(--muted);
 }
@@ -1463,29 +1464,30 @@ input[type='radio'] {
   font-size: 12px;
   margin: 6px 0 0;
 }
-.events-panel .event-text {
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 6px 10px;
+/* T-45 对话流：Agent 叙述气泡正文（对话排版，非等宽日志体） */
+.event-text .event-body {
   margin-top: 6px;
-}
-.events-panel .event-text .event-body {
-  margin-top: 0;
   font-family: inherit;
   font-size: 13px;
   white-space: pre-wrap;
 }
-.events-panel .event-note {
-  background: var(--panel);
-  border: 1px dashed var(--border);
-  border-radius: var(--radius);
-  padding: 4px 10px;
-  margin-top: 6px;
-}
-.events-panel .event-note .event-body {
+.event-note .event-body {
   margin-top: 0;
   color: var(--muted);
+}
+.conv-img {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+  margin-top: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  object-fit: contain;
+}
+/* 对话容器：限高内滚动，输入框常驻底部（对话形态） */
+.task-conversation .message-thread {
+  max-height: 52vh;
+  overflow-y: auto;
 }
 .tool-call {
   display: flex;

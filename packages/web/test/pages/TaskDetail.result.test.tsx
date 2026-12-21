@@ -35,7 +35,7 @@ describe('TaskDetailPage 成果聚焦', () => {
     const result = await screen.findByTestId('result-section');
     expect(result).toHaveTextContent('表单已对齐');
     expect(within(result).getByTestId('changed-files')).toHaveTextContent('x.ts');
-    const panel = screen.getByTestId('events-panel');
+    const panel = screen.getByTestId('message-thread');
     expect(result.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
@@ -64,7 +64,7 @@ describe('TaskDetailPage 成果聚焦', () => {
 
   it('执行中且无成果数据 → 不渲染成果区', async () => {
     renderDetail({ status: 'running', result_summary: null, diff_snapshot: null, commits_json: null });
-    await screen.findByTestId('events-panel');
+    await screen.findByTestId('message-thread');
     expect(screen.queryByTestId('result-section')).toBeNull();
   });
 });

@@ -137,8 +137,7 @@ describe('TaskDetailPage 任务操作', () => {
 });
 
 describe('TaskDetailPage 附件画廊', () => {
-  it('inline 图片（image/png）→ 缩略图 <img>（认证 blob objectURL），点击放大 → 灯箱', async () => {
-    const user = userEvent.setup();
+  it('inline 图片（image/png, kind=screenshot）→ 对话流我方气泡缩略图（认证 blob），画廊不重复展示', async () => {
     const png = artifact({ id: 300, filename: 'shot.png', mime_type: 'image/png', kind: 'screenshot' });
     const routes = routeTable({
       'GET /api/tasks/T-1': { body: { task: task({ public_id: 'T-1', status: 'done' }), messages: [], artifacts: [png] } },
@@ -158,12 +157,10 @@ describe('TaskDetailPage 附件画廊', () => {
     const img = await screen.findByTestId('artifact-img-300');
     expect(img).toHaveAttribute('src', 'blob:mock-object-url');
     expect(img).toHaveAttribute('alt', 'shot.png');
-    await user.click(img);
-    const lightbox = screen.getByTestId('lightbox');
-    expect(within(lightbox).getByRole('img')).toBeInTheDocument();
-    // 关闭按钮已移除（遮罩点击/Esc 关闭）：Esc 关闭灯箱
-    await user.keyboard('{Escape}');
-    await waitFor(() => expect(screen.queryByTestId('lightbox')).toBeNull());
+    // T-45：参考图进入对话流我方气泡（非交互，无灯箱）；灯箱交互由效果图区与画廊组件测试覆盖
+    expect(img.closest('.msg-user')).not.toBeNull();
+    expect(screen.queryByTestId('lightbox')).toBeNull();
+    expect(within(screen.getByTestId('artifacts-gallery')).getByText('暂无附件')).toBeInTheDocument();
   });
 
   it('attachment（application/pdf）→ 下载按钮，不渲染 <img>', async () => {

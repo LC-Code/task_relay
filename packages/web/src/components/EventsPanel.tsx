@@ -1,13 +1,83 @@
 import { useMemo, type ReactElement } from 'react';
+import { formatDateTime } from '../format';
 import type { NormalizedTaskEvent } from '../ws/useTaskEvents';
-import { groupLabel, summarizeProgress } from './progress';
+import { groupLabel, summarizeProgress, type ProgressGroup } from './progress';
+
+export interface ProgressBubbleProps {
+  group: ProgressGroup;
+  /** 气泡头部时间（分组首事件时间戳 ms）；缺失不渲染时间 */
+  at?: number;
+}
+
+/** 进度气泡头部时间：有限 ms 才渲染（+∞ 沉底条目无时间可显） */
+function timeLabel(at: number | undefined): string | undefined {
+  return at !== undefined && Number.isFinite(at) ? formatDateTime(new Date(at).toISOString()) : undefined;
+}
 
 /**
- * 实时进度流（聚焦视图）：统计行 + text 叙述段落 + 连续工具调用合并折叠组
- * （组内保留逐条 event-{seq} 行）+ status/gap note；tool_result 噪音折叠不展示。
+ * 单条进度气泡：text=Agent 叙述；tools=连续工具调用合并折叠组；note=状态/缺口居中注记。
+ * 内容一律纯文本渲染（禁 HTML passthrough，第三方安全审计 xss.tp 覆盖）。
+ * 页面不直接消费本组件与 EventsPanel：任务详情走 TaskConversation 对话流合并渲染，
+ * 二者保留作为进度气泡原语与第三方审计入口。
+ */
+export function ProgressBubble({ group, at }: ProgressBubbleProps): ReactElement {
+  const time = timeLabel(at);
+  if (group.kind === 'text') {
+    return (
+      <article className="msg msg-agent event event-text" data-testid={`event-${group.seq}`} data-author="agent">
+        <div className="msg-head">
+          <span className="msg-author">Agent</span>
+          {time ? <span className="msg-time">{time}</span> : null}
+        </div>
+        <div className="event-body">{group.text}</div>
+      </article>
+    );
+  }
+  if (group.kind === 'tools') {
+    return (
+      <div className="msg msg-agent event event-tools" data-author="agent">
+        <div className="msg-head">
+          <span className="msg-author">Agent</span>
+          {time ? <span className="msg-time">{time}</span> : null}
+        </div>
+        <details data-testid={`event-group-${group.seq}`}>
+          <summary data-testid="group-summary">{groupLabel(group.items)}</summary>
+          <div className="event-body">
+            {group.items.map((it) => (
+              <div key={it.seq} className="tool-call" data-testid={`event-${it.seq}`}>
+                <code>{it.tool}</code>
+                {it.target ? <span className="tool-target">{it.target}</span> : null}
+              </div>
+            ))}
+          </div>
+        </details>
+      </div>
+    );
+  }
+  return (
+    <article className="msg msg-system event event-note" data-testid={`event-${group.seq}`} data-author="system">
+      <div className="event-body">
+        {group.label}: {group.body}
+      </div>
+    </article>
+  );
+}
+
+/**
+ * 实时进度流（独立区块形态）：统计行 + 进度气泡序列。
+ * 页面已改走 TaskConversation 对话流（T-45）；本组件保留供第三方安全审计直接渲染（xss.tp），
+ * 其 section testid 为第三方断线重连审计（wsReconnect.tp）的 events-panel 契约。
  */
 export function EventsPanel({ events, loading, error }: { events: NormalizedTaskEvent[]; loading: boolean; error: string | null }): ReactElement {
   const view = useMemo(() => summarizeProgress(events), [events]);
+  const atOfSeq = useMemo(() => {
+    const map = new Map<number, number>();
+    for (const ev of events) {
+      const t = ev.createdAt ? Date.parse(ev.createdAt) : Number.NaN;
+      map.set(ev.seq, Number.isNaN(t) ? Number.POSITIVE_INFINITY : t);
+    }
+    return map;
+  }, [events]);
   const hasEvents = events.length > 0;
   return (
     <section className="events-panel" data-testid="events-panel" aria-label="实时进度">
@@ -24,37 +94,9 @@ export function EventsPanel({ events, loading, error }: { events: NormalizedTask
         </p>
       ) : null}
       {!loading && !error && hasEvents && view.groups.length === 0 ? <p className="empty">暂无可展示进度（过程事件已折叠）</p> : null}
-      {view.groups.map((g) => {
-        if (g.kind === 'text') {
-          return (
-            <article key={g.seq} className="event event-text" data-testid={`event-${g.seq}`}>
-              <div className="event-body">{g.text}</div>
-            </article>
-          );
-        }
-        if (g.kind === 'tools') {
-          return (
-            <details key={g.seq} className="event event-tools" data-testid={`event-group-${g.seq}`}>
-              <summary data-testid="group-summary">{groupLabel(g.items)}</summary>
-              <div className="event-body">
-                {g.items.map((it) => (
-                  <div key={it.seq} className="tool-call" data-testid={`event-${it.seq}`}>
-                    <code>{it.tool}</code>
-                    {it.target ? <span className="tool-target">{it.target}</span> : null}
-                  </div>
-                ))}
-              </div>
-            </details>
-          );
-        }
-        return (
-          <article key={g.seq} className="event event-note" data-testid={`event-${g.seq}`}>
-            <div className="event-body">
-              {g.label}: {g.body}
-            </div>
-          </article>
-        );
-      })}
+      {view.groups.map((g) => (
+        <ProgressBubble key={g.seq} group={g} at={atOfSeq.get(g.seq)} />
+      ))}
     </section>
   );
 }

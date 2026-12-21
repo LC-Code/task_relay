@@ -92,10 +92,14 @@ export function useTaskEvents(
       if (!isEventFrame(frame) || frame.task_id !== publicId) return;
       if (frame.seq <= maxSeqRef.current) return;
       maxSeqRef.current = frame.seq;
+      // 推送帧不带 created_at → 以到达时间作排序键（对话流按时间合并消息/进度时需要）
       setEvents((prev) =>
         prev.some((e) => e.seq === frame.seq)
           ? prev
-          : [...prev, { seq: frame.seq, type: frame.event_type, payload: frame.payload ?? {} }].sort((a, b) => a.seq - b.seq),
+          : [
+              ...prev,
+              { seq: frame.seq, type: frame.event_type, payload: frame.payload ?? {}, createdAt: new Date().toISOString() },
+            ].sort((a, b) => a.seq - b.seq),
       );
     });
   }, [store, publicId]);

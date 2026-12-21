@@ -9,8 +9,7 @@ import { useAuth } from '../state/auth';
 import { ArtifactsGallery, isInlineArtifact } from '../components/ArtifactsGallery';
 import { DiffCommitsPanel } from '../components/DiffCommitsPanel';
 import { EditTaskDialog } from '../components/EditTaskDialog';
-import { EventsPanel } from '../components/EventsPanel';
-import { MessageThread } from '../components/MessageThread';
+import { TaskConversation } from '../components/TaskConversation';
 import { NewTaskDialog } from '../components/NewTaskDialog';
 import { StatusTimeline } from '../components/StatusTimeline';
 import { TaskChain } from '../components/TaskChain';
@@ -51,7 +50,7 @@ export interface TaskDetailPageProps {
 }
 
 /**
- * 任务详情：消息线程（question 选项答复）+ 实时进度流 + 状态时间线 +
+ * 任务详情：对话流（question 选项答复 + 实时进度气泡 + 用户参考图气泡，T-45）+ 状态时间线 +
  * 效果图区（可视化验收回传）+ 附件画廊 + diff/commits + cancel/requeue/followup + WS 实时刷新/重连校准。
  */
 export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement {
@@ -119,9 +118,13 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
   const task = detail?.task ?? null;
   const terminal = task ? isTerminal(task.status) : false;
   const hasOutcome = task ? Boolean(task.result_summary || task.diff_snapshot || task.commits_json) : false;
-  // 效果图区：Agent 可视化验收回传（kind=effect 内联图）独立成区；用户参考图与其他产物仍走附件画廊
+  // 效果图区：Agent 可视化验收回传（kind=effect 内联图）独立成区；
+  // 用户参考图（kind=screenshot 内联图）进入对话流作我方气泡；其余产物走附件画廊
   const effectImages = detail ? detail.artifacts.filter((a) => a.kind === 'effect' && isInlineArtifact(a)) : [];
-  const otherArtifacts = detail ? detail.artifacts.filter((a) => !(a.kind === 'effect' && isInlineArtifact(a))) : [];
+  const referenceImages = detail ? detail.artifacts.filter((a) => a.kind === 'screenshot' && isInlineArtifact(a)) : [];
+  const otherArtifacts = detail
+    ? detail.artifacts.filter((a) => !((a.kind === 'effect' || a.kind === 'screenshot') && isInlineArtifact(a)))
+    : [];
 
   const handleAnswer = async (_m: Message, option: string): Promise<void> => {
     try {
@@ -322,9 +325,18 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
         />
       ) : null}
 
-      <MessageThread messages={detail.messages} terminal={terminal} onAnswer={handleAnswer} onSend={handleSend} />
+      <TaskConversation
+        messages={detail.messages}
+        events={events}
+        referenceImages={referenceImages}
+        client={client}
+        terminal={terminal}
+        loading={eventsLoading}
+        error={eventsError}
+        onAnswer={handleAnswer}
+        onSend={handleSend}
+      />
       <StatusTimeline messages={detail.messages} />
-      <EventsPanel events={events} loading={eventsLoading} error={eventsError} />
       <ArtifactsGallery artifacts={otherArtifacts} client={client} hint="任务执行产物与上传文件：点击缩略图预览、名称下载" />
 
       {editOpen ? (

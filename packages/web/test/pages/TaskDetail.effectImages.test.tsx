@@ -9,8 +9,8 @@ import { fakeApi, routeTable, type FakeRouteResult } from '../helpers/fakeApi';
 import { artifact, task } from '../helpers/fixtures';
 
 /**
- * 效果图区（可视化验收回传）：kind=effect 的内联图片独立成区（缩略图+灯箱），
- * 用户参考图（kind=screenshot）与其他产物仍留「附件」区；无效果图不渲染该区。
+ * 效果图区（可视化验收回传）：kind=effect 的内联图片独立成区（缩略图+灯箱）；
+ * 用户参考图（kind=screenshot）进入对话流（T-45），其他产物留「附件」区；无效果图不渲染该区。
  */
 
 const pngResponse = () => ({
@@ -48,16 +48,19 @@ describe('TaskDetailPage 效果图区（可视化验收回传）', () => {
     expect(within(lightbox).getByRole('img')).toBeInTheDocument();
   });
 
-  it('用户参考图（kind=screenshot）与其他产物留在「附件」区，不混入效果图区', async () => {
+  it('用户参考图（kind=screenshot）进入对话流，其他产物留「附件」区，不混入效果图区', async () => {
     const ref = artifact({ id: 311, filename: 'ref.png', kind: 'screenshot', mime_type: 'image/png' });
     const pdf = artifact({ id: 312, filename: 'report.pdf', kind: 'document', mime_type: 'application/pdf' });
     const effect = artifact({ id: 313, filename: 'ui.png', kind: 'effect', mime_type: 'image/png' });
     renderDetail([ref, pdf, effect]);
     const effectSection = await screen.findByRole('region', { name: /效果图/ });
     expect(await within(effectSection).findByAltText('ui.png')).toBeTruthy();
+    // T-45：参考图在对话流（我方气泡），附件区只留非截图产物
+    const convo = screen.getByRole('region', { name: '对话' });
+    expect(await within(convo).findByAltText('ref.png')).toBeTruthy();
     const attachSection = screen.getByRole('region', { name: '附件' });
+    expect(within(attachSection).queryByAltText('ref.png')).toBeNull();
     expect(within(attachSection).queryByAltText('ui.png')).toBeNull();
-    expect(await within(attachSection).findByAltText('ref.png')).toBeTruthy();
     expect(within(attachSection).getByTestId('artifact-download-312')).toBeTruthy();
   });
 

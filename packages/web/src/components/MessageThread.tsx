@@ -3,16 +3,6 @@ import { Icon } from './Icon';
 import { formatDateTime, parseJsonSafe } from '../format';
 import type { Message } from '../api/types';
 
-export interface MessageThreadProps {
-  messages: Message[];
-  /** 终止态（done/failed/cancelled）：禁写（后端 409 terminal_state 守卫） */
-  terminal: boolean;
-  /** question 选项点选答复：POST messages {content: option} */
-  onAnswer: (message: Message, option: string) => Promise<void>;
-  /** 普通发送：返回 true 表示成功（清空输入框） */
-  onSend: (content: string) => Promise<boolean>;
-}
-
 function optionsOf(message: Message): string[] {
   const parsed = parseJsonSafe<unknown[]>(message.options_json, null);
   return Array.isArray(parsed) ? parsed.filter((o): o is string => typeof o === 'string') : [];
@@ -24,7 +14,72 @@ function answeredOf(message: Message): { answered: boolean; answer?: string } {
   return { answered: meta?.answered === true, answer: meta?.answered_option ?? meta?.answer };
 }
 
-/** 任务消息线程：system/user/agent 气泡 + question 选项按钮 + 写入框（终止态禁用） */
+export interface MessageBubbleProps {
+  message: Message;
+  /** 终止态（done/failed/cancelled）：question 选项禁点 */
+  terminal: boolean;
+  /** 发送进行中：选项禁点（防并发答复） */
+  busy: boolean;
+  onAnswer: (message: Message, option: string) => Promise<void>;
+}
+
+/**
+ * 单条消息气泡：角色由 author_type 决定（我/Agent/系统）；question 含选项按钮/已答复标记。
+ * 内容一律纯文本渲染（禁 HTML passthrough，第三方安全审计 xss.tp 覆盖）。
+ * 页面不直接消费本组件与 MessageThread：任务详情走 TaskConversation 对话流合并渲染，
+ * 二者保留作为消息气泡原语与第三方审计入口。
+ */
+export function MessageBubble({ message, terminal, busy, onAnswer }: MessageBubbleProps): ReactElement {
+  const m = message;
+  const answered = answeredOf(m);
+  const options = optionsOf(m);
+  return (
+    <div className={`msg msg-${m.author_type} kind-${m.kind}`} data-testid={`msg-${m.id}`} data-author={m.author_type}>
+      <div className="msg-head">
+        <span className="msg-author">{m.author_type === 'system' ? '系统' : m.author_type === 'user' ? '我' : 'Agent'}</span>
+        <span className="msg-time">{formatDateTime(m.created_at)}</span>
+      </div>
+      <div className="msg-content">{m.content}</div>
+      {m.kind === 'question' ? (
+        <div className="msg-options">
+          {answered.answered ? (
+            <span className="answered-mark" data-testid={`answered-${m.id}`}>
+              已答复{answered.answer ? `：${answered.answer}` : ''}
+            </span>
+          ) : (
+            options.map((opt, i) => (
+              <button
+                key={`${m.id}-${i}`}
+                type="button"
+                data-testid={`qopt-${i}`}
+                disabled={terminal || busy}
+                onClick={() => void onAnswer(m, opt)}
+              >
+                {opt}
+              </button>
+            ))
+          )}
+          {options.length === 0 && !answered.answered ? <span className="hint">（等待输入答复）</span> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export interface MessageThreadProps {
+  messages: Message[];
+  /** 终止态（done/failed/cancelled）：禁写（后端 409 terminal_state 守卫） */
+  terminal: boolean;
+  /** question 选项点选答复：POST messages {content: option} */
+  onAnswer: (message: Message, option: string) => Promise<void>;
+  /** 普通发送：返回 true 表示成功（清空输入框） */
+  onSend: (content: string) => Promise<boolean>;
+}
+
+/**
+ * 消息线程（独立区块形态）：system/user/agent 气泡 + question 选项按钮 + 写入框（终止态禁用）。
+ * 页面已改走 TaskConversation 对话流（T-45）；本组件保留供第三方安全审计直接渲染（xss.tp）。
+ */
 export function MessageThread({ messages, terminal, onAnswer, onSend }: MessageThreadProps): ReactElement {
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
@@ -48,41 +103,9 @@ export function MessageThread({ messages, terminal, onAnswer, onSend }: MessageT
       <p className="field-hint">执行期间可发消息向 Agent 补充指令；Agent 提问时点选选项或在下方输入框答复</p>
       <div className="message-thread" data-testid="message-thread">
         {messages.length === 0 ? <p className="empty">暂无消息</p> : null}
-        {messages.map((m) => {
-          const answered = answeredOf(m);
-          const options = optionsOf(m);
-          return (
-            <div key={m.id} className={`msg msg-${m.author_type} kind-${m.kind}`} data-testid={`msg-${m.id}`} data-author={m.author_type}>
-              <div className="msg-head">
-                <span className="msg-author">{m.author_type === 'system' ? '系统' : m.author_type === 'user' ? '我' : 'Agent'}</span>
-                <span className="msg-time">{formatDateTime(m.created_at)}</span>
-              </div>
-              <div className="msg-content">{m.content}</div>
-              {m.kind === 'question' ? (
-                <div className="msg-options">
-                  {answered.answered ? (
-                    <span className="answered-mark" data-testid={`answered-${m.id}`}>
-                      已答复{answered.answer ? `：${answered.answer}` : ''}
-                    </span>
-                  ) : (
-                    options.map((opt, i) => (
-                      <button
-                        key={`${m.id}-${i}`}
-                        type="button"
-                        data-testid={`qopt-${i}`}
-                        disabled={terminal || busy}
-                        onClick={() => void onAnswer(m, opt)}
-                      >
-                        {opt}
-                      </button>
-                    ))
-                  )}
-                  {options.length === 0 && !answered.answered ? <span className="hint">（等待输入答复）</span> : null}
-                </div>
-              ) : null}
-            </div>
-          );
-        })}
+        {messages.map((m) => (
+          <MessageBubble key={m.id} message={m} terminal={terminal} busy={busy} onAnswer={onAnswer} />
+        ))}
       </div>
 
       {terminal ? (

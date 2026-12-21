@@ -59,7 +59,7 @@ function renderDetail(routes: FakeHandler, store: UserSocketStore | null = null)
   );
 }
 
-describe('TaskDetailPage 消息线程', () => {
+describe('TaskDetailPage 对话流（消息 + 实时进度）', () => {
   beforeEach(() => {
     MockWebSocket.reset();
   });
@@ -242,7 +242,7 @@ describe('TaskDetailPage 进度流/时间线/diff', () => {
         </AuthProvider>
       </SocketProvider>,
     );
-    const panel = await screen.findByTestId('events-panel');
+    const panel = await screen.findByTestId('message-thread');
     await waitFor(() => expect(within(panel).getByTestId('event-2')).toHaveTextContent('初始事件'));
 
     store.connect();

@@ -308,16 +308,16 @@ describe('任务详情分区说明', () => {
     });
   }
 
-  it('done 任务：成果区/进度区/消息线程有说明 + 动作按钮图例', async () => {
+  it('done 任务：成果区/对话流有说明 + 动作按钮图例', async () => {
     fakeApi(detailRoutes('done', { result_summary: '已完成全部工作' }));
     const { container } = renderWith(<TaskDetailPage publicId="T-1" />);
     await waitFor(() => expect(screen.getByTestId('result-section')).toBeInTheDocument());
     // 成果区说明
     expect(within(screen.getByTestId('result-section')).getByText(/回传的成果/)).toBeInTheDocument();
-    // 实时进度区说明
-    expect(container.querySelector('.events-panel .field-hint')).toBeInTheDocument();
-    // 消息线程：可见标题 + 说明
-    expect(screen.getByText('消息线程')).toBeInTheDocument();
+    // 对话流区说明
+    expect(container.querySelector('.task-conversation .field-hint')).toBeInTheDocument();
+    // 对话流：可见标题 + 说明
+    expect(screen.getByText('对话')).toBeInTheDocument();
     expect(hintIncludes(container, '补充指令')).toBe(true);
     // 动作图例：done → 归档/接续
     const legend = container.querySelector('.detail-actions-hint');
