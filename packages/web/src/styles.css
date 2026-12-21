@@ -829,7 +829,8 @@ input[type='radio'] {
    标题行（色点+名称+分隔线）与便签构成「板 → 贴」两层结构，便签在视觉上归属其分类 */
 .board-project-group {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  /* 便签加宽（T-46）：项目/Agent 名单行不折行，minmax 下限放宽到 210px */
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
   gap: 10px 8px;
   align-items: start;
   padding: 8px 10px 12px;
@@ -923,22 +924,9 @@ input[type='radio'] {
 .task-note .task-meta {
   color: #334155;
 }
-.task-note .priority {
-  border-color: #0f172a33;
-  color: #0f172a;
-  background: #ffffff77;
-}
 .task-note .mark {
   background: #0f172a1a;
   color: #0f172a;
-}
-/* 接续链下级标记（绿调，与上任务「接续」标记区分）：下级编号为容器内 child chips，悬停显下级标题 */
-.task-note .mark-children {
-  background: #14532d1f;
-  color: #14532d;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
 }
 /* 便签链接层：整卡可点进详情（按钮动作行是其兄弟节点，避免嵌套交互元素） */
 .task-note-body {
@@ -946,12 +934,70 @@ input[type='radio'] {
   color: inherit;
   text-decoration: none;
 }
-/* 便签动作行（编辑=待认领 / 归档=终止态）：右排小按钮，半透明贴纸质感 */
+/* 便签归属行（T-46）：项目 / Agent 各占一行——键淡色、值单行省略防撑破便签 */
+.task-note .task-line {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  min-width: 0;
+  margin-top: 3px;
+  font-size: 11px;
+  color: #334155;
+}
+.task-line-key {
+  flex: 0 0 auto;
+  opacity: 0.65;
+}
+.task-line-val {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 接续链行（T-46）：「接续链 T-根 → … → T-本 → T-下级」单行省略；当前节点加粗下划线 */
+.task-note .task-chainline {
+  margin-top: 4px;
+  font-size: 11px;
+  color: #334155;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chainline-current {
+  font-weight: 700;
+  text-decoration: underline;
+}
+.chainline-kids {
+  color: #14532d;
+}
+/* 时间口径标签（T-46）：右浮于标记行（未认领 / 耗时 / 已进行） */
+.task-note .task-time {
+  margin-left: auto;
+  color: #334155;
+}
+/* 便签动作行（编辑=待认领 / 归档=终止态）：右排小按钮，半透明贴纸质感；
+   默认隐藏（占位不跳版），悬停/键盘聚焦便签时浮现（T-46）；触屏无悬停则常显 */
 .task-note-actions {
   display: flex;
   justify-content: flex-end;
   gap: 6px;
   margin-top: 8px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+@media (hover: hover) {
+  .task-note:hover .task-note-actions,
+  .task-note:focus-within .task-note-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+@media (hover: none) {
+  .task-note-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 .task-note-actions button {
   font-size: 11px;
@@ -1006,25 +1052,6 @@ input[type='radio'] {
   align-items: center;
 }
 
-.priority {
-  font-size: 12px;
-  padding: 1px 8px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-}
-.priority-low {
-  color: var(--muted);
-}
-.priority-medium {
-  color: var(--accent);
-}
-.priority-high {
-  color: var(--warn);
-}
-.priority-urgent {
-  color: var(--danger);
-  border-color: var(--danger);
-}
 
 .mark {
   font-size: 11px;

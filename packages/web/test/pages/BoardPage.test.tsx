@@ -93,7 +93,7 @@ describe('BoardPage 泳道映射', () => {
     expect(screen.getByTestId('board-group-orphan').style.getPropertyValue('--group-color')).toBe('#64748b');
   });
 
-  it('卡片字段：public_id/title/agent/priority/接续链/自动提交标记', async () => {
+  it('卡片字段：public_id/title/项目行/Agent 行/时间口径/自动提交标记；优先级不上卡面（颜色区分）', async () => {
     const tasks = [
       task({
         public_id: 'T-9',
@@ -103,6 +103,7 @@ describe('BoardPage 泳道映射', () => {
         priority: 'urgent',
         followup_of: 5,
         auto_commit_push: 1,
+        created_at: '2026-12-18T01:00:00.000Z',
         started_at: '2026-12-18T01:00:00.000Z',
       }),
     ];
@@ -110,51 +111,59 @@ describe('BoardPage 泳道映射', () => {
     const card = await screen.findByTestId('task-T-9');
     expect(card).toHaveTextContent('T-9');
     expect(card).toHaveTextContent('带标记任务');
-    expect(card).toHaveTextContent('agent-one');
-    expect(card).toHaveTextContent('紧急');
-    expect(within(card).getByTestId('followup-mark')).toBeInTheDocument();
+    // T-46：项目/Agent 各占一行（项目名解析自项目列表；悬空 Agent 回退「未指派」语义见下例）
+    expect(within(card).getByTestId('card-project')).toHaveTextContent('proj-a');
+    expect(within(card).getByTestId('card-agent')).toHaveTextContent('agent-one');
+    // 优先级徽章不再上卡面（note-p-urgent 纸色仍承载优先级语义）
+    expect(card.querySelector('.priority')).toBeNull();
+    expect(card.className).toContain('note-p-urgent');
     expect(within(card).getByTestId('autocommit-mark')).toBeInTheDocument();
+    // 时间口径：执行中=已进行（created_at → now，卡面 now 为渲染时刻，仅断言口径前缀）
+    expect(within(card).getByTestId('card-time')).toHaveTextContent('已进行');
   });
 
-  it('接续链编号：卡片展示上任务编号与下级任务编号（含分支 fan-out）', async () => {
+  it('卡片字段：待认领卡时间=未认领时长；Agent 未指派回退', async () => {
+    renderBoard(boardRoutes([task({ public_id: 'T-1', status: 'pending', project_id: 2, created_at: '2026-12-18T01:00:00.000Z' })]));
+    const card = await screen.findByTestId('task-T-1');
+    expect(within(card).getByTestId('card-time')).toHaveTextContent('未认领');
+    expect(within(card).getByTestId('card-project')).toHaveTextContent('proj-b');
+    expect(within(card).getByTestId('card-agent')).toHaveTextContent('未指派');
+  });
+
+  it('接续链：单行链描述上下级谱系（根 → … → 当前 → 下级分支并列）', async () => {
     const tasks = [
       task({ id: 1, public_id: 'T-1', title: '源任务', status: 'done', project_id: 1 }),
       task({ id: 2, public_id: 'T-2', title: '接续一', status: 'running', project_id: 1, followup_of: 1 }),
       task({ id: 3, public_id: 'T-3', title: '分支甲', status: 'pending', project_id: 1, followup_of: 2 }),
       task({ id: 4, public_id: 'T-4', title: '分支乙', status: 'pending', project_id: 1, followup_of: 2 }),
+      task({ id: 5, public_id: 'T-5', title: '独立任务', status: 'done', project_id: 1 }),
     ];
     renderBoard(boardRoutes(tasks));
     await screen.findByTestId('task-T-4');
 
-    // T-2：上任务编号可解析 → 「接续 T-1」；下级 T-3/T-4 分支各编号
-    const card2 = screen.getByTestId('task-T-2');
-    expect(within(card2).getByTestId('followup-mark')).toHaveTextContent('接续 T-1');
-    const kids2 = within(card2).getByTestId('followup-children');
-    expect(within(kids2).getByTestId('followup-child-T-3')).toHaveTextContent('T-3');
-    expect(within(kids2).getByTestId('followup-child-T-4')).toHaveTextContent('T-4');
+    // T-2：链头 T-1 → 当前 T-2 → 下级分支 T-3、T-4
+    expect(within(screen.getByTestId('task-T-2')).getByTestId('followup-chain')).toHaveTextContent('接续链 T-1 → T-2 → T-3、T-4');
 
-    // T-1：链头无上任务（无接续标记）但有下级 T-2
-    const card1 = screen.getByTestId('task-T-1');
-    expect(within(card1).queryByTestId('followup-mark')).not.toBeInTheDocument();
-    expect(within(card1).getByTestId('followup-children')).toHaveTextContent('T-2');
-    expect(within(card1).getByTestId('followup-child-T-2')).toBeInTheDocument();
+    // T-1：链头无上任务 → 链仅当前 + 下级 T-2
+    expect(within(screen.getByTestId('task-T-1')).getByTestId('followup-chain')).toHaveTextContent('接续链 T-1 → T-2');
 
-    // T-3：叶子 → 接续 T-2、无下级标记
-    const card3 = screen.getByTestId('task-T-3');
-    expect(within(card3).getByTestId('followup-mark')).toHaveTextContent('接续 T-2');
-    expect(within(card3).queryByTestId('followup-children')).not.toBeInTheDocument();
+    // T-3：叶子 → 全链回溯 T-1 → T-2 → T-3（当前加粗下划线）
+    const chain3 = within(screen.getByTestId('task-T-3')).getByTestId('followup-chain');
+    expect(chain3).toHaveTextContent('接续链 T-1 → T-2 → T-3');
+    expect(chain3.querySelector('.chainline-current')).toHaveTextContent('T-3');
+
+    // 无谱系任务（无 followup_of 且无下级）不渲染链行
+    expect(screen.getByTestId('task-T-5').querySelector('.task-chainline')).toBeNull();
   });
 
-  it('接续链编号：上任务悬空（已归档脱板等不在列表）→ 回退泛化「接续」标记', async () => {
+  it('接续链：上任务悬空（已归档脱板等不在列表）→ 链仅含当前编号', async () => {
     const tasks = [task({ id: 2, public_id: 'T-2', title: '接续', status: 'pending', project_id: 1, followup_of: 99 })];
     renderBoard(boardRoutes(tasks));
     const card = await screen.findByTestId('task-T-2');
-    // 泛化标记文本恰为「接续」（非「接续 T-x」具体化形式）
-    expect(within(card).getByTestId('followup-mark')).toHaveTextContent(/^接续$/);
-    expect(within(card).queryByTestId('followup-children')).not.toBeInTheDocument();
+    expect(within(card).getByTestId('followup-chain')).toHaveTextContent('接续链 T-2');
   });
 
-  it('接续链编号：WS task.created 推送的接续任务即时入链（上任务解析 + 源卡下级标记）', async () => {
+  it('接续链：WS task.created 推送的接续任务即时入链（新卡回溯 + 源卡链尾追加）', async () => {
     const store = makeTestStore();
     renderBoard(boardRoutes([task({ id: 1, public_id: 'T-1', title: '源任务', status: 'done', project_id: 1 })]), store);
     await screen.findByTestId('task-T-1');
@@ -165,10 +174,10 @@ describe('BoardPage 泳道映射', () => {
       type: 'task.created',
       task: task({ id: 2, public_id: 'T-2', title: '实时接续', status: 'pending', project_id: 1, followup_of: 1 }),
     });
-    await waitFor(() => expect(screen.getByTestId('followup-child-T-2')).toBeInTheDocument());
-    // 新卡上任务编号解析自已在板列表；源卡 T-1 追加下级标记
-    expect(within(screen.getByTestId('task-T-2')).getByTestId('followup-mark')).toHaveTextContent('接续 T-1');
-    expect(within(screen.getByTestId('task-T-1')).getByTestId('followup-children')).toHaveTextContent('T-2');
+    await waitFor(() => expect(screen.getAllByTestId('followup-chain')).toHaveLength(2));
+    // 新卡回溯上任务编号自已在板列表；源卡 T-1 链尾追加下级 T-2
+    expect(within(screen.getByTestId('task-T-2')).getByTestId('followup-chain')).toHaveTextContent('接续链 T-1 → T-2');
+    expect(within(screen.getByTestId('task-T-1')).getByTestId('followup-chain')).toHaveTextContent('接续链 T-1 → T-2');
     store.disconnect();
   });
 

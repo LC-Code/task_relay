@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatBytes, formatDateTime, formatDuration, formatTaskElapsed, parseJsonSafe } from '../src/format';
+import { formatBytes, formatDateTime, formatDuration, parseJsonSafe, taskTimeInfo } from '../src/format';
 import { task } from './helpers/fixtures';
 
 describe('formatDuration', () => {
@@ -20,28 +20,33 @@ describe('formatDuration', () => {
   });
 });
 
-describe('formatTaskElapsed', () => {
+describe('taskTimeInfo', () => {
   const now = Date.parse('2026-12-18T02:00:00.000Z');
 
-  it('running：started_at → now', () => {
-    const t = task({ status: 'running', started_at: '2026-12-18T01:00:30.000Z' });
-    expect(formatTaskElapsed(t, now)).toBe('59m 30s');
-  });
-  it('终态：started_at → finished_at', () => {
-    const t = task({ status: 'done', started_at: '2026-12-18T01:00:00.000Z', finished_at: '2026-12-18T01:10:00.000Z' });
-    expect(formatTaskElapsed(t, now)).toBe('10m 0s');
-  });
-  it('未开始：created_at → now（排队时长）', () => {
+  it('pending：created_at → now = 未认领时长', () => {
     const t = task({ status: 'pending', created_at: '2026-12-18T01:59:00.000Z' });
-    expect(formatTaskElapsed(t, now)).toBe('1m 0s');
+    expect(taskTimeInfo(t, now)).toMatchObject({ label: '未认领', value: '1m 0s' });
   });
-  it('started_at 缺失但 finished_at 存在时回退 assigned_at', () => {
+  it('终态：created_at → finished_at = 创建→完成耗时（与 started_at 无关）', () => {
     const t = task({
       status: 'done',
-      assigned_at: '2026-12-18T01:00:00.000Z',
-      finished_at: '2026-12-18T01:05:00.000Z',
+      created_at: '2026-12-18T01:00:00.000Z',
+      started_at: '2026-12-18T01:08:00.000Z',
+      finished_at: '2026-12-18T01:10:00.000Z',
     });
-    expect(formatTaskElapsed(t, now)).toBe('5m 0s');
+    expect(taskTimeInfo(t, now)).toMatchObject({ label: '耗时', value: '10m 0s' });
+  });
+  it('终态 finished_at 缺失回退 now', () => {
+    const t = task({ status: 'failed', created_at: '2026-12-18T01:50:00.000Z' });
+    expect(taskTimeInfo(t, now)).toMatchObject({ label: '耗时', value: '10m 0s' });
+  });
+  it('进行中：created_at → now = 已进行时长', () => {
+    const t = task({ status: 'running', created_at: '2026-12-18T01:50:00.000Z', started_at: '2026-12-18T01:58:00.000Z' });
+    expect(taskTimeInfo(t, now)).toMatchObject({ label: '已进行', value: '10m 0s' });
+  });
+  it('created_at 缺失 → 值回退 "—"', () => {
+    const t = task({ status: 'pending', created_at: 'not-a-date' });
+    expect(taskTimeInfo(t, now).value).toBe('—');
   });
 });
 

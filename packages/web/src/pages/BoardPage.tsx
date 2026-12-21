@@ -99,17 +99,23 @@ export function BoardPage({ selectedProjectId = null }: BoardPageProps): ReactEl
     [projects, selectedProjectId],
   );
 
+  /** 所属项目名解析（便签项目行用）：项目列表缺失或悬空引用 → null（卡面回退「未归类」） */
+  const projectName = useCallback(
+    (projectId: number): string | null => (projects ?? []).find((p) => p.id === projectId)?.name ?? null,
+    [projects],
+  );
+
   /**
-   * 接续链索引（从在板列表派生，免 Hub 协议改动）：内部 id → public 编号（上任务解析用）、
-   * 父内部 id → 直接下级列表（下级编号 chips 用）。WS 增量帧（task.created）入 state 后自动重算；
-   * 行数据可能缺 followup_of（部分帧）→ `?? null` 容错；悬空/跨项目引用解析不到 → 卡面回退泛化标记。
+   * 接续链索引（从在板列表派生，免 Hub 协议改动）：内部 id → 任务行（祖先回溯用）、
+   * 父内部 id → 直接下级列表（链尾下级用）。WS 增量帧（task.created）入 state 后自动重算；
+   * 行数据可能缺 followup_of（部分帧）→ `?? null` 容错；悬空/跨项目引用解析不到 → 链仅含当前。
    */
   const chainIndex = useMemo(() => {
     const list = tasks ?? [];
-    const publicIdById = new Map<number, string>();
+    const taskById = new Map<number, Task>();
     const childrenByParentId = new Map<number, Task[]>();
     for (const t of list) {
-      publicIdById.set(t.id, t.public_id);
+      taskById.set(t.id, t);
       const parentId = t.followup_of ?? null;
       if (parentId !== null) {
         const sibs = childrenByParentId.get(parentId);
@@ -118,8 +124,26 @@ export function BoardPage({ selectedProjectId = null }: BoardPageProps): ReactEl
       }
     }
     for (const sibs of childrenByParentId.values()) sibs.sort((a, b) => a.id - b.id);
-    return { publicIdById, childrenByParentId };
+    return { taskById, childrenByParentId };
   }, [tasks]);
+
+  /** 接续链·根→当前编号序列（含当前）：沿 followup_of 回溯上溯，环引用/悬空即止 */
+  const chainPathOf = useCallback(
+    (t: Task): string[] => {
+      const path: string[] = [t.public_id];
+      const seen = new Set<number>([t.id]);
+      let cur: Task | undefined = t;
+      while (cur?.followup_of != null) {
+        const parent = chainIndex.taskById.get(cur.followup_of);
+        if (!parent || seen.has(parent.id)) break;
+        seen.add(parent.id);
+        path.unshift(parent.public_id);
+        cur = parent;
+      }
+      return path;
+    },
+    [chainIndex],
+  );
 
   /** 归档便签任务：成功后脱板（看板列表缺省排除归档 = 归档区语义）；already_archived 幂等同效 */
   const handleArchive = useCallback(
@@ -165,7 +189,8 @@ export function BoardPage({ selectedProjectId = null }: BoardPageProps): ReactEl
       {/* 页面级模块说明（T-40）：看板结构与数据读法，帮陌生用户上手 */}
       <p className="page-desc" data-testid="board-page-desc">
         看板按任务生命周期组织：每条横带是一个状态泳道（自上而下：待认领 → 执行中 → 待确认 → 交付 → 终止），
-        便签按项目分类板分组（顶边色条=项目色）、颜色代表优先级。点击便签查看任务详情。
+        便签按项目分类板分组（顶边色条=项目色）、颜色代表优先级；便签上标有所属项目/Agent 与接续链谱系，
+        时间口径：待认领=未认领时长、终态=创建→完成耗时。悬停便签浮现编辑/归档按钮，点击便签查看任务详情。
       </p>
       {error ? (
         <p role="alert" className="form-error">
@@ -219,8 +244,9 @@ export function BoardPage({ selectedProjectId = null }: BoardPageProps): ReactEl
                       <TaskCard
                         key={t.public_id}
                         task={t}
+                        projectName={projectName(t.project_id)}
                         agentName={agentName(t.agent_id)}
-                        parentPublicId={t.followup_of == null ? null : (chainIndex.publicIdById.get(t.followup_of) ?? null)}
+                        chainPath={chainPathOf(t)}
                         childTasks={chainIndex.childrenByParentId.get(t.id)}
                         onEdit={setEditing}
                         onArchive={(task) => void handleArchive(task)}
