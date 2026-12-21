@@ -152,6 +152,11 @@ describe('NewTaskDialog', () => {
     expect(calls).toHaveLength(0);
   });
 
+  it('新建模式不抢占焦点（描述框保持未聚焦，聚焦定位仅接续模式）', () => {
+    renderDialog();
+    expect(document.activeElement).not.toBe(screen.getByLabelText('描述'));
+  });
+
   it('创建失败（400）→ 显示错误信息', async () => {
     const user = userEvent.setup();
     fakeApi((call) => (call.path === '/api/tasks' ? { status: 400, body: { error: 'invalid_request' } } : { status: 404 }));
@@ -183,10 +188,12 @@ describe('NewTaskDialog 接续模式', () => {
     return { created, calls };
   }
 
-  it('表单与新建一致 + 描述预填源标号/标题/工作内容；项目与接续引用锁定', () => {
+  it('表单与新建一致 + 描述预填源标号/标题/工作内容 + 末尾【本次要做】标签；项目与接续引用锁定', () => {
     renderFollowup();
     expect(screen.getByTestId('followup-dialog')).toBeInTheDocument();
-    expect(screen.getByLabelText('描述')).toHaveValue('【源任务】T-1\n【任务标题】看板优化\n【工作内容】\n调整泳道布局');
+    expect(screen.getByLabelText('描述')).toHaveValue(
+      '【源任务】T-1\n【任务标题】看板优化\n【工作内容】\n调整泳道布局\n\n【本次要做】',
+    );
     const projectSelect = screen.getByLabelText('项目');
     expect(projectSelect).toBeDisabled();
     expect(projectSelect).toHaveValue('1');
@@ -209,7 +216,7 @@ describe('NewTaskDialog 接续模式', () => {
         followupSource={{ publicId: 'T-1', title: 't', description: null, projectId: 1 }}
       />,
     );
-    expect(screen.getByLabelText('描述')).toHaveValue('【源任务】T-1\n【任务标题】t');
+    expect(screen.getByLabelText('描述')).toHaveValue('【源任务】T-1\n【任务标题】t\n\n【本次要做】');
   });
 
   it('提交 → POST /api/tasks 含 followup_of=源编号 + 锁定项目；按钮文案「创建接续」', async () => {
@@ -223,10 +230,27 @@ describe('NewTaskDialog 接续模式', () => {
     expect(calls.find((c) => c.path === '/api/tasks')?.body).toEqual({
       project_id: 1,
       title: '继续优化',
-      description: '【源任务】T-1\n【任务标题】看板优化\n【工作内容】\n调整泳道布局',
+      description: '【源任务】T-1\n【任务标题】看板优化\n【工作内容】\n调整泳道布局\n\n【本次要做】',
       auto_commit_push: false,
       followup_of: 'T-1',
     });
     await waitFor(() => expect(created).toEqual(['T-2']));
+  });
+
+  it('打开即聚焦描述框、光标落在末尾（【本次要做】标签后）', () => {
+    renderFollowup();
+    const textarea = screen.getByLabelText('描述') as HTMLTextAreaElement;
+    expect(document.activeElement).toBe(textarea);
+    expect(textarea.value.endsWith('\n\n【本次要做】')).toBe(true);
+    expect(textarea.selectionStart).toBe(textarea.value.length);
+    expect(textarea.selectionEnd).toBe(textarea.value.length);
+  });
+
+  it('聚焦状态下直接键入 → 接续描述追加在【本次要做】标签之后', async () => {
+    const user = userEvent.setup();
+    renderFollowup();
+    await user.keyboard('修复登录 bug');
+    const textarea = screen.getByLabelText('描述') as HTMLTextAreaElement;
+    expect(textarea.value).toBe('【源任务】T-1\n【任务标题】看板优化\n【工作内容】\n调整泳道布局\n\n【本次要做】修复登录 bug');
   });
 });

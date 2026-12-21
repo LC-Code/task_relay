@@ -27,11 +27,13 @@ export interface FollowupSourceInfo {
   projectId: number;
 }
 
-/** 接续模式描述预填：源任务标号 + 任务标题 + 工作内容（源描述；源无描述时省略工作内容块） */
+/** 接续模式描述预填：源任务标号 + 任务标题 + 工作内容（源描述；源无描述时省略工作内容块）
+ *  + 末尾【本次要做】标签（与 assign prompt 正文块同词；光标定位于标签后，可直接键入接续描述） */
 export function buildFollowupDescription(source: FollowupSourceInfo): string {
   const lines = [`【源任务】${source.publicId}`, `【任务标题】${source.title}`];
   const body = source.description?.trim();
   if (body) lines.push('【工作内容】', body);
+  lines.push('', '【本次要做】');
   return lines.join('\n');
 }
 
@@ -47,7 +49,8 @@ interface DialogImage {
  * 图片：Ctrl+V 粘贴 / 文件选择 → POST /api/uploads 预上传 → 建任务时 image_ids 转写为附件。
  * 优先级：分段按钮行（替代下拉）；timeout/预算不进表单（Agent 机器级配置缺省兜底）。
  * 接续模式（followupSource）：复用同一表单——项目锁定源项目、接续引用锁定源编号、
- * 描述预填源任务标号/标题/工作内容（buildFollowupDescription）；提交仍走 createTask(followup_of)。
+ * 描述预填源任务标号/标题/工作内容 + 末尾【本次要做】标签（buildFollowupDescription），
+ * 打开即聚焦描述框且光标在标签后——可直接键入接续描述；提交仍走 createTask(followup_of)。
  */
 export function NewTaskDialog({ projects, onClose, onCreated, client, followupSource }: NewTaskDialogProps): ReactElement {
   const api = client ?? getDefaultClient();
@@ -64,8 +67,23 @@ export function NewTaskDialog({ projects, onClose, onCreated, client, followupSo
   const [serverError, setServerError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const descriptionRef = useRef<HTMLTextAreaElement>(null);
   const imagesRef = useRef<DialogImage[]>([]);
   imagesRef.current = images;
+
+  // 接续模式：打开即聚焦描述框、光标置于末尾（【本次要做】标签后）——可直接键入接续描述。
+  // 同时滚到文本框底部：程序化 setSelectionRange 不会触发浏览器自动滚动，不显式 scrollTop
+  // 则打开瞬间视图停在预填开头、标签不可见。
+  // 有意空依赖（仅挂载时定位一次）：TaskDetailPage 收到 WS 推送重渲染会重建 followupSource 对象，
+  // 若依赖该对象会把光标反复拉回末尾、打断用户输入。
+  useEffect(() => {
+    if (followupSource === undefined) return;
+    const el = descriptionRef.current;
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+    el.scrollTop = el.scrollHeight;
+  }, []);
 
   // 卸载时回收全部 object URL（removeImage 单独回收）
   useEffect(
@@ -188,7 +206,15 @@ export function NewTaskDialog({ projects, onClose, onCreated, client, followupSo
         <input id="nt-title" data-testid="task-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={500} />
 
         <label htmlFor="nt-description">描述</label>
-        <textarea id="nt-description" data-testid="task-description" value={description} onChange={(e) => setDescription(e.target.value)} rows={4} placeholder="支持 Ctrl+V 粘贴截图" />
+        <textarea
+          id="nt-description"
+          ref={descriptionRef}
+          data-testid="task-description"
+          value={description}
+          onChange={(e) => setDescription(e.target.value)}
+          rows={4}
+          placeholder="支持 Ctrl+V 粘贴截图"
+        />
 
         <span className="field-label" id="nt-priority-label">
           优先级

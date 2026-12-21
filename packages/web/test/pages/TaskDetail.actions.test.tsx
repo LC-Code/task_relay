@@ -76,7 +76,7 @@ describe('TaskDetailPage 任务操作', () => {
     await waitFor(() => expect(calls.some((c) => c.path === '/api/tasks/T-1/requeue')).toBe(true));
   });
 
-  it('followup → 接续表单预填源上下文（标号/标题/工作内容）→ POST /api/tasks(followup_of) 并跳转', async () => {
+  it('followup → 接续表单预填源上下文（标号/标题/工作内容 + 末尾【本次要做】标签）→ POST /api/tasks(followup_of) 并跳转', async () => {
     const user = userEvent.setup();
     const routes = baseRoutes({
       task: { status: 'done', description: '修登录 bug' },
@@ -85,8 +85,10 @@ describe('TaskDetailPage 任务操作', () => {
     const { calls } = renderDetail(routes);
     await user.click(await screen.findByTestId('followup-task'));
     const dialog = await screen.findByTestId('followup-dialog');
-    // 表单与新建任务一致；描述预填源任务标号/标题/工作内容；项目与接续引用锁定
-    expect(within(dialog).getByTestId('task-description')).toHaveValue('【源任务】T-1\n【任务标题】示例任务\n【工作内容】\n修登录 bug');
+    // 表单与新建任务一致；描述预填源任务标号/标题/工作内容 + 末尾【本次要做】标签（光标已定位标签后）；项目与接续引用锁定
+    expect(within(dialog).getByTestId('task-description')).toHaveValue(
+      '【源任务】T-1\n【任务标题】示例任务\n【工作内容】\n修登录 bug\n\n【本次要做】',
+    );
     expect(within(dialog).getByTestId('task-project')).toBeDisabled();
     expect(within(dialog).getByTestId('task-followup')).toHaveValue('T-1');
     await user.type(within(dialog).getByTestId('task-title'), '继续修 bug');
