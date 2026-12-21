@@ -45,9 +45,10 @@ RUN npm ci --omit=dev --workspace @taskrelay/shared --workspace @taskrelay/hub -
 # runtime：node slim + Debian nginx；node 用户运行；对外仅 8082
 # ---------------------------------------------------------------------------
 FROM node:24-bookworm-slim AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends nginx && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends nginx tzdata && ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-ENV NODE_ENV=production HUB_DATA_DIR=/data
+# 时区固化 Asia/Shanghai：TZ 由 node（ICU）与 nginx（glibc）读取，容器内时间戳统一东八区
+ENV TZ=Asia/Shanghai NODE_ENV=production HUB_DATA_DIR=/data
 
 COPY --from=builder /app/package.json ./
 COPY --from=proddeps /app/node_modules ./node_modules

@@ -11,6 +11,9 @@ COPY packages/web packages/web
 RUN npm run build -w @taskrelay/shared && npm run build -w @taskrelay/web
 
 FROM nginx:alpine AS runtime
+# 时区固化 Asia/Shanghai：alpine 需 apk 装 tzdata；影响 nginx access log 时间戳
+RUN apk add --no-cache tzdata && ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime
+ENV TZ=Asia/Shanghai
 COPY deploy/nginx/web.conf /etc/nginx/conf.d/default.conf
 COPY --from=builder /app/packages/web/dist /usr/share/nginx/html
 EXPOSE 80
