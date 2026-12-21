@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import { canCancel, canTransition, INLINE_PREVIEW_MIMES, isTerminal, type Priority, type TaskStatus } from '@taskrelay/shared';
+import { canCancel, canTransition, INLINE_PREVIEW_MIMES, isTerminal, PRIORITIES, type Priority, type TaskStatus } from '@taskrelay/shared';
 import {
   assignTask,
   createTask,
@@ -199,7 +199,13 @@ export function buildAssignPrompt(db: Database.Database, task: TaskRow): string 
   return `${base}\n\n${DISCIPLINE_BLOCK}\n\n${VISUAL_ACCEPTANCE_BLOCK}`;
 }
 
-/** 并发派发：agent 的 assigned+running 计数 < max_concurrency 时派最旧 pending（同项目）；
+/** 派发优先级排序 SQL 片段：urgent 最高；序由 shared PRIORITIES 派生（单一事实源），越靠前 rank 越小 */
+const PRIORITY_ORDER_SQL = `CASE priority ${PRIORITIES.map(
+  (p, i) => `WHEN '${p}' THEN ${PRIORITIES.length - 1 - i}`,
+).join(' ')} ELSE ${PRIORITIES.length - 1} END`;
+
+/** 并发派发：agent 的 assigned+running 计数 < max_concurrency 时按优先级派发 pending（同项目）；
+ *  优先级降序（urgent > high > medium > low）、同优先级按创建序 FIFO；
  *  exclude：对账"待终态确认"的任务 id 集合（completed_pending 申报未 flush 前禁派） */
 export function dispatchNext(db: Database.Database, agentId: number, exclude: ReadonlySet<string> = new Set()): AssignPayload | null {
   const agent = getAgentById(db, agentId);
@@ -209,7 +215,10 @@ export function dispatchNext(db: Database.Database, agentId: number, exclude: Re
     .get(agentId) as { n: number };
   if (active.n >= agent.max_concurrency) return null;
   const candidates = db
-    .prepare("SELECT * FROM tasks WHERE project_id = ? AND status = 'pending' AND archived_at IS NULL ORDER BY id ASC LIMIT 20")
+    .prepare(
+      `SELECT * FROM tasks WHERE project_id = ? AND status = 'pending' AND archived_at IS NULL
+       ORDER BY ${PRIORITY_ORDER_SQL}, id ASC LIMIT 20`,
+    )
     .all(agent.project_id) as TaskRow[];
   const next = candidates.find((t) => !exclude.has(t.public_id));
   if (!next) return null;
