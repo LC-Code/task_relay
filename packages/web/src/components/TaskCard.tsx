@@ -8,6 +8,10 @@ export interface TaskCardProps {
   task: Task;
   agentName?: string | null;
   now?: number;
+  /** 接续链·上任务（BoardPage 从看板列表派生注入）：可解析 → 标记展示具体编号；null/缺失 → 泛化「接续」 */
+  parentPublicId?: string | null;
+  /** 接续链·下级任务（followup_of 指向本任务的直接下级）：非空 → 渲染「下级」编号 chips */
+  childTasks?: Task[];
   /** 便签动作（BoardPage 注入）：待认领任务显示「编辑」；终止态未归档任务显示「归档」 */
   onEdit?: (task: Task) => void;
   onArchive?: (task: Task) => void;
@@ -25,9 +29,12 @@ function rotOf(id: string): number {
  * 看板便利贴：每任务一张贴于阶段泳道（颜色=优先级，微倾角，悬停扶正）。
  * 结构：整卡链接层（导航详情）+ 底部动作行（编辑=待认领 / 归档=终止态未归档，
  * 与 Hub 端点守卫一致：archive 仅终止态、edit 仅 pending）。动作按钮为链接层兄弟节点（非嵌套交互元素）。
+ * 接续链：上任务编号可解析时「接续 T-x」标记具体化（不可解析回退泛化「接续」）；
+ * 有直接下级时渲染「下级 T-y T-z」chips（绿调区别于上任务标记，悬停显下级标题）。
  */
-export function TaskCard({ task, agentName, now, onEdit, onArchive }: TaskCardProps): ReactElement {
-  const chained = task.followup_of !== null || task.parent_source !== null;
+export function TaskCard({ task, agentName, now, parentPublicId, childTasks, onEdit, onArchive }: TaskCardProps): ReactElement {
+  const chained = task.followup_of != null || task.parent_source != null;
+  const kids = childTasks ?? [];
   const canEdit = onEdit !== undefined && task.status === 'pending';
   const canArchive = onArchive !== undefined && isTerminal(task.status) && task.archived_at === null;
   return (
@@ -47,9 +54,27 @@ export function TaskCard({ task, agentName, now, onEdit, onArchive }: TaskCardPr
           <span data-testid="elapsed" title="耗时">
             {formatTaskElapsed(task, now ?? Date.now())}
           </span>
-          {chained ? (
+          {parentPublicId ? (
+            <span className="mark" data-testid="followup-mark" title={`上任务：${parentPublicId}`}>
+              接续 {parentPublicId}
+            </span>
+          ) : chained ? (
             <span className="mark" data-testid="followup-mark" title="接续链任务">
               接续
+            </span>
+          ) : null}
+          {kids.length > 0 ? (
+            <span
+              className="mark mark-children"
+              data-testid="followup-children"
+              title={kids.map((c) => `下级：${c.public_id} ${c.title}`).join('\n')}
+            >
+              下级
+              {kids.map((c) => (
+                <span key={c.public_id} className="mark-child" data-testid={`followup-child-${c.public_id}`} title={c.title}>
+                  {c.public_id}
+                </span>
+              ))}
             </span>
           ) : null}
           {task.auto_commit_push === 1 ? (

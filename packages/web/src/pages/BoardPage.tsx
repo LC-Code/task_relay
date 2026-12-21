@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react';
 import { laneOf } from '@taskrelay/shared';
 import { ApiError } from '../api/client';
 import { LANE_LABELS, LANE_ORDER } from '../constants';
@@ -80,6 +80,28 @@ export function BoardPage(): ReactElement {
   const agentName = (agentId: number | null): string | null =>
     agentId === null ? null : (agents.find((a) => a.id === agentId)?.name ?? `agent#${agentId}`);
 
+  /**
+   * 接续链索引（从在板列表派生，免 Hub 协议改动）：内部 id → public 编号（上任务解析用）、
+   * 父内部 id → 直接下级列表（下级编号 chips 用）。WS 增量帧（task.created）入 state 后自动重算；
+   * 行数据可能缺 followup_of（部分帧）→ `?? null` 容错；悬空/跨项目引用解析不到 → 卡面回退泛化标记。
+   */
+  const chainIndex = useMemo(() => {
+    const list = tasks ?? [];
+    const publicIdById = new Map<number, string>();
+    const childrenByParentId = new Map<number, Task[]>();
+    for (const t of list) {
+      publicIdById.set(t.id, t.public_id);
+      const parentId = t.followup_of ?? null;
+      if (parentId !== null) {
+        const sibs = childrenByParentId.get(parentId);
+        if (sibs) sibs.push(t);
+        else childrenByParentId.set(parentId, [t]);
+      }
+    }
+    for (const sibs of childrenByParentId.values()) sibs.sort((a, b) => a.id - b.id);
+    return { publicIdById, childrenByParentId };
+  }, [tasks]);
+
   /** 归档便签任务：成功后脱板（看板列表缺省排除归档 = 归档区语义）；already_archived 幂等同效 */
   const handleArchive = useCallback(
     async (task: Task): Promise<void> => {
@@ -160,6 +182,8 @@ export function BoardPage(): ReactElement {
                         key={t.public_id}
                         task={t}
                         agentName={agentName(t.agent_id)}
+                        parentPublicId={t.followup_of == null ? null : (chainIndex.publicIdById.get(t.followup_of) ?? null)}
+                        childTasks={chainIndex.childrenByParentId.get(t.id)}
                         onEdit={setEditing}
                         onArchive={(task) => void handleArchive(task)}
                       />

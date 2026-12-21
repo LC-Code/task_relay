@@ -545,6 +545,14 @@ input[type='radio'] {
   background: #0f172a1a;
   color: #0f172a;
 }
+/* 接续链下级标记（绿调，与上任务「接续」标记区分）：下级编号为容器内 child chips，悬停显下级标题 */
+.task-note .mark-children {
+  background: #14532d1f;
+  color: #14532d;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
 /* 便签链接层：整卡可点进详情（按钮动作行是其兄弟节点，避免嵌套交互元素） */
 .task-note-body {
   display: block;

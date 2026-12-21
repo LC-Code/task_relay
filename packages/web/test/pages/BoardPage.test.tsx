@@ -103,6 +103,62 @@ describe('BoardPage 泳道映射', () => {
     expect(within(card).getByTestId('autocommit-mark')).toBeInTheDocument();
   });
 
+  it('接续链编号：卡片展示上任务编号与下级任务编号（含分支 fan-out）', async () => {
+    const tasks = [
+      task({ id: 1, public_id: 'T-1', title: '源任务', status: 'done', project_id: 1 }),
+      task({ id: 2, public_id: 'T-2', title: '接续一', status: 'running', project_id: 1, followup_of: 1 }),
+      task({ id: 3, public_id: 'T-3', title: '分支甲', status: 'pending', project_id: 1, followup_of: 2 }),
+      task({ id: 4, public_id: 'T-4', title: '分支乙', status: 'pending', project_id: 1, followup_of: 2 }),
+    ];
+    renderBoard(boardRoutes(tasks));
+    await screen.findByTestId('task-T-4');
+
+    // T-2：上任务编号可解析 → 「接续 T-1」；下级 T-3/T-4 分支各编号
+    const card2 = screen.getByTestId('task-T-2');
+    expect(within(card2).getByTestId('followup-mark')).toHaveTextContent('接续 T-1');
+    const kids2 = within(card2).getByTestId('followup-children');
+    expect(within(kids2).getByTestId('followup-child-T-3')).toHaveTextContent('T-3');
+    expect(within(kids2).getByTestId('followup-child-T-4')).toHaveTextContent('T-4');
+
+    // T-1：链头无上任务（无接续标记）但有下级 T-2
+    const card1 = screen.getByTestId('task-T-1');
+    expect(within(card1).queryByTestId('followup-mark')).not.toBeInTheDocument();
+    expect(within(card1).getByTestId('followup-children')).toHaveTextContent('T-2');
+    expect(within(card1).getByTestId('followup-child-T-2')).toBeInTheDocument();
+
+    // T-3：叶子 → 接续 T-2、无下级标记
+    const card3 = screen.getByTestId('task-T-3');
+    expect(within(card3).getByTestId('followup-mark')).toHaveTextContent('接续 T-2');
+    expect(within(card3).queryByTestId('followup-children')).not.toBeInTheDocument();
+  });
+
+  it('接续链编号：上任务悬空（已归档脱板等不在列表）→ 回退泛化「接续」标记', async () => {
+    const tasks = [task({ id: 2, public_id: 'T-2', title: '接续', status: 'pending', project_id: 1, followup_of: 99 })];
+    renderBoard(boardRoutes(tasks));
+    const card = await screen.findByTestId('task-T-2');
+    // 泛化标记文本恰为「接续」（非「接续 T-x」具体化形式）
+    expect(within(card).getByTestId('followup-mark')).toHaveTextContent(/^接续$/);
+    expect(within(card).queryByTestId('followup-children')).not.toBeInTheDocument();
+  });
+
+  it('接续链编号：WS task.created 推送的接续任务即时入链（上任务解析 + 源卡下级标记）', async () => {
+    const store = makeTestStore();
+    renderBoard(boardRoutes([task({ id: 1, public_id: 'T-1', title: '源任务', status: 'done', project_id: 1 })]), store);
+    await screen.findByTestId('task-T-1');
+    store.connect();
+    await vi.waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
+    lastSocket().simulateOpen();
+    lastSocket().simulateMessage({
+      type: 'task.created',
+      task: task({ id: 2, public_id: 'T-2', title: '实时接续', status: 'pending', project_id: 1, followup_of: 1 }),
+    });
+    await waitFor(() => expect(screen.getByTestId('followup-child-T-2')).toBeInTheDocument());
+    // 新卡上任务编号解析自已在板列表；源卡 T-1 追加下级标记
+    expect(within(screen.getByTestId('task-T-2')).getByTestId('followup-mark')).toHaveTextContent('接续 T-1');
+    expect(within(screen.getByTestId('task-T-1')).getByTestId('followup-children')).toHaveTextContent('T-2');
+    store.disconnect();
+  });
+
   it('WS task.created 帧 → 新卡即时入板', async () => {
     const store = makeTestStore();
     renderBoard(boardRoutes([task({ public_id: 'T-1', status: 'pending' })]), store);
