@@ -71,7 +71,7 @@ COPY --from=builder /app/packages/shared/package.json /tmp/stage/packages/shared
 COPY --from=builder /app/packages/shared/dist /tmp/stage/packages/shared/dist/
 # VERSION 文件（= agent 包版本 [+BUILD_SHA]）：tarball 内置（目标机可读）+ /opt/installer/VERSION（hub 升级基线，
 # docs/agent-upgrade.md §3「hub 基线 = 自己下发 tarball 的 VERSION」）；sha256 供安装器 --upgrade 校验（§10）
-RUN node -p "const v=require('/tmp/version.json'); process.stdout.write(v.sha ? v.version+'+'+v.sha : v.version)" > /tmp/stage/VERSION \
+RUN node -e "const v=require('/tmp/version.json'); console.log(v.sha ? v.version+'+'+v.sha : v.version)" > /tmp/stage/VERSION \
  && mkdir -p /opt/installer \
  && tar -czf /opt/installer/agent-src.tgz -C /tmp/stage . \
  && cp /tmp/stage/VERSION /opt/installer/VERSION \
