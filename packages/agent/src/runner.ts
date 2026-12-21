@@ -58,7 +58,8 @@ export interface RunnerConn {
   send: (frame: SentFrame) => void;
 }
 
-const PERMISSION_MAP: Record<string, string> = {
+/** 机器级权限模式 → SDK 权限模式名（任务与聊天通道共用） */
+export const PERMISSION_MAP: Record<string, string> = {
   bypass: 'bypassPermissions',
   dontAsk: 'dontAsk',
   acceptEdits: 'acceptEdits',

@@ -1,0 +1,109 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { ChatMessagePostSchema, CreateChatSessionRequestSchema } from '@taskrelay/shared';
+import { authenticateBearer } from '../auth/middleware.js';
+import * as chatService from '../services/chat-service.js';
+import { wsHub } from '../ws/gateway.js';
+
+/**
+ * 需求沟通聊天 REST 端点（创建任务前与 Agent 澄清需求）。
+ * IDOR 总规则：:id 资源路由与 body 引用一律按调用者归属校验，违者 404（not_found 语义）。
+ * 派发编排：路由层选 agent（DB online）→ wsHub.agentConnected 复核活连接 → 服务层落库组帧 → agentSend。
+ * 实时性：USER_PUSH 钉死 7 个不新增推送帧 → Web 端轮询 GET /api/chat/sessions/:id。
+ */
+
+const pre = async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
+  await authenticateBearer(req, reply);
+};
+
+function notFound(reply: FastifyReply): void {
+  void reply.code(404).send({ error: 'not_found' });
+}
+
+/** 派发前置：项目内在线且连接存活的 Agent；无 → null（调用方 409 no_agent_online） */
+function resolveChatAgent(req: FastifyRequest, projectId: number): number | null {
+  const agentId = chatService.findOnlineChatAgent(req.server.db, projectId, req.user!.id);
+  if (agentId === null || !wsHub.agentConnected(agentId)) return null;
+  return agentId;
+}
+
+/** 服务层错误码 → HTTP 状态（not_found/project_not_found → 404；cap → 429；其余回合冲突 → 409） */
+function errorStatus(code: string): number {
+  if (code === 'not_found' || code === 'project_not_found') return 404;
+  if (code === 'chat_session_cap') return 429;
+  return 409;
+}
+
+/** :id 解析（非正整数 → 404 not_found）；签名取结构子集兼容各路由的泛型 Params */
+function parseSessionId(req: { params: { id: string } }, reply: FastifyReply): number | null {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    notFound(reply);
+    return null;
+  }
+  return id;
+}
+
+export async function chatRoutes(app: FastifyInstance): Promise<void> {
+  /** 创建聊天会话（绑定项目；活跃会话上限 429 chat_session_cap） */
+  app.post('/api/chat/sessions', { preHandler: pre }, async (req, reply) => {
+    const parsed = CreateChatSessionRequestSchema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
+    const res = chatService.createChatSessionForUser(req.server.db, req.user!.id, parsed.data.project_id);
+    if (!res.ok) return reply.code(errorStatus(res.code)).send({ error: res.code });
+    return reply.code(201).send({ session: chatService.toChatSessionDTO(res.session) });
+  });
+
+  /** 会话详情 + 全量消息（轮询主读路径；closed 会话仍可读历史） */
+  app.get<{ Params: { id: string } }>('/api/chat/sessions/:id', { preHandler: pre }, (req, reply) => {
+    const id = parseSessionId(req, reply);
+    if (id === null) return;
+    const res = chatService.listChatSessionForUser(req.server.db, req.user!.id, id);
+    if (!res.ok) return reply.code(errorStatus(res.code)).send({ error: res.code });
+    return {
+      session: chatService.toChatSessionDTO(res.session),
+      messages: res.messages.map(chatService.toChatMessageDTO),
+      last_id: res.last_id,
+    };
+  });
+
+  /** 关闭会话（对话框放弃/取消路径）：历史保留只读；幂等（closed 再关仍 ok） */
+  app.delete<{ Params: { id: string } }>('/api/chat/sessions/:id', { preHandler: pre }, (req, reply) => {
+    const id = parseSessionId(req, reply);
+    if (id === null) return;
+    if (!chatService.getChatSessionRow(req.server.db, id, req.user!.id)) return notFound(reply);
+    chatService.closeChatSession(req.server.db, id);
+    return reply.code(204).send();
+  });
+
+  /** 发送用户消息：无在线 Agent → 409 no_agent_online（不落行）；回合冲突 → 409 */
+  app.post<{ Params: { id: string }; Body: unknown }>('/api/chat/sessions/:id/messages', { preHandler: pre }, async (req, reply) => {
+    const id = parseSessionId(req, reply);
+    if (id === null) return;
+    const parsed = ChatMessagePostSchema.safeParse(req.body);
+    if (!parsed.success || parsed.data.content.trim() === '') return reply.code(400).send({ error: 'invalid_request' });
+    const db = req.server.db;
+    const session = chatService.getChatSessionRow(db, id, req.user!.id);
+    if (!session) return notFound(reply);
+    const agentId = resolveChatAgent(req, session.project_id);
+    if (agentId === null) return reply.code(409).send({ error: 'no_agent_online' });
+    const res = chatService.postChatMessageForUser(db, req.user!.id, id, parsed.data.content, agentId);
+    if (!res.ok) return reply.code(errorStatus(res.code)).send({ error: res.code });
+    wsHub.agentSend(agentId, res.dispatch.frame);
+    return reply.code(201).send({ message: chatService.toChatMessageDTO(res.message) });
+  });
+
+  /** 「从对话生成」：总结请求元回合（转写直入 prompt）；无对话内容 → 409 no_messages */
+  app.post<{ Params: { id: string } }>('/api/chat/sessions/:id/summarize', { preHandler: pre }, async (req, reply) => {
+    const id = parseSessionId(req, reply);
+    if (id === null) return;
+    const db = req.server.db;
+    const session = chatService.getChatSessionRow(db, id, req.user!.id);
+    if (!session) return notFound(reply);
+    const agentId = resolveChatAgent(req, session.project_id);
+    if (agentId === null) return reply.code(409).send({ error: 'no_agent_online' });
+    const res = chatService.requestChatSummaryForUser(db, req.user!.id, id, agentId);
+    if (!res.ok) return reply.code(errorStatus(res.code)).send({ error: res.code });
+    wsHub.agentSend(agentId, res.dispatch.frame);
+    return reply.code(201).send({ message_id: res.message.id });
+  });
+}

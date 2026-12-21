@@ -38,6 +38,35 @@ export const PRIORITY_LABELS: Record<Priority, string> = {
   urgent: '紧急',
 };
 
+/** 聊天错误码 → 中文指引（实时对话场景需友好提示；未知码经 chatErrorText 回落原文） */
+export const CHAT_ERROR_LABELS: Record<string, string> = {
+  no_agent_online: '当前项目暂无在线 Agent，请确认 Agent 已连接后重试',
+  turn_in_progress: 'Agent 还在回复上一条消息，请稍候…',
+  session_closed: '本次沟通会话已结束（已由其创建任务），请重新发起沟通',
+  message_cap: '本会话消息已达上限，请先创建任务后再发起新沟通',
+  not_found: '沟通会话不存在或已被删除',
+  chat_session_cap: '活跃沟通会话过多，请关闭部分对话框或稍后再试（孤儿会话 24 小时后自动回收）',
+  project_not_found: '项目不存在或已被删除',
+  no_messages: '还没有对话内容，请先发送至少一条消息',
+  parse_failed: '总结解析失败，请重试或手动填写',
+  timeout: 'Agent 响应超时，请重试',
+  busy: '该机器正在执行其他任务（同仓库串行），请稍后重发',
+  workdir_not_allowed: 'Agent 未授权该项目的仓库目录，请检查 Agent 配置',
+  missing_session_id: 'Agent 执行未返回会话标识，请重发',
+};
+
+/** 聊天错误码 → 中文指引：精确匹配 → executor_error 前缀族（附细节）→ 原文回落 */
+export function chatErrorText(code: string | null | undefined): string {
+  if (!code) return '发送失败';
+  const exact = CHAT_ERROR_LABELS[code];
+  if (exact) return exact;
+  if (code.startsWith('executor_error')) {
+    const detail = code.slice('executor_error'.length).replace(/^:?\s*/, '');
+    return detail ? `Agent 执行失败：${detail}` : 'Agent 执行失败，请重试';
+  }
+  return code;
+}
+
 /** 系统通知类型标签（与 shared NOTIFICATION_TYPES 单一事实源对齐） */
 export const NOTIFICATION_LABELS: Record<NotificationType, string> = {
   task_done: '任务完成',

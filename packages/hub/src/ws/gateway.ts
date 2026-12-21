@@ -15,6 +15,7 @@ import {
 import { hashAgentToken } from '../auth/tokens.js';
 import { authenticateBearer } from '../auth/middleware.js';
 import * as taskService from '../services/task-service.js';
+import * as chatService from '../services/chat-service.js';
 import { createTaskNotification } from '../services/notification-service.js';
 import { decideReconciliation } from './reconcile.js';
 import { TicketStore } from './tickets.js';
@@ -454,6 +455,18 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
       case 'flush_done':
         dispatchForAgent(agentId);
         return;
+      /* ---------- 需求沟通聊天回合回传（归属校验在服务层：会话属主/项目须与 agent 一致） ---------- */
+      case 'chat_reply': {
+        const res = chatService.handleChatReply(db, frame as never, agent.user_id, agent.project_id);
+        // stale=回合已消解（重复/迟到回传，正常降级）→ info；not_found=归属不符 → warn
+        if (!res.ok && res.code !== 'stale') app.log.warn({ frame }, 'chat_reply rejected');
+        return;
+      }
+      case 'chat_fail': {
+        const res = chatService.handleChatFail(db, frame as never, agent.user_id, agent.project_id);
+        if (!res.ok && res.code !== 'stale') app.log.warn({ frame }, 'chat_fail rejected');
+        return;
+      }
       default:
         return;
     }

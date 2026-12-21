@@ -1,0 +1,272 @@
+/**
+ * 聊天 REST 端点集成测试（buildApp + app.inject，对齐 rest.test.ts 模式）。
+ * wsHub.agentConnected/agentSend 经模块单例桩接（gateway 导出 holder 的既定测试注入点）。
+ */
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { AddressInfo } from 'node:net';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { FastifyInstance } from 'fastify';
+import { buildApp } from '../src/app.js';
+import { hashPassword } from '../src/auth/password.js';
+import { createAgent, createProject, createUser, openDatabase, updateAgentHeartbeat, type HubDb } from '../src/db/index.js';
+import * as chatService from '../src/services/chat-service.js';
+import { wsHub } from '../src/ws/gateway.js';
+
+const SECRET = 'chat-secret-chat-secret-chat-secret-1';
+let hub: HubDb;
+let app: FastifyInstance;
+let port: number;
+let dbDir: string;
+
+/** agentSend 捕获的帧（派发断言用） */
+const sentFrames: Array<Record<string, unknown>> = [];
+const origAgentSend = wsHub.agentSend;
+const origAgentConnected = wsHub.agentConnected;
+
+beforeAll(async () => {
+  dbDir = mkdtempSync(join(tmpdir(), 'tr-chat-rest-'));
+  hub = openDatabase(join(dbDir, 'hub.sqlite'));
+  app = await buildApp({ db: hub.db, jwtSecret: SECRET });
+  await app.listen({ port: 0, host: '127.0.0.1' });
+  port = (app.server.address() as AddressInfo).port;
+  wsHub.agentConnected = () => true;
+  wsHub.agentSend = (_agentId, frame) => {
+    sentFrames.push(frame);
+  };
+});
+
+afterAll(async () => {
+  wsHub.agentSend = origAgentSend;
+  wsHub.agentConnected = origAgentConnected;
+  await app.close();
+  hub.close();
+  rmSync(dbDir, { recursive: true, force: true });
+});
+
+async function login(email: string, password = 'longenough1'): Promise<string> {
+  if (!hub.db.prepare('SELECT id FROM users WHERE email = ?').get(email)) {
+    hub.db
+      .prepare('INSERT INTO users (email, password_hash, name, role, status) VALUES (?, ?, ?, ?, ?)')
+      .run(email, hashPassword(password), 'n', 'user', 'active');
+  } else {
+    hub.db.prepare("UPDATE users SET status = 'active' WHERE email = ?").run(email);
+  }
+  const r = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password } });
+  return r.json().token as string;
+}
+
+const auth = (token: string) => ({ authorization: `Bearer ${token}` });
+
+let tokA: string;
+let tokB: string;
+let idA: number;
+let idB: number;
+let projA: { id: number };
+let agentA: { id: number };
+
+beforeAll(async () => {
+  tokA = await login('chat-a@tp.test');
+  tokB = await login('chat-b@tp.test');
+  idA = (hub.db.prepare("SELECT id FROM users WHERE email = 'chat-a@tp.test'").get() as { id: number }).id;
+  idB = (hub.db.prepare("SELECT id FROM users WHERE email = 'chat-b@tp.test'").get() as { id: number }).id;
+  projA = createProject(hub.db, { user_id: idA, name: 'projA', repo_path: '/home/a/proj', base_branch: 'main' });
+  agentA = createAgent(hub.db, {
+    user_id: idA, project_id: projA.id, name: 'agentA', token_hash: `h-${idA}`, key_mask: 'm',
+    allowed_workdirs: ['/home/a'], max_concurrency: 1,
+  });
+  updateAgentHeartbeat(hub.db, agentA.id, { status: 'online', last_seen_at: new Date().toISOString() });
+});
+
+async function mkSession(token: string): Promise<number> {
+  const r = await app.inject({ method: 'POST', url: '/api/chat/sessions', headers: auth(token), payload: { project_id: projA.id } });
+  expect(r.statusCode).toBe(201);
+  return (r.json().session as { id: number }).id;
+}
+
+describe('POST /api/chat/sessions', () => {
+  it('未认证 → 401', async () => {
+    const r = await app.inject({ method: 'POST', url: '/api/chat/sessions', payload: { project_id: projA.id } });
+    expect(r.statusCode).toBe(401);
+  });
+
+  it('创建成功 → 201 {session}（DTO 形状）', async () => {
+    const r = await app.inject({ method: 'POST', url: '/api/chat/sessions', headers: auth(tokA), payload: { project_id: projA.id } });
+    expect(r.statusCode).toBe(201);
+    const session = r.json().session as Record<string, unknown>;
+    expect(session).toMatchObject({ project_id: projA.id, status: 'active', session_id: null, summary: null });
+    expect(typeof session.id).toBe('number');
+  });
+
+  it('非法 body → 400；他人项目 → 404（IDOR not_found 语义）', async () => {
+    const bad = await app.inject({ method: 'POST', url: '/api/chat/sessions', headers: auth(tokA), payload: { project_id: 'x' } });
+    expect(bad.statusCode).toBe(400);
+    const projB = createProject(hub.db, { user_id: idB, name: 'projB', repo_path: '/home/b/proj', base_branch: 'main' });
+    const cross = await app.inject({ method: 'POST', url: '/api/chat/sessions', headers: auth(tokA), payload: { project_id: projB.id } });
+    expect(cross.statusCode).toBe(404);
+    expect(cross.json()).toEqual({ error: 'project_not_found' });
+  });
+});
+
+describe('GET /api/chat/sessions/:id', () => {
+  it('会话详情 + 全量消息；非属主/非法 id → 404', async () => {
+    const sid = await mkSession(tokA);
+    const own = await app.inject({ method: 'GET', url: `/api/chat/sessions/${sid}`, headers: auth(tokA) });
+    expect(own.statusCode).toBe(200);
+    expect(own.json()).toMatchObject({ session: { id: sid }, messages: [], last_id: null });
+    const cross = await app.inject({ method: 'GET', url: `/api/chat/sessions/${sid}`, headers: auth(tokB) });
+    expect(cross.statusCode).toBe(404);
+    for (const bad of ['abc', '0', '-3']) {
+      const r = await app.inject({ method: 'GET', url: `/api/chat/sessions/${bad}`, headers: auth(tokA) });
+      expect(r.statusCode).toBe(404);
+    }
+  });
+});
+
+describe('POST /api/chat/sessions/:id/messages', () => {
+  it('无在线 Agent → 409 no_agent_online（不落行）', async () => {
+    hub.db.prepare("UPDATE agents SET status = 'offline' WHERE id = ?").run(agentA.id);
+    const sid = await mkSession(tokA);
+    const r = await app.inject({ method: 'POST', url: `/api/chat/sessions/${sid}/messages`, headers: auth(tokA), payload: { content: 'hi' } });
+    expect(r.statusCode).toBe(409);
+    expect(r.json()).toEqual({ error: 'no_agent_online' });
+    const listed = await app.inject({ method: 'GET', url: `/api/chat/sessions/${sid}`, headers: auth(tokA) });
+    expect(listed.json().messages).toHaveLength(0);
+    updateAgentHeartbeat(hub.db, agentA.id, { status: 'online', last_seen_at: new Date().toISOString() });
+  });
+
+  it('发送 → 201 {message(pending)} + chat_assign 帧派发；二次发送 → 409 turn_in_progress', async () => {
+    const sid = await mkSession(tokA);
+    sentFrames.length = 0;
+    const r = await app.inject({ method: 'POST', url: `/api/chat/sessions/${sid}/messages`, headers: auth(tokA), payload: { content: '我想要导出功能' } });
+    expect(r.statusCode).toBe(201);
+    expect(r.json().message).toMatchObject({ role: 'user', kind: 'message', status: 'pending', content: '我想要导出功能' });
+    expect(sentFrames).toHaveLength(1);
+    expect(sentFrames[0]).toMatchObject({ type: 'chat_assign', chat_id: sid, workdir: '/home/a/proj' });
+    const second = await app.inject({ method: 'POST', url: `/api/chat/sessions/${sid}/messages`, headers: auth(tokA), payload: { content: '又一条' } });
+    expect(second.statusCode).toBe(409);
+    expect(second.json()).toEqual({ error: 'turn_in_progress' });
+    const bad = await app.inject({ method: 'POST', url: `/api/chat/sessions/${sid}/messages`, headers: auth(tokA), payload: { content: '' } });
+    expect(bad.statusCode).toBe(400);
+    const blank = await app.inject({ method: 'POST', url: `/api/chat/sessions/${sid}/messages`, headers: auth(tokA), payload: { content: '   ' } });
+    expect(blank.statusCode).toBe(400); // 纯空白拒收（schema min(1) 过但语义空）
+    const cross = await app.inject({ method: 'POST', url: `/api/chat/sessions/${sid}/messages`, headers: auth(tokB), payload: { content: 'x' } });
+    expect(cross.statusCode).toBe(404);
+  });
+
+  it('agent 回复（chat_reply 服务层模拟）→ 轮询可见 agent 消息且用户行 replied', async () => {
+    const sid = await mkSession(tokA);
+    sentFrames.length = 0;
+    const post = await app.inject({ method: 'POST', url: `/api/chat/sessions/${sid}/messages`, headers: auth(tokA), payload: { content: 'q' } });
+    const messageId = (post.json().message as { id: number }).id;
+    const res = chatService.handleChatReply(
+      hub.db,
+      { chat_id: sid, message_id: messageId, session_id: 'cli-1', result: '答' },
+      idA,
+      projA.id,
+    );
+    expect(res.ok).toBe(true);
+    const listed = await app.inject({ method: 'GET', url: `/api/chat/sessions/${sid}`, headers: auth(tokA) });
+    const body = listed.json();
+    expect(body.messages).toHaveLength(2);
+    expect(body.messages[1]).toMatchObject({ role: 'agent', kind: 'message', content: '答', status: 'replied' });
+    expect(body.session.session_id).toBe('cli-1');
+    expect(body.last_id).toBe(body.messages[1].id);
+  });
+});
+
+describe('POST /api/chat/sessions/:id/summarize', () => {
+  it('无对话 → 409 no_messages；有对话 → 201 {message_id} + 总结帧（含转写）', async () => {
+    const sidEmpty = await mkSession(tokA);
+    const empty = await app.inject({ method: 'POST', url: `/api/chat/sessions/${sidEmpty}/summarize`, headers: auth(tokA) });
+    expect(empty.statusCode).toBe(409);
+    expect(empty.json()).toEqual({ error: 'no_messages' });
+
+    const sid = await mkSession(tokA);
+    const post = await app.inject({ method: 'POST', url: `/api/chat/sessions/${sid}/messages`, headers: auth(tokA), payload: { content: '需求：导出 CSV' } });
+    const messageId = (post.json().message as { id: number }).id;
+    chatService.handleChatReply(hub.db, { chat_id: sid, message_id: messageId, session_id: 'cli-2', result: '好的' }, idA, projA.id);
+    sentFrames.length = 0; // 只捕获 summarize 帧（消息发送帧已发生）
+    const r = await app.inject({ method: 'POST', url: `/api/chat/sessions/${sid}/summarize`, headers: auth(tokA) });
+    expect(r.statusCode).toBe(201);
+    const messageId2 = r.json().message_id as number;
+    expect(sentFrames).toHaveLength(1);
+    expect(sentFrames[0]).toMatchObject({ type: 'chat_assign', chat_id: sid, message_id: messageId2 });
+    expect(String(sentFrames[0].prompt)).toContain('【对话总结 · 平台自动追加】');
+    expect(String(sentFrames[0].prompt)).toContain('[用户] 需求：导出 CSV');
+    expect(sentFrames[0].session_id).toBeUndefined();
+  });
+
+  it('总结回复（合法 JSON）→ session.summary 回填；解析失败 → 请求行 failed', async () => {
+    const sid = await mkSession(tokA);
+    const post = await app.inject({ method: 'POST', url: `/api/chat/sessions/${sid}/messages`, headers: auth(tokA), payload: { content: 'q' } });
+    chatService.handleChatReply(hub.db, { chat_id: sid, message_id: (post.json().message as { id: number }).id, session_id: 's', result: 'a' }, idA, projA.id);
+    const sum = await app.inject({ method: 'POST', url: `/api/chat/sessions/${sid}/summarize`, headers: auth(tokA) });
+    const reqId = sum.json().message_id as number;
+    chatService.handleChatReply(hub.db, { chat_id: sid, message_id: reqId, session_id: 's2', result: '{"title":"导出 CSV","description":"支持导出"}' }, idA, projA.id);
+    const listed = await app.inject({ method: 'GET', url: `/api/chat/sessions/${sid}`, headers: auth(tokA) });
+    expect(listed.json().session.summary).toEqual({ title: '导出 CSV', description: '支持导出' });
+
+    const sum2 = await app.inject({ method: 'POST', url: `/api/chat/sessions/${sid}/summarize`, headers: auth(tokA) });
+    chatService.handleChatReply(hub.db, { chat_id: sid, message_id: sum2.json().message_id as number, session_id: 's', result: '乱回复' }, idA, projA.id);
+    const listed2 = await app.inject({ method: 'GET', url: `/api/chat/sessions/${sid}`, headers: auth(tokA) });
+    const reqRow = (listed2.json().messages as Array<Record<string, unknown>>).find((m) => m.id === sum2.json().message_id);
+    expect(reqRow).toMatchObject({ status: 'failed', error: 'parse_failed' });
+    // 上次成功产物保留
+    expect(listed2.json().session.summary).toEqual({ title: '导出 CSV', description: '支持导出' });
+  });
+
+  it('closed 会话发消息 → 409 session_closed', async () => {
+    const sid = await mkSession(tokA);
+    chatService.closeChatSession(hub.db, sid);
+    const r = await app.inject({ method: 'POST', url: `/api/chat/sessions/${sid}/messages`, headers: auth(tokA), payload: { content: 'x' } });
+    expect(r.statusCode).toBe(409);
+    expect(r.json()).toEqual({ error: 'session_closed' });
+  });
+});
+
+describe('DELETE /api/chat/sessions/:id', () => {
+  it('关闭会话 → 204（幂等；closed 会话发消息 → 409）；非属主 → 404', async () => {
+    const sid = await mkSession(tokA);
+    const del = await app.inject({ method: 'DELETE', url: `/api/chat/sessions/${sid}`, headers: auth(tokA) });
+    expect(del.statusCode).toBe(204);
+    const again = await app.inject({ method: 'DELETE', url: `/api/chat/sessions/${sid}`, headers: auth(tokA) });
+    expect(again.statusCode).toBe(204); // 幂等
+    const post = await app.inject({ method: 'POST', url: `/api/chat/sessions/${sid}/messages`, headers: auth(tokA), payload: { content: 'x' } });
+    expect(post.statusCode).toBe(409);
+    const cross = await app.inject({ method: 'DELETE', url: `/api/chat/sessions/${sid}`, headers: auth(tokB) });
+    expect(cross.statusCode).toBe(404);
+    const bad = await app.inject({ method: 'DELETE', url: '/api/chat/sessions/0', headers: auth(tokA) });
+    expect(bad.statusCode).toBe(404);
+  });
+});
+
+describe('POST /api/tasks × chat_session_id', () => {
+  it('带聊天会话建任务 → 201 + 会话关闭；他人会话 → 404', async () => {
+    const sid = await mkSession(tokA);
+    const r = await app.inject({
+      method: 'POST',
+      url: '/api/tasks',
+      headers: auth(tokA),
+      payload: { project_id: projA.id, title: '导出功能', chat_session_id: sid },
+    });
+    expect(r.statusCode).toBe(201);
+    expect((r.json().task as Record<string, unknown>).chat_session_id).toBe(sid);
+    expect(chatService.getChatSessionRow(hub.db, sid, idA)?.status).toBe('closed');
+
+    const sidB = await (async () => {
+      const projB = createProject(hub.db, { user_id: idB, name: 'projB2', repo_path: '/home/b2/proj', base_branch: 'main' });
+      const res = chatService.createChatSessionForUser(hub.db, idB, projB.id);
+      return res.ok ? res.session.id : -1;
+    })();
+    const cross = await app.inject({
+      method: 'POST',
+      url: '/api/tasks',
+      headers: auth(tokA),
+      payload: { project_id: projA.id, title: 't', chat_session_id: sidB },
+    });
+    expect(cross.statusCode).toBe(404);
+    expect(cross.json()).toEqual({ error: 'chat_session_not_found' });
+  });
+});

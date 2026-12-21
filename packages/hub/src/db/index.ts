@@ -24,6 +24,12 @@ export function openDatabase(path: string): HubDb {
   for (const [name, ddl] of agentAdds) {
     if (!agentCols.some((c) => c.name === name)) db.prepare(`ALTER TABLE agents ADD COLUMN ${ddl}`).run();
   }
+  // 存量 tasks 表补 chat_session_id（需求沟通聊天：建任务烘入沟通上下文；无 FK 同 schedule_id 先例；
+  // 新库由 SCHEMA_SQL DDL 直含）
+  const taskCols = db.prepare('PRAGMA table_info(tasks)').all() as Array<{ name: string }>;
+  if (!taskCols.some((c) => c.name === 'chat_session_id')) {
+    db.prepare('ALTER TABLE tasks ADD COLUMN chat_session_id INTEGER').run();
+  }
   return { db, close: () => db.close() };
 }
 

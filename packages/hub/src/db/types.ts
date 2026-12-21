@@ -58,6 +58,8 @@ export interface TaskRow {
   schedule_id: number | null;
   followup_of: number | null;
   parent_source: number | null;
+  /** 需求沟通聊天会话 id（建任务时烘入沟通上下文；无聊天为 null） */
+  chat_session_id: number | null;
   kind: string;
   title: string;
   description: string | null;
@@ -94,6 +96,32 @@ export interface MessageRow {
   content: string;
   options_json: string | null;
   meta_json: string | null;
+  created_at: string;
+}
+
+/** 需求沟通聊天会话行（chat_sessions 表） */
+export interface ChatSessionRow {
+  id: number;
+  user_id: number;
+  project_id: number;
+  /** 最近一轮 Agent CLI 会话 id（resume 接续；executor_error 失败后清空防死会话卡死） */
+  session_id: string | null;
+  status: 'active' | 'closed';
+  /** 「从对话生成」最新成功产物 JSON {"title","description"}（无/解析失败为 null） */
+  summary_json: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** 聊天消息行（chat_messages 表） */
+export interface ChatMessageRow {
+  id: number;
+  chat_session_id: number;
+  role: 'user' | 'agent' | 'system';
+  kind: 'message' | 'summarize_request' | 'summary';
+  content: string;
+  status: 'pending' | 'replied' | 'failed';
+  error: string | null;
   created_at: string;
 }
 
@@ -175,6 +203,8 @@ export interface CreateTaskInput {
   auto_commit_push: number;
   followup_of: number | null;
   parent_source: number | null;
+  /** 需求沟通聊天会话 id（服务层校验归属后写入；无聊天为 null） */
+  chat_session_id?: number | null;
 }
 
 export interface CreateAgentInput {

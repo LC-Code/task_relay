@@ -338,9 +338,8 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     if (activeCount >= ACTIVE_TASK_CAP) return reply.code(429).send({ error: 'active_task_cap' });
     const res = taskService.createTaskForUser(req.server.db, req.user!.id, parsed.data);
     if (!res.ok) {
-      return reply
-        .code(res.code === 'source_not_found' || res.code === 'project_not_found' || res.code === 'upload_not_found' ? 404 : 400)
-        .send({ error: res.code });
+      const notFoundCodes = ['source_not_found', 'project_not_found', 'upload_not_found', 'chat_session_not_found'];
+      return reply.code(notFoundCodes.includes(res.code) ? 404 : 400).send({ error: res.code });
     }
     wsHub.pushUser(req.user!.id, { type: 'task.created', task: res.task });
     wsHub.dispatchProject(res.task.project_id); // 建任务即触发在线 Agent 派发

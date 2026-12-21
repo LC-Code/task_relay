@@ -5,7 +5,8 @@ import { WebSocket } from 'ws';
 import { query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
 import { assertWorkdirAllowed, loadConfig } from './config.js';
 import { AgentConnection, type Transport } from './ws-client.js';
-import { runTask, type AssignFrame, type RunnerDeps } from './runner.js';
+import { runTask, PERMISSION_MAP, type AssignFrame, type RunnerDeps } from './runner.js';
+import { runChat } from './chat-runner.js';
 import { captureBaseline, captureChanges, commitAndPush } from './git.js';
 import { WorkdirLock } from './queue.js';
 import { uploadArtifactFile } from './uploader.js';
@@ -93,10 +94,25 @@ async function main(): Promise<void> {
     if (process.platform !== 'win32') chmodSync(f, 0o600);
     return f;
   })();
-  const depsFor = (taskId: string): RunnerDeps => ({
-    query: (options) => {
+  /** 机器级 SDK 选项（skills/plugins/mcp/executable/settings 来源/extraArgs）——任务与聊天通道共用 */
+  const machineSdkOptions = (): Record<string, unknown> => ({
+    ...(cfg.claude_skills !== undefined ? { skills: cfg.claude_skills } : {}),
+    ...(cfg.claude_plugins && cfg.claude_plugins.length > 0
+      ? { plugins: cfg.claude_plugins.map((p) => ({ type: 'local' as const, path: p })) }
+      : {}),
+    ...(cfg.claude_mcp ? { mcpServers: cfg.claude_mcp } : {}),
+    // 本地 CLI 指向走 pathToClaudeCodeExecutable（executable 是 JS 运行时选择器，非 CLI 路径）
+    ...(cfg.claude_executable ? { pathToClaudeCodeExecutable: cfg.claude_executable } : {}),
+    // settings 来源（本地文件物化 或 安装器中枢生成）时项目级 source 取自自管根（仓库 .claude 项目设置不加载）
+    ...(cfg.claude_settings_file || cfg.claude_settings_managed ? { projectConfigRoot: claudeRoot } : {}),
+    ...(cfg.claude_extra_args && cfg.claude_extra_args.length > 0 ? { extraArgs: cfg.claude_extra_args } : {}),
+  });
+  /** query 工厂（任务/聊天共用）：abort controller 按 key 注册（任务 key=task_id 供 cancel 帧；聊天 key=chat-<id>） */
+  const makeQuery =
+    (key: string) =>
+    (options: Record<string, unknown>): AsyncGenerator<unknown> => {
       const controller = (options as { abortController?: AbortController }).abortController;
-      if (controller) aborts.set(taskId, controller);
+      if (controller) aborts.set(key, controller);
       if (cfg.executor_backend === 'sdk') return sdkQuery(options as never) as AsyncGenerator<unknown>;
       const o = options as Record<string, unknown>;
       return cliQuery({
@@ -113,7 +129,9 @@ async function main(): Promise<void> {
         abortController: controller,
         binary: cliBinary,
       }) as AsyncGenerator<unknown>;
-    },
+    };
+  const depsFor = (taskId: string): RunnerDeps => ({
+    query: makeQuery(taskId),
     followups,
     captureChanges,
     captureBaseline: async (workdir) => {
@@ -125,18 +143,7 @@ async function main(): Promise<void> {
     },
     commitAndPush,
     uploadArtifact: (input) => uploadArtifactFile({ hubHttpBase: httpBase, agentToken: cfg.agent_token }, input),
-    sdkOptions: {
-      ...(cfg.claude_skills !== undefined ? { skills: cfg.claude_skills } : {}),
-      ...(cfg.claude_plugins && cfg.claude_plugins.length > 0
-        ? { plugins: cfg.claude_plugins.map((p) => ({ type: 'local' as const, path: p })) }
-        : {}),
-      ...(cfg.claude_mcp ? { mcpServers: cfg.claude_mcp } : {}),
-      // 本地 CLI 指向走 pathToClaudeCodeExecutable（executable 是 JS 运行时选择器，非 CLI 路径）
-      ...(cfg.claude_executable ? { pathToClaudeCodeExecutable: cfg.claude_executable } : {}),
-      // settings 来源（本地文件物化 或 安装器中枢生成）时项目级 source 取自自管根（仓库 .claude 项目设置不加载）
-      ...(cfg.claude_settings_file || cfg.claude_settings_managed ? { projectConfigRoot: claudeRoot } : {}),
-      ...(cfg.claude_extra_args && cfg.claude_extra_args.length > 0 ? { extraArgs: cfg.claude_extra_args } : {}),
-    },
+    sdkOptions: machineSdkOptions(),
   });
 
   const conn: AgentConnection = new AgentConnection({
@@ -263,6 +270,49 @@ async function main(): Promise<void> {
           },
           depsFor(taskId),
         );
+        return;
+      }
+      /* ---------- 需求沟通聊天回合（纯对话：无标记行解析/成果裁定/git 提交；与任务同 workdir 文件锁互斥） ---------- */
+      case 'chat_assign': {
+        const chatId = Number(frame.chat_id);
+        const messageId = Number(frame.message_id);
+        const chatWorkdir = String(frame.workdir ?? '');
+        const failChat = (reason: string, detail?: string): void => {
+          conn.send({ type: 'chat_fail', chat_id: chatId, message_id: messageId, reason, ...(detail ? { detail } : {}) });
+        };
+        try {
+          assertWorkdirAllowed(chatWorkdir, cfg.allowed_workdirs);
+        } catch {
+          failChat('workdir_not_allowed');
+          return;
+        }
+        const lock = new WorkdirLock(chatWorkdir);
+        if (!lock.tryAcquire()) {
+          // 同 workdir 有任务/聊天在执行：拒本轮（用户稍后重发；Hub pending 回合由懒过期兜底）
+          failChat('busy');
+          return;
+        }
+        const key = `chat-${chatId}`;
+        void runChat(
+          { send: (f) => conn.send(f) },
+          {
+            chat_id: chatId,
+            message_id: messageId,
+            prompt: String(frame.prompt ?? ''),
+            workdir: chatWorkdir,
+            session_id: typeof frame.session_id === 'string' ? frame.session_id : undefined,
+            timeout_s: typeof frame.timeout_s === 'number' ? frame.timeout_s : cfg.task_timeout_s,
+          },
+          {
+            query: makeQuery(key),
+            permissionMode: PERMISSION_MAP[cfg.permission_mode] ?? 'dontAsk',
+            allowDangerouslySkipPermissions: cfg.permission_mode === 'bypass',
+            sdkOptions: machineSdkOptions(),
+          },
+        ).finally(() => {
+          lock.release();
+          aborts.delete(key);
+        });
         return;
       }
       case 'cancel': {

@@ -157,8 +157,8 @@ export function createTask(db: Database.Database, input: CreateTaskInput): TaskR
     const next = (db.prepare('SELECT COALESCE(MAX(id), 0) + 1 AS n FROM tasks').get() as { n: number }).n;
     db.prepare(
       `INSERT INTO tasks (id, user_id, project_id, public_id, title, description, priority, permission_mode,
-                          timeout_s, max_budget_usd, auto_commit_push, followup_of, parent_source)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                          timeout_s, max_budget_usd, auto_commit_push, followup_of, parent_source, chat_session_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       next,
       input.user_id,
@@ -173,6 +173,7 @@ export function createTask(db: Database.Database, input: CreateTaskInput): TaskR
       input.auto_commit_push,
       input.followup_of,
       input.parent_source,
+      input.chat_session_id ?? null,
     );
     return next;
   });

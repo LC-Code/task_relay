@@ -45,6 +45,35 @@ CREATE TABLE IF NOT EXISTS agents (
 );
 CREATE INDEX IF NOT EXISTS idx_agents_user ON agents(user_id);
 
+-- 需求沟通聊天（创建任务前与 Agent 澄清需求）：会话绑定项目与属主；session_id=最近一轮 CLI 会话（resume 接续）；
+-- summary_json=「从对话生成」最新成功产物 {"title","description"}。任务创建即关闭（closed，历史只读）。
+-- 项目删除级联清理聊天数据（tasks.chat_session_id 无 FK——同 schedule_id 先例，聊天删除不违任务外键）
+CREATE TABLE IF NOT EXISTS chat_sessions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  session_id TEXT,
+  status TEXT NOT NULL DEFAULT 'active',
+  summary_json TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_chat_sessions_user ON chat_sessions(user_id, status);
+
+-- 聊天消息：role=user/agent/system；kind=message（常规对话）/summarize_request（总结请求元回合）/summary（总结结果元回合）；
+-- status 跟踪 Agent 回合：pending 等待回复 → replied/failed（error 存原因）；懒过期由服务层按 created_at 判定
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_session_id INTEGER NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+  role TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'message',
+  content TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'replied',
+  error TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(chat_session_id, id);
+
 CREATE TABLE IF NOT EXISTS tasks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   public_id TEXT NOT NULL UNIQUE,
@@ -54,6 +83,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   schedule_id INTEGER,
   followup_of INTEGER REFERENCES tasks(id),
   parent_source INTEGER REFERENCES tasks(id),
+  -- 需求沟通聊天会话 id（无 FK 同 schedule_id 先例：聊天数据可随项目级联清理而不违任务外键；
+  -- 归属校验在服务层；创建时烘入沟通记录为起始上下文；存量库经 PRAGMA 列迁移补列）
+  chat_session_id INTEGER,
   kind TEXT NOT NULL DEFAULT 'task',
   title TEXT NOT NULL,
   description TEXT,

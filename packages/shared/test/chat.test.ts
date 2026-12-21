@@ -1,0 +1,143 @@
+/**
+ * 需求沟通聊天协议/DTO 契约测试（创建任务前与 Agent 澄清需求）。
+ * 约束：USER_PUSH 钉死 7 个（doc-alignment 漂移锁）→ 聊天不新增推送帧，更新走 REST 轮询 DTO。
+ */
+import { describe, expect, it } from 'vitest';
+import {
+  AGENT_DOWN_FRAME,
+  AGENT_UP_FRAME,
+  ChatAssignSchema,
+  ChatFailSchema,
+  ChatMessagePostSchema,
+  ChatMessageSchema,
+  ChatReplySchema,
+  ChatSessionResponseSchema,
+  ChatSessionSchema,
+  ChatSummarySchema,
+  CHAT_FAIL_REASONS,
+  CHAT_MESSAGE_KINDS,
+  CHAT_ROLES,
+  CHAT_SESSION_STATUSES,
+  CHAT_TEXT_MAX,
+  CHAT_TURN_STATUSES,
+  CreateChatSessionRequestSchema,
+  CreateTaskRequestSchema,
+  TEXT_MAX,
+  TITLE_MAX,
+  USER_PUSH,
+} from '../src/index.js';
+
+describe('聊天 WS 帧（chat_assign 下行 / chat_reply+chat_fail 上行）', () => {
+  const assignMinimal = { type: 'chat_assign', chat_id: 3, message_id: 7, prompt: 'p', workdir: '/w' };
+  const replyMinimal = { type: 'chat_reply', chat_id: 3, message_id: 7, session_id: 'sid-1', result: 'r' };
+  const failMinimal = { type: 'chat_fail', chat_id: 3, message_id: 7, reason: 'timeout' };
+
+  it('最小合法载荷通过独立 schema 与所属联合', () => {
+    expect(ChatAssignSchema.safeParse(assignMinimal).success).toBe(true);
+    expect(ChatReplySchema.safeParse(replyMinimal).success).toBe(true);
+    expect(ChatFailSchema.safeParse(failMinimal).success).toBe(true);
+    expect(AGENT_DOWN_FRAME.safeParse(assignMinimal).success).toBe(true);
+    expect(AGENT_UP_FRAME.safeParse(replyMinimal).success).toBe(true);
+    expect(AGENT_UP_FRAME.safeParse(failMinimal).success).toBe(true);
+  });
+
+  it('chat_assign 边界：chat_id/message_id 正整数、prompt 非空 ≤TEXT_MAX、workdir 必填、session_id/timeout_s 可选', () => {
+    expect(ChatAssignSchema.safeParse({ ...assignMinimal, chat_id: 0 }).success).toBe(false);
+    expect(ChatAssignSchema.safeParse({ ...assignMinimal, message_id: -1 }).success).toBe(false);
+    expect(ChatAssignSchema.safeParse({ ...assignMinimal, prompt: '' }).success).toBe(false);
+    expect(ChatAssignSchema.safeParse({ ...assignMinimal, prompt: 'p'.repeat(TEXT_MAX + 1) }).success).toBe(false);
+    expect(ChatAssignSchema.safeParse({ ...assignMinimal, workdir: '' }).success).toBe(false);
+    expect(ChatAssignSchema.safeParse({ ...assignMinimal, session_id: 'sid', timeout_s: 300 }).success).toBe(true);
+    expect(ChatAssignSchema.safeParse({ ...assignMinimal, junk: 1 }).success).toBe(false);
+  });
+
+  it('chat_reply 边界：session_id/result 必填非空、result ≤TEXT_MAX、cost_usd/num_turns 可选', () => {
+    expect(ChatReplySchema.safeParse({ ...replyMinimal, result: '' }).success).toBe(false);
+    expect(ChatReplySchema.safeParse({ ...replyMinimal, session_id: '' }).success).toBe(false);
+    expect(ChatReplySchema.safeParse({ ...replyMinimal, result: 'r'.repeat(TEXT_MAX + 1) }).success).toBe(false);
+    expect(ChatReplySchema.safeParse({ ...replyMinimal, cost_usd: 0.3, num_turns: 2 }).success).toBe(true);
+    expect(ChatReplySchema.safeParse({ ...replyMinimal, junk: 1 }).success).toBe(false);
+  });
+
+  it('chat_fail 边界：reason 限定 CHAT_FAIL_REASONS 枚举、detail 可选', () => {
+    for (const r of CHAT_FAIL_REASONS) {
+      expect(ChatFailSchema.safeParse({ ...failMinimal, reason: r }).success).toBe(true);
+    }
+    expect(ChatFailSchema.safeParse({ ...failMinimal, reason: 'nope' }).success).toBe(false);
+    expect(ChatFailSchema.safeParse({ ...failMinimal, detail: 'x'.repeat(TEXT_MAX + 1) }).success).toBe(false);
+    expect(ChatFailSchema.safeParse({ ...failMinimal, detail: 'boom' }).success).toBe(true);
+  });
+
+  it('聊天帧不进入 USER_PUSH 联合（推送帧钉死 7 个，聊天更新走 REST 轮询）', () => {
+    // USER_PUSH 只认 task.*/agent.*/schedule.* 帧；聊天帧 type 必须被拒
+    expect(USER_PUSH.safeParse({ type: 'chat_reply', chat_id: 1, message_id: 1, session_id: 's', result: 'r' }).success).toBe(false);
+    expect(USER_PUSH.safeParse({ type: 'chat_assign', chat_id: 1, message_id: 1, prompt: 'p', workdir: '/w' }).success).toBe(false);
+  });
+});
+
+describe('聊天 REST DTO', () => {
+  it('CreateChatSessionRequest：project_id 非负整数、多余键拒绝', () => {
+    expect(CreateChatSessionRequestSchema.safeParse({ project_id: 1 }).success).toBe(true);
+    expect(CreateChatSessionRequestSchema.safeParse({ project_id: -1 }).success).toBe(false);
+    expect(CreateChatSessionRequestSchema.safeParse({ project_id: 1, junk: 1 }).success).toBe(false);
+    expect(CreateChatSessionRequestSchema.safeParse({}).success).toBe(false);
+  });
+
+  it('ChatMessagePost：content 1..CHAT_TEXT_MAX', () => {
+    expect(ChatMessagePostSchema.safeParse({ content: 'a' }).success).toBe(true);
+    expect(ChatMessagePostSchema.safeParse({ content: '' }).success).toBe(false);
+    expect(ChatMessagePostSchema.safeParse({ content: 'a'.repeat(CHAT_TEXT_MAX + 1) }).success).toBe(false);
+    expect(ChatMessagePostSchema.safeParse({ content: 'a'.repeat(CHAT_TEXT_MAX) }).success).toBe(true);
+  });
+
+  it('ChatSummary：title 1..TITLE_MAX、description ≤TEXT_MAX、多余键拒绝', () => {
+    expect(ChatSummarySchema.safeParse({ title: 't', description: 'd' }).success).toBe(true);
+    expect(ChatSummarySchema.safeParse({ title: '', description: 'd' }).success).toBe(false);
+    expect(ChatSummarySchema.safeParse({ title: 't'.repeat(TITLE_MAX + 1), description: 'd' }).success).toBe(false);
+    expect(ChatSummarySchema.safeParse({ title: 't', description: 'd'.repeat(TEXT_MAX + 1) }).success).toBe(false);
+    expect(ChatSummarySchema.safeParse({ title: 't', description: 'd', junk: 1 }).success).toBe(false);
+  });
+
+  it('ChatSession/ChatMessage/ChatSessionResponse 形状与枚举', () => {
+    const session = {
+      id: 1,
+      project_id: 2,
+      status: 'active',
+      session_id: null,
+      summary: null,
+      created_at: '2026-12-21 00:00:00',
+      updated_at: '2026-12-21 00:00:00',
+    };
+    expect(ChatSessionSchema.safeParse(session).success).toBe(true);
+    expect(ChatSessionSchema.safeParse({ ...session, status: 'nope' }).success).toBe(false);
+    expect(
+      ChatSessionSchema.safeParse({ ...session, summary: { title: 't', description: 'd' }, session_id: 'sid' }).success,
+    ).toBe(true);
+    const msg = { id: 5, role: 'user', kind: 'message', content: 'hi', status: 'pending', error: null, created_at: 'x' };
+    expect(ChatMessageSchema.safeParse(msg).success).toBe(true);
+    expect(ChatMessageSchema.safeParse({ ...msg, role: 'bot' }).success).toBe(false);
+    expect(ChatMessageSchema.safeParse({ ...msg, kind: 'memo' }).success).toBe(false);
+    expect(ChatMessageSchema.safeParse({ ...msg, status: 'waiting' }).success).toBe(false);
+    expect(
+      ChatSessionResponseSchema.safeParse({ session, messages: [msg], last_id: 5 }).success,
+    ).toBe(true);
+    expect(ChatSessionResponseSchema.safeParse({ session, messages: [], last_id: null }).success).toBe(true);
+  });
+
+  it('枚举常量与契约一致（role/kind/turn/status/fail reason）', () => {
+    expect([...CHAT_ROLES]).toEqual(['user', 'agent', 'system']);
+    expect([...CHAT_MESSAGE_KINDS]).toEqual(['message', 'summarize_request', 'summary']);
+    expect([...CHAT_TURN_STATUSES]).toEqual(['pending', 'replied', 'failed']);
+    expect([...CHAT_SESSION_STATUSES]).toEqual(['active', 'closed']);
+    expect([...CHAT_FAIL_REASONS]).toEqual(['timeout', 'executor_error', 'workdir_not_allowed', 'busy']);
+  });
+
+  it('CreateTaskRequest 增 chat_session_id（可选非负整数；缺省仍合法）', () => {
+    const base = { project_id: 1, title: 't' };
+    expect(CreateTaskRequestSchema.safeParse(base).success).toBe(true);
+    expect(CreateTaskRequestSchema.safeParse({ ...base, chat_session_id: 4 }).success).toBe(true);
+    expect(CreateTaskRequestSchema.safeParse({ ...base, chat_session_id: 0 }).success).toBe(true);
+    expect(CreateTaskRequestSchema.safeParse({ ...base, chat_session_id: -1 }).success).toBe(false);
+    expect(CreateTaskRequestSchema.safeParse({ ...base, chat_session_id: '4' }).success).toBe(false);
+  });
+});

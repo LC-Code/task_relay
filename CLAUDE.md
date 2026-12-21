@@ -18,8 +18,8 @@ Web/小程序 ──HTTPS+WSS──► Hub（Fastify + SQLite WAL + cron 调度�
 | 目录 | 职责 | 关键文件 |
 |------|------|----------|
 | `packages/shared` | **协议单一事实源**：状态机主表/WS 帧/DTO/标记行解析 | `constants.ts`、`state-machine.ts`、`protocol.ts`、`dto.ts`、`markers.ts` |
-| `packages/hub` | Fastify REST + WS 网关 + 调度器 + SQLite | `services/task-service.ts`（状态机唯一执行点 + assign prompt 烘入）、`services/execution-history.ts`（Hub 级执行记录）、`ws/gateway.ts`、`db/schema.ts`、`routes/rest.ts`、`scheduler/` |
-| `packages/agent` | 目标机 runner：WS 反连 + 无头执行 + 断线缓冲/对账 | `runner.ts`（SDK/cli 统一执行循环）、`cli-executor.ts`（缺省后端，直接 spawn CLI）、`ws-client.ts`、`queue.ts`、`config.ts`、`git.ts` |
+| `packages/hub` | Fastify REST + WS 网关 + 调度器 + SQLite | `services/task-service.ts`（状态机唯一执行点 + assign prompt 烘入）、`services/chat-service.ts`（需求沟通聊天编排）、`services/execution-history.ts`（Hub 级执行记录）、`ws/gateway.ts`、`db/schema.ts`、`routes/rest.ts`、`routes/chat-routes.ts`、`scheduler/` |
+| `packages/agent` | 目标机 runner：WS 反连 + 无头执行 + 断线缓冲/对账 | `runner.ts`（SDK/cli 统一执行循环）、`chat-runner.ts`（聊天回合纯对话执行）、`cli-executor.ts`（缺省后端，直接 spawn CLI）、`ws-client.ts`、`queue.ts`、`config.ts`、`git.ts` |
 | `packages/web` | React 19 + Vite 管理 UI | `pages/`、`components/`、`ws/useTaskEvents.ts` |
 | `deploy/` | Docker/compose/nginx/systemd/跨平台安装器 | `docker-compose.yml`、`agent-install.sh`、`agent-install.mjs`、`Dockerfile.allinone` |
 | `docs/` | PRD/架构/评审/纪律/bug 报告 | `architecture.md`（v2.2 最全）、`agent-discipline.md`（执行器纪律与新会话上下文机制） |
@@ -58,7 +58,11 @@ cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web
 - `tasks.followup_of / parent_source` 存**内部 id**（public_id `T-<n>` 只用于 API 边界与展示）。
 - 执行结果列都在 tasks 表：`result_summary/error/cost_usd/num_turns/model_usage_json/diff_snapshot/commits_json/
   session_id/started_at/finished_at`；Hub 级执行记录 = 按项目聚合这些列（不另建表）。
-- 迁移方式：`openDatabase` 每次启动全量幂等 DDL（IF NOT EXISTS）+ PRAGMA 列迁移（agents 表）。
+- 迁移方式：`openDatabase` 每次启动全量幂等 DDL（IF NOT EXISTS）+ PRAGMA 列迁移（agents/tasks 表）。
+- **需求沟通聊天**（建任务「聊一聊」侧栏）：`chat_sessions/chat_messages` 表 + Agent 帧
+  `chat_assign/chat_reply/chat_fail`（纯对话通道：无标记行/产物/git）+ REST 轮询取更新
+  （USER_PUSH 钉死 7 帧不新增）；`tasks.chat_session_id`（无 FK 同 schedule_id 先例）→ 沟通记录
+  烘入 assign prompt、建任务即关会话。机制详解见 `docs/client-connection.md` §1.8。
 
 ## 测试约定
 
@@ -68,7 +72,15 @@ cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web
 
 ## 部署速记
 
-- all-in-one 容器：`deploy/docker-compose.yml`（hub 8080 + web 8081，nginx 静态 + /api /ws 反代）。
+- **任务完成即部署（强制约束）**：每一个任务完成之后，都必须在 WSL 的 Docker 中以 **all-in-one 单容器**
+  形态完成部署（禁用两容器 compose 栈代替）；未部署不得视为任务完成。步骤：
+  `docker build -f deploy/Dockerfile.allinone -t taskrelay-allinone:latest .`（仓库根目录）→
+  `docker rm -f taskrelay`（如存在）→ `docker run -d --name taskrelay --restart unless-stopped
+  -p 127.0.0.1:8082:8082 -e HUB_JWT_SECRET="$(grep '^HUB_JWT_SECRET=' deploy/.env | cut -d= -f2)"
+  -v taskrelay-data:/data taskrelay-allinone:latest`；验证 `curl 127.0.0.1:8082/api/health`。
+- 两种形态别混：`deploy/docker-compose.yml`（hub 8080 + web 8081 两容器）是**开发/测试**形态；
+  **部署/发布**一律走 all-in-one（`Dockerfile.allinone`，单容器 nginx 8082 = 静态 + /api 反代，
+  runbook 见 `docs/deploy-allinone.md`，生产服务器即此形态）。
 - 生产（47.94.48.220）：Caddy TLS，公网入口 443，服务端口仅 loopback；服务器侧 git 拉取走 `127.0.0.1:5000`。
 - Agent 安装：Linux `deploy/agent-install.sh`；无仓库目标机用 hub 下发的跨平台 `agent-install.mjs`
   （`GET /install.mjs`，agent token 鉴权）。
@@ -83,7 +95,7 @@ cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web
   组件树内无 svg 节点，运行时图标库（如 lucide-react 组件）直接违规。几何源 lucide-react（web devDep），
   加图标在 `packages/web/scripts/gen-icons.mjs` 的 ICONS 加名后 `npm run gen:icons`
   （同批产出 `src/icons.css` + `src/icons.gen.ts`，勿手改）；组件 `components/Icon.tsx`。
-- GitHub 无 remote（本仓提交为本地 main 直线历史）；提交信息用中文 conventional commits。
+- GitHub remote：`git@github.com:LC-Code/task_relay.git`（main，直线历史）；提交信息用中文 conventional commits。
 
 ## 文档指引
 

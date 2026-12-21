@@ -1,0 +1,544 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type Database from 'better-sqlite3';
+import { CHAT_MESSAGE_CAP, CHAT_SESSION_CAP, CHAT_TIMEOUT_S } from '@taskrelay/shared';
+import {
+  createAgent,
+  createProject,
+  createTask,
+  createUser,
+  openDatabase,
+  updateAgentHeartbeat,
+  type HubDb,
+} from '../src/db/index.js';
+import {
+  buildAssignPrompt,
+  createTaskForUser,
+} from '../src/services/task-service.js';
+import {
+  buildChatContextBlock,
+  closeChatSession,
+  createChatSessionForUser,
+  expireStaleChatTurns,
+  findOnlineChatAgent,
+  getChatSessionRow,
+  handleChatFail,
+  handleChatReply,
+  listChatSessionForUser,
+  parseSummaryJson,
+  postChatMessageForUser,
+  requestChatSummaryForUser,
+  toChatMessageDTO,
+  toChatSessionDTO,
+} from '../src/services/chat-service.js';
+
+let hub: HubDb;
+let db: Database.Database;
+
+beforeEach(() => {
+  const dir = mkdtempSync(join(tmpdir(), 'tr-chat-'));
+  hub = openDatabase(join(dir, 'hub.sqlite'));
+  db = hub.db;
+});
+afterEach(() => hub.close());
+
+function stack() {
+  const u = createUser(db, { email: 'u@b.co', password_hash: 'h', name: 'u', role: 'user', status: 'active' });
+  const other = createUser(db, { email: 'o@b.co', password_hash: 'h', name: 'o', role: 'user', status: 'active' });
+  const p = createProject(db, { user_id: u.id, name: 'proj-a', repo_path: '/home/u/proj', base_branch: 'main' });
+  const agent = createAgent(db, {
+    user_id: u.id, project_id: p.id, name: 'a1', token_hash: 'h1', key_mask: 'm',
+    allowed_workdirs: ['/home/u'], max_concurrency: 1,
+  });
+  const otherAgent = createAgent(db, {
+    user_id: other.id, project_id: p.id, name: 'a-other', token_hash: 'h2', key_mask: 'm2',
+    allowed_workdirs: [], max_concurrency: 1,
+  });
+  return { u, other, p, agent, otherAgent };
+}
+
+function mkSession(userId: number, projectId: number): number {
+  const info = db.prepare('INSERT INTO chat_sessions (user_id, project_id) VALUES (?, ?)').run(userId, projectId);
+  return Number(info.lastInsertRowid);
+}
+
+/** 直接落一条消息行（绕过派发编排，测读取/回合处理用） */
+function mkMessage(sessionId: number, role: string, kind: string, content: string, status = 'replied', ageSeconds = 0): number {
+  const info = db
+    .prepare(
+      `INSERT INTO chat_messages (chat_session_id, role, kind, content, status, created_at)
+       VALUES (?, ?, ?, ?, ?, datetime('now', ?))`,
+    )
+    .run(sessionId, role, kind, content, status, `-${ageSeconds} seconds`);
+  return Number(info.lastInsertRowid);
+}
+
+describe('createChatSessionForUser', () => {
+  it('创建会话：绑定属主与项目，初始 active、无 session/summary', () => {
+    const { u, p } = stack();
+    const res = createChatSessionForUser(db, u.id, p.id);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.session.user_id).toBe(u.id);
+    expect(res.session.project_id).toBe(p.id);
+    expect(res.session.status).toBe('active');
+    expect(res.session.session_id).toBeNull();
+    expect(res.session.summary_json).toBeNull();
+  });
+
+  it('项目不存在/他人项目 → project_not_found（404 语义）', () => {
+    const { u, other, p } = stack();
+    const p2 = createProject(db, { user_id: other.id, name: 'p2', repo_path: '/x', base_branch: 'main' });
+    expect(createChatSessionForUser(db, u.id, 999).ok).toBe(false);
+    expect(createChatSessionForUser(db, u.id, p2.id)).toEqual({ ok: false, code: 'project_not_found' });
+  });
+
+  it('活跃会话达上限 → chat_session_cap', () => {
+    const { u, p } = stack();
+    for (let i = 0; i < CHAT_SESSION_CAP; i += 1) {
+      expect(createChatSessionForUser(db, u.id, p.id).ok).toBe(true);
+    }
+    expect(createChatSessionForUser(db, u.id, p.id)).toEqual({ ok: false, code: 'chat_session_cap' });
+    // 关闭一个 → 释放名额
+    closeChatSession(db, 1);
+    expect(createChatSessionForUser(db, u.id, p.id).ok).toBe(true);
+  });
+
+  it('孤儿回收：超 24h 无活动的 active 会话在下次创建时自动关闭（防 cap 死路）', () => {
+    const { u, p } = stack();
+    const stale = mkSession(u.id, p.id);
+    db.prepare("UPDATE chat_sessions SET updated_at = datetime('now', '-25 hours') WHERE id = ?").run(stale);
+    const fresh = createChatSessionForUser(db, u.id, p.id);
+    expect(fresh.ok).toBe(true);
+    expect(getChatSessionRow(db, stale, u.id)?.status).toBe('closed');
+    // 24h 内的活跃会话不受回收影响
+    const recent = mkSession(u.id, p.id);
+    createChatSessionForUser(db, u.id, p.id);
+    expect(getChatSessionRow(db, recent, u.id)?.status).toBe('active');
+  });
+});
+
+describe('findOnlineChatAgent / closeChatSession', () => {
+  it('无在线 agent → null；置 online 后返回 agent id', () => {
+    const { u, p, agent } = stack();
+    expect(findOnlineChatAgent(db, p.id, u.id)).toBeNull();
+    updateAgentHeartbeat(db, agent.id, { status: 'online', last_seen_at: new Date().toISOString() });
+    expect(findOnlineChatAgent(db, p.id, u.id)).toBe(agent.id);
+    // 他人项目查询不到
+    expect(findOnlineChatAgent(db, p.id, 99999)).toBeNull();
+  });
+
+  it('closeChatSession：active → closed；重复关闭幂等', () => {
+    const { u, p } = stack();
+    const id = mkSession(u.id, p.id);
+    closeChatSession(db, id);
+    expect(getChatSessionRow(db, id, u.id)?.status).toBe('closed');
+    closeChatSession(db, id); // 幂等
+    expect(getChatSessionRow(db, id, u.id)?.status).toBe('closed');
+  });
+});
+
+describe('postChatMessageForUser', () => {
+  it('首轮：落 pending 用户行 + 派发帧含角色块/workdir/timeout/无 session_id', () => {
+    const { u, p, agent } = stack();
+    const sid = mkSession(u.id, p.id);
+    const res = postChatMessageForUser(db, u.id, sid, '我想加一个导出功能', agent.id);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.message.role).toBe('user');
+    expect(res.message.status).toBe('pending');
+    expect(res.dispatch.agentId).toBe(agent.id);
+    const frame = res.dispatch.frame;
+    expect(frame.type).toBe('chat_assign');
+    expect(frame.chat_id).toBe(sid);
+    expect(frame.message_id).toBe(res.message.id);
+    expect(frame.workdir).toBe('/home/u/proj');
+    expect(frame.timeout_s).toBe(CHAT_TIMEOUT_S);
+    expect(frame.session_id).toBeUndefined();
+    expect(String(frame.prompt)).toContain('【需求沟通 · 平台自动追加】');
+    expect(String(frame.prompt)).toContain('proj-a');
+    expect(String(frame.prompt)).toContain('我想加一个导出功能');
+  });
+
+  it('后续轮：会话已有 session_id → 帧携带 resume 且 prompt 为裸消息（无角色块）', () => {
+    const { u, p, agent } = stack();
+    const sid = mkSession(u.id, p.id);
+    db.prepare('UPDATE chat_sessions SET session_id = ? WHERE id = ?').run('cli-sess-1', sid);
+    const res = postChatMessageForUser(db, u.id, sid, '第二问', agent.id);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.dispatch.frame.session_id).toBe('cli-sess-1');
+    expect(res.dispatch.frame.prompt).toBe('第二问');
+  });
+
+  it('归属与状态守卫：他人/不存在会话 → not_found；closed → session_closed；pending 未消 → turn_in_progress', () => {
+    const { u, other, p, agent } = stack();
+    const sid = mkSession(u.id, p.id);
+    expect(postChatMessageForUser(db, other.id, sid, 'x', agent.id)).toEqual({ ok: false, code: 'not_found' });
+    expect(postChatMessageForUser(db, u.id, 99999, 'x', agent.id)).toEqual({ ok: false, code: 'not_found' });
+    postChatMessageForUser(db, u.id, sid, '一', agent.id);
+    expect(postChatMessageForUser(db, u.id, sid, '二', agent.id)).toEqual({ ok: false, code: 'turn_in_progress' });
+    // 消解 pending（模拟回复）→ closed 会话拒发
+    db.prepare("UPDATE chat_messages SET status = 'replied' WHERE chat_session_id = ?").run(sid);
+    closeChatSession(db, sid);
+    expect(postChatMessageForUser(db, u.id, sid, '三', agent.id)).toEqual({ ok: false, code: 'session_closed' });
+  });
+
+  it('消息条数达上限 → message_cap', () => {
+    const { u, p, agent } = stack();
+    const sid = mkSession(u.id, p.id);
+    // 铺满上限行（status=replied 不触 turn_in_progress；500 行 sqlite 可承受）
+    const stmt = db.prepare("INSERT INTO chat_messages (chat_session_id, role, kind, content, status) VALUES (?, 'user', 'message', 'm', 'replied')");
+    const existing = (db.prepare('SELECT COUNT(*) AS n FROM chat_messages WHERE chat_session_id = ?').get(sid) as { n: number }).n;
+    for (let i = existing; i < CHAT_MESSAGE_CAP; i += 1) stmt.run(sid);
+    expect(postChatMessageForUser(db, u.id, sid, '溢出', agent.id)).toEqual({ ok: false, code: 'message_cap' });
+  });
+});
+
+describe('requestChatSummaryForUser', () => {
+  it('无用户消息 → no_messages', () => {
+    const { u, p, agent } = stack();
+    const sid = mkSession(u.id, p.id);
+    expect(requestChatSummaryForUser(db, u.id, sid, agent.id)).toEqual({ ok: false, code: 'no_messages' });
+  });
+
+  it('有对话 → 落 summarize_request 元回合；帧不携带 session_id（总结为独立新会话）且 prompt 含转写', () => {
+    const { u, p, agent } = stack();
+    const sid = mkSession(u.id, p.id);
+    db.prepare('UPDATE chat_sessions SET session_id = ? WHERE id = ?').run('cli-sess-9', sid);
+    mkMessage(sid, 'user', 'message', '我要导出报表');
+    mkMessage(sid, 'agent', 'message', '好的，导出 CSV 还是 Excel？');
+    const res = requestChatSummaryForUser(db, u.id, sid, agent.id);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.message.kind).toBe('summarize_request');
+    expect(res.message.status).toBe('pending');
+    expect(res.dispatch.frame.session_id).toBeUndefined();
+    const prompt = String(res.dispatch.frame.prompt);
+    expect(prompt).toContain('【对话总结 · 平台自动追加】');
+    expect(prompt).toContain('[用户] 我要导出报表');
+    expect(prompt).toContain('[Agent] 好的，导出 CSV 还是 Excel？');
+  });
+
+  it('pending 回合未消 → turn_in_progress', () => {
+    const { u, p, agent } = stack();
+    const sid = mkSession(u.id, p.id);
+    mkMessage(sid, 'user', 'message', 'q');
+    postChatMessageForUser(db, u.id, sid, 'q2', agent.id);
+    expect(requestChatSummaryForUser(db, u.id, sid, agent.id)).toEqual({ ok: false, code: 'turn_in_progress' });
+  });
+});
+
+describe('handleChatReply', () => {
+  it('常规回合并：落 agent 消息 + 用户行 replied + 会话 session_id 接续', () => {
+    const { u, p, agent } = stack();
+    const sid = mkSession(u.id, p.id);
+    const post = postChatMessageForUser(db, u.id, sid, '问题', agent.id);
+    if (!post.ok) throw new Error('post failed');
+    const res = handleChatReply(
+      db,
+      { chat_id: sid, message_id: post.message.id, session_id: 'cli-new', result: '回答内容' },
+      u.id,
+      p.id,
+    );
+    expect(res.ok).toBe(true);
+    const listed = listChatSessionForUser(db, u.id, sid);
+    if (!listed.ok) throw new Error('list failed');
+    expect(listed.messages.map((m) => [m.role, m.kind, m.status, m.content])).toEqual([
+      ['user', 'message', 'replied', '问题'],
+      ['agent', 'message', 'replied', '回答内容'],
+    ]);
+    expect(listed.session.session_id).toBe('cli-new');
+  });
+
+  it('总结回合并（解析成功）：落 summary 行 + summary_json；不更新会话 session_id', () => {
+    const { u, p, agent } = stack();
+    const sid = mkSession(u.id, p.id);
+    mkMessage(sid, 'user', 'message', '需求X');
+    const req = requestChatSummaryForUser(db, u.id, sid, agent.id);
+    if (!req.ok) throw new Error('summary request failed');
+    const res = handleChatReply(
+      db,
+      { chat_id: sid, message_id: req.message.id, session_id: 'cli-sum', result: '{"title": "任务X", "description": "描述X"}' },
+      u.id,
+      p.id,
+    );
+    expect(res.ok).toBe(true);
+    const row = getChatSessionRow(db, sid, u.id);
+    expect(row?.summary_json).toBe(JSON.stringify({ title: '任务X', description: '描述X' }));
+    expect(row?.session_id).toBeNull(); // 总结为独立会话，不回写聊天接续 id
+    const listed = listChatSessionForUser(db, u.id, sid);
+    if (!listed.ok) throw new Error('list failed');
+    const summaryRow = listed.messages.find((m) => m.kind === 'summary');
+    expect(summaryRow?.role).toBe('system');
+    expect(summaryRow?.status).toBe('replied');
+  });
+
+  it('总结回合并（解析失败）：请求行 failed=parse_failed，summary_json 保持 null', () => {
+    const { u, p, agent } = stack();
+    const sid = mkSession(u.id, p.id);
+    mkMessage(sid, 'user', 'message', '需求X');
+    const req = requestChatSummaryForUser(db, u.id, sid, agent.id);
+    if (!req.ok) throw new Error('summary request failed');
+    handleChatReply(db, { chat_id: sid, message_id: req.message.id, session_id: 's', result: '这不是 JSON' }, u.id, p.id);
+    const listed = listChatSessionForUser(db, u.id, sid);
+    if (!listed.ok) throw new Error('list failed');
+    const reqRow = listed.messages.find((m) => m.kind === 'summarize_request');
+    expect(reqRow?.status).toBe('failed');
+    expect(reqRow?.error).toBe('parse_failed');
+    expect(getChatSessionRow(db, sid, u.id)?.summary_json).toBeNull();
+  });
+
+  it('归属不符/回合已消解 → not_found（stale 帧忽略）', () => {
+    const { u, p, agent, otherAgent } = stack();
+    const sid = mkSession(u.id, p.id);
+    const post = postChatMessageForUser(db, u.id, sid, 'q', agent.id);
+    if (!post.ok) throw new Error('post failed');
+    // 他人 agent（跨用户）→ not_found
+    expect(handleChatReply(db, { chat_id: sid, message_id: post.message.id, session_id: 's', result: 'r' }, otherAgent.user_id, otherAgent.project_id)).toEqual({
+      ok: false,
+      code: 'not_found',
+    });
+    // 同一用户但项目不符（agent.project_id 不匹配会话项目）→ not_found
+    expect(handleChatReply(db, { chat_id: sid, message_id: post.message.id, session_id: 's', result: 'r' }, u.id, p.id + 1000)).toEqual({
+      ok: false,
+      code: 'not_found',
+    });
+    // stale：回合已 replied 再回 → stale（会话归属正确但回合已消解；gateway 降为 info 日志）
+    handleChatReply(db, { chat_id: sid, message_id: post.message.id, session_id: 's', result: 'r' }, u.id, p.id);
+    expect(handleChatReply(db, { chat_id: sid, message_id: post.message.id, session_id: 's', result: 'r2' }, u.id, p.id)).toEqual({
+      ok: false,
+      code: 'stale',
+    });
+    expect(handleChatFail(db, { chat_id: sid, message_id: post.message.id, reason: 'timeout' }, u.id, p.id)).toEqual({
+      ok: false,
+      code: 'stale',
+    });
+  });
+});
+
+describe('handleChatFail', () => {
+  it('置 failed（error=reason[:detail]）；常规回合 executor_error 清空 session_id 自愈', () => {
+    const { u, p, agent } = stack();
+    const sid = mkSession(u.id, p.id);
+    db.prepare('UPDATE chat_sessions SET session_id = ? WHERE id = ?').run('cli-old', sid);
+    const post = postChatMessageForUser(db, u.id, sid, 'q', agent.id);
+    if (!post.ok) throw new Error('post failed');
+    handleChatFail(db, { chat_id: sid, message_id: post.message.id, reason: 'executor_error', detail: 'boom' }, u.id, p.id);
+    const listed = listChatSessionForUser(db, u.id, sid);
+    if (!listed.ok) throw new Error('list failed');
+    expect(listed.messages[0].status).toBe('failed');
+    expect(listed.messages[0].error).toBe('executor_error: boom');
+    expect(getChatSessionRow(db, sid, u.id)?.session_id).toBeNull();
+  });
+
+  it('timeout 保留 session_id（会话仍有效，仅本轮超时）；总结回合失败不清 session_id', () => {
+    const { u, p, agent } = stack();
+    const sid = mkSession(u.id, p.id);
+    db.prepare('UPDATE chat_sessions SET session_id = ? WHERE id = ?').run('cli-old', sid);
+    mkMessage(sid, 'user', 'message', 'q');
+    const post = postChatMessageForUser(db, u.id, sid, 'q2', agent.id);
+    if (!post.ok) throw new Error('post failed');
+    handleChatFail(db, { chat_id: sid, message_id: post.message.id, reason: 'timeout' }, u.id, p.id);
+    expect(getChatSessionRow(db, sid, u.id)?.session_id).toBe('cli-old');
+
+    const req = requestChatSummaryForUser(db, u.id, sid, agent.id);
+    if (!req.ok) throw new Error('summary request failed');
+    handleChatFail(db, { chat_id: sid, message_id: req.message.id, reason: 'executor_error' }, u.id, p.id);
+    expect(getChatSessionRow(db, sid, u.id)?.session_id).toBe('cli-old'); // 总结不依赖 resume，保留
+  });
+
+  it('归属不符/未知回合 → not_found', () => {
+    const { u, p, agent } = stack();
+    const sid = mkSession(u.id, p.id);
+    const post = postChatMessageForUser(db, u.id, sid, 'q', agent.id);
+    if (!post.ok) throw new Error('post failed');
+    expect(handleChatFail(db, { chat_id: sid, message_id: post.message.id, reason: 'busy' }, 99999, p.id)).toEqual({
+      ok: false,
+      code: 'not_found',
+    });
+    // 会话归属正确但回合 id 未知/已消解 → stale（非安全信号）；归属不符才 not_found
+    expect(handleChatFail(db, { chat_id: sid, message_id: post.message.id + 77, reason: 'busy' }, u.id, p.id)).toEqual({
+      ok: false,
+      code: 'stale',
+    });
+  });
+});
+
+describe('懒过期 expireStaleChatTurns', () => {
+  it('超宽限期的 pending → failed(timeout)；宽限期内保留；list 前自动过期', () => {
+    const { u, p } = stack();
+    const sid = mkSession(u.id, p.id);
+    mkMessage(sid, 'user', 'message', '新消息', 'pending', 10); // 10s 前：宽限期内
+    mkMessage(sid, 'user', 'message', '旧消息', 'pending', 3600); // 1h 前：过期
+    const expired = expireStaleChatTurns(db, sid);
+    expect(expired).toBe(1);
+    const listed = listChatSessionForUser(db, u.id, sid);
+    if (!listed.ok) throw new Error('list failed');
+    const byContent = new Map(listed.messages.map((m) => [m.content, m]));
+    expect(byContent.get('旧消息')?.status).toBe('failed');
+    expect(byContent.get('旧消息')?.error).toBe('timeout');
+    expect(byContent.get('新消息')?.status).toBe('pending');
+  });
+
+  it('过期后可再发新消息（turn_in_progress 解除）', () => {
+    const { u, p, agent } = stack();
+    const sid = mkSession(u.id, p.id);
+    mkMessage(sid, 'user', 'message', '卡死回合', 'pending', 3600);
+    const res = postChatMessageForUser(db, u.id, sid, '重发', agent.id);
+    expect(res.ok).toBe(true);
+  });
+});
+
+describe('parseSummaryJson', () => {
+  it('纯 JSON / 围栏 / 散文包裹三级兜底', () => {
+    expect(parseSummaryJson('{"title":"t","description":"d"}')).toEqual({ title: 't', description: 'd' });
+    expect(parseSummaryJson('```json\n{"title":"t","description":"d"}\n```')).toEqual({ title: 't', description: 'd' });
+    expect(parseSummaryJson('好的，总结如下：{"title":"t","description":"d"} 以上。')).toEqual({ title: 't', description: 'd' });
+  });
+
+  it('形状不合 → null（非对象/缺 title/空 title/title 超长/非 JSON）', () => {
+    expect(parseSummaryJson('不是 JSON')).toBeNull();
+    expect(parseSummaryJson('[1,2]')).toBeNull();
+    expect(parseSummaryJson('{"description":"d"}')).toBeNull();
+    expect(parseSummaryJson('{"title":"  ","description":"d"}')).toBeNull();
+    expect(parseSummaryJson(`{"title":"${'t'.repeat(501)}","description":"d"}`)).toBeNull();
+    expect(parseSummaryJson('null')).toBeNull();
+  });
+
+  it('description 缺省允许（空串），title 去首尾空白', () => {
+    expect(parseSummaryJson('{"title":" t ","description":""}')).toEqual({ title: 't', description: '' });
+    expect(parseSummaryJson('{"title":"t"}')).toEqual({ title: 't', description: '' });
+  });
+});
+
+describe('DTO 映射', () => {
+  it('toChatSessionDTO：summary_json 解析为对象；坏 JSON → null', () => {
+    const { u, p } = stack();
+    const sid = mkSession(u.id, p.id);
+    db.prepare('UPDATE chat_sessions SET summary_json = ? WHERE id = ?').run(JSON.stringify({ title: 't', description: 'd' }), sid);
+    const dto = toChatSessionDTO(getChatSessionRow(db, sid, u.id)!);
+    expect(dto.summary).toEqual({ title: 't', description: 'd' });
+    expect(dto.status).toBe('active');
+    db.prepare('UPDATE chat_sessions SET summary_json = ? WHERE id = ?').run('{bad', sid);
+    expect(toChatSessionDTO(getChatSessionRow(db, sid, u.id)!).summary).toBeNull();
+  });
+
+  it('toChatMessageDTO：字段直映射', () => {
+    const { u, p } = stack();
+    const sid = mkSession(u.id, p.id);
+    const id = mkMessage(sid, 'user', 'message', 'hi');
+    const row = db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(id)!;
+    expect(toChatMessageDTO(row as never)).toEqual({
+      id,
+      role: 'user',
+      kind: 'message',
+      content: 'hi',
+      status: 'replied',
+      error: null,
+      created_at: (row as { created_at: string }).created_at,
+    });
+  });
+});
+
+describe('buildChatContextBlock（assign prompt 烘入）', () => {
+  it('无会话 id / 会话不存在 / 无消息无总结 → null', () => {
+    const { u, p } = stack();
+    expect(buildChatContextBlock(db, null, u.id)).toBeNull();
+    expect(buildChatContextBlock(db, 99999, u.id)).toBeNull();
+    const sid = mkSession(u.id, p.id);
+    expect(buildChatContextBlock(db, sid, u.id)).toBeNull();
+  });
+
+  it('有对话：总结块 + 旧→新消息序 + 单条截断', () => {
+    const { u, p } = stack();
+    const sid = mkSession(u.id, p.id);
+    db.prepare('UPDATE chat_sessions SET summary_json = ? WHERE id = ?').run(JSON.stringify({ title: '导出报表', description: '支持 CSV' }), sid);
+    mkMessage(sid, 'user', 'message', '第一问');
+    mkMessage(sid, 'agent', 'message', '第一答');
+    mkMessage(sid, 'user', 'message', `${'x'.repeat(800)}`); // 超长 → 截断至 500
+    const block = buildChatContextBlock(db, sid, u.id);
+    expect(block).toContain('【需求沟通记录 · 自动生成】');
+    expect(block).toContain('【沟通总结】导出报表');
+    expect(block).toContain('支持 CSV');
+    const userIdx = block!.indexOf('- [用户] 第一问');
+    const agentIdx = block!.indexOf('- [Agent] 第一答');
+    expect(userIdx).toBeGreaterThan(-1);
+    expect(agentIdx).toBeGreaterThan(userIdx); // 旧→新
+    expect(block).toContain('- [用户] ' + 'x'.repeat(500));
+    expect(block).not.toContain('x'.repeat(501));
+  });
+
+  it('元回合（summarize_request/summary）不入记录块', () => {
+    const { u, p } = stack();
+    const sid = mkSession(u.id, p.id);
+    mkMessage(sid, 'system', 'summarize_request', '', 'replied');
+    mkMessage(sid, 'system', 'summary', '{"title":"t"}');
+    expect(buildChatContextBlock(db, sid, u.id)).toBeNull();
+  });
+
+  it('他人会话 id → null（IDOR）', () => {
+    const { u, other, p } = stack();
+    const sid = mkSession(u.id, p.id);
+    mkMessage(sid, 'user', 'message', 'q');
+    expect(buildChatContextBlock(db, sid, other.id)).toBeNull();
+  });
+});
+
+describe('createTaskForUser × 聊天会话集成', () => {
+  it('带 chat_session_id 建任务：上下文烘入 prompt + 会话关闭', () => {
+    const { u, p } = stack();
+    const sid = mkSession(u.id, p.id);
+    mkMessage(sid, 'user', 'message', '我要导出报表');
+    mkMessage(sid, 'agent', 'message', '确认 CSV 格式？');
+    db.prepare('UPDATE chat_sessions SET summary_json = ? WHERE id = ?').run(JSON.stringify({ title: '导出', description: 'CSV' }), sid);
+    const res = createTaskForUser(db, u.id, { project_id: p.id, title: '导出报表', chat_session_id: sid });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.task.chat_session_id).toBe(sid);
+    expect(getChatSessionRow(db, sid, u.id)?.status).toBe('closed');
+    const prompt = buildAssignPrompt(db, res.task);
+    expect(prompt).toContain('【需求沟通记录 · 自动生成】');
+    expect(prompt).toContain('【沟通总结】导出');
+    expect(prompt).toContain('- [用户] 我要导出报表');
+    expect(prompt).toContain('- [Agent] 确认 CSV 格式？');
+    // 无聊天任务不含该块
+    const plain = createTaskForUser(db, u.id, { project_id: p.id, title: 'plain' });
+    if (plain.ok) expect(buildAssignPrompt(db, plain.task)).not.toContain('【需求沟通记录');
+  });
+
+  it('聊天会话不存在/他人 → chat_session_not_found（任务不建）', () => {
+    const { u, other, p } = stack();
+    const sid = mkSession(other.id, p.id);
+    const res = createTaskForUser(db, u.id, { project_id: p.id, title: 't', chat_session_id: sid });
+    expect(res).toEqual({ ok: false, code: 'chat_session_not_found' });
+    expect(createTaskForUser(db, u.id, { project_id: p.id, title: 't', chat_session_id: 99999 })).toEqual({
+      ok: false,
+      code: 'chat_session_not_found',
+    });
+    expect((db.prepare('SELECT COUNT(*) AS n FROM tasks').get() as { n: number }).n).toBe(0);
+  });
+
+  it('跨项目 chat_session_id → chat_session_not_found（防错误仓库上下文烘入）', () => {
+    const { u, p } = stack();
+    const p2 = createProject(db, { user_id: u.id, name: 'proj-b', repo_path: '/home/u/proj-b', base_branch: 'main' });
+    const sid = mkSession(u.id, p2.id); // 会话属项目 B
+    const res = createTaskForUser(db, u.id, { project_id: p.id, title: 't', chat_session_id: sid });
+    expect(res).toEqual({ ok: false, code: 'chat_session_not_found' });
+    expect((db.prepare('SELECT COUNT(*) AS n FROM tasks').get() as { n: number }).n).toBe(0);
+    // 同项目建任务则通过
+    expect(createTaskForUser(db, u.id, { project_id: p2.id, title: 't2', chat_session_id: sid }).ok).toBe(true);
+  });
+
+  it('createTask 仓库直建（无服务层校验路径）chat_session_id 缺省 null 不炸', () => {
+    const { u, p } = stack();
+    const row = createTask(db, {
+      user_id: u.id, project_id: p.id, title: 't', description: null, priority: 'medium',
+      permission_mode: null, timeout_s: null, max_budget_usd: null, auto_commit_push: 1,
+      followup_of: null, parent_source: null,
+    });
+    expect(row.chat_session_id).toBeNull();
+  });
+});

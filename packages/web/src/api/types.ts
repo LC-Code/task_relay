@@ -200,6 +200,44 @@ export interface CreateTaskInput {
   parent_source?: string;
   /** 预上传图片 id（POST /api/uploads 返回）；建任务时转写为任务附件 */
   image_ids?: number[];
+  /** 需求沟通聊天会话 id：建任务时沟通记录烘入执行上下文，会话随即关闭 */
+  chat_session_id?: number;
+}
+
+/* ---------- 需求沟通聊天（REST 镜像 shared dto.ts Chat*Schema） ---------- */
+
+export interface ChatSummary {
+  title: string;
+  description: string;
+}
+
+export interface ChatSession {
+  id: number;
+  project_id: number;
+  status: 'active' | 'closed';
+  /** 最近一轮 Agent CLI 会话（Hub 内部接续用；Web 只读展示） */
+  session_id: string | null;
+  /** 「从对话生成」最新成功产物（未生成/解析失败为 null） */
+  summary: ChatSummary | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChatMessage {
+  id: number;
+  role: 'user' | 'agent' | 'system';
+  /** message=常规对话；summarize_request/summary=总结元回合（面板不直显请求行） */
+  kind: 'message' | 'summarize_request' | 'summary';
+  content: string;
+  status: 'pending' | 'replied' | 'failed';
+  error: string | null;
+  created_at: string;
+}
+
+export interface ChatSessionResponse {
+  session: ChatSession;
+  messages: ChatMessage[];
+  last_id: number | null;
 }
 
 /** PATCH /api/tasks/:publicId 输入（仅待领取任务可编辑）；description null = 清空描述 */

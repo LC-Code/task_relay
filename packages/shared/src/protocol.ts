@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   ARTIFACT_KINDS,
+  CHAT_FAIL_REASONS,
   EXECUTOR_TYPES,
   FAIL_REASONS,
   IGNORED_REASONS,
@@ -128,6 +129,46 @@ export const ReconcileFrameSchema = ReconcilePayloadSchema.extend({ type: z.lite
 
 export const HelloPayloadSchema = HelloSchema;
 
+/* ---------- 需求沟通聊天帧（独立于任务管道：chat_id/message_id 关联回合；
+ *  USER_PUSH 钉死 7 个不新增推送帧 → Web 端聊天更新走 REST 轮询） ---------- */
+
+/** Hub→Agent：派发一轮聊天（prompt 含角色块/总结指令；session_id 供多轮 resume 接续） */
+export const ChatAssignSchema = z
+  .object({
+    type: z.literal('chat_assign'),
+    chat_id: z.number().int().min(1),
+    message_id: z.number().int().min(1),
+    prompt: z.string().min(1).max(TEXT_MAX),
+    workdir: z.string().min(1).max(4096),
+    session_id: z.string().min(1).max(64).optional(),
+    timeout_s: z.number().int().positive().optional(),
+  })
+  .strict();
+
+/** Agent→Hub：聊天回复（session_id 回传，Hub 存会话供下一轮 resume） */
+export const ChatReplySchema = z
+  .object({
+    type: z.literal('chat_reply'),
+    chat_id: z.number().int().min(1),
+    message_id: z.number().int().min(1),
+    session_id: z.string().min(1).max(64),
+    result: z.string().min(1).max(TEXT_MAX),
+    cost_usd: z.number().nonnegative().optional(),
+    num_turns: z.number().int().nonnegative().optional(),
+  })
+  .strict();
+
+/** Agent→Hub：聊天回合失败（reason 枚举；detail 补充细节入消息 error 列） */
+export const ChatFailSchema = z
+  .object({
+    type: z.literal('chat_fail'),
+    chat_id: z.number().int().min(1),
+    message_id: z.number().int().min(1),
+    reason: z.enum(CHAT_FAIL_REASONS),
+    detail: z.string().max(TEXT_MAX).optional(),
+  })
+  .strict();
+
 export const AGENT_UP_FRAME = z.discriminatedUnion('type', [
   HelloSchema.extend({ type: z.literal('hello') }).strict(),
   StartedSchema,
@@ -141,6 +182,8 @@ export const AGENT_UP_FRAME = z.discriminatedUnion('type', [
   AgentReadySchema,
   FlushDoneSchema,
   ReconcileFrameSchema,
+  ChatReplySchema,
+  ChatFailSchema,
 ]);
 
 /* ---------- Agent 下行帧 ---------- */
@@ -205,6 +248,7 @@ export const ReconcileRejectSchema = z
 export const AGENT_DOWN_FRAME = z.discriminatedUnion('type', [
   HelloOkSchema,
   AssignSchema,
+  ChatAssignSchema,
   CancelSchema,
   AnswerSchema,
   PongSchema,

@@ -88,6 +88,45 @@ export type FailReason = (typeof FAIL_REASONS)[number];
 export const IGNORED_REASONS = ['already_running', 'terminal_state', 'unknown_task'] as const;
 export type IgnoredReason = (typeof IGNORED_REASONS)[number];
 
+/* ---------- 需求沟通聊天（创建任务前与 Agent 澄清需求；独立于任务状态机） ---------- */
+
+/** 聊天会话状态：active=沟通中（可发消息）；closed=已结束（任务创建即关闭，历史只读） */
+export const CHAT_SESSION_STATUSES = ['active', 'closed'] as const;
+export type ChatSessionStatus = (typeof CHAT_SESSION_STATUSES)[number];
+
+/** 聊天消息角色 */
+export const CHAT_ROLES = ['user', 'agent', 'system'] as const;
+export type ChatRole = (typeof CHAT_ROLES)[number];
+
+/** 聊天消息类别：message=常规对话；summarize_request=总结请求（元回合）；summary=总结结果（元回合） */
+export const CHAT_MESSAGE_KINDS = ['message', 'summarize_request', 'summary'] as const;
+export type ChatMessageKind = (typeof CHAT_MESSAGE_KINDS)[number];
+
+/** 聊天消息回合状态：pending=等待 Agent 回复；replied=已回复；failed=失败（error 列存原因） */
+export const CHAT_TURN_STATUSES = ['pending', 'replied', 'failed'] as const;
+export type ChatTurnStatus = (typeof CHAT_TURN_STATUSES)[number];
+
+/** chat_fail 帧原因枚举 */
+export const CHAT_FAIL_REASONS = ['timeout', 'executor_error', 'workdir_not_allowed', 'busy'] as const;
+export type ChatFailReason = (typeof CHAT_FAIL_REASONS)[number];
+
+/** 单条聊天消息内容上限 */
+export const CHAT_TEXT_MAX = 10_000;
+/** 聊天回合 Agent 执行超时（秒，chat_assign.timeout_s 下发）；Hub 懒过期宽限 = 该值 + 60s */
+export const CHAT_TIMEOUT_S = 300;
+/** 每用户活跃聊天会话上限（防孤儿会话堆积） */
+export const CHAT_SESSION_CAP = 20;
+/** 单会话消息条数上限（超出拒发，防单会话无限膨胀） */
+export const CHAT_MESSAGE_CAP = 500;
+/** 需求沟通记录烘入 assign prompt：最多消息条数与单条截断 */
+export const CHAT_CONTEXT_MAX_MESSAGES = 20;
+export const CHAT_CONTEXT_MSG_MAX = 500;
+/** 总结回合转写注入：最多消息条数与单条截断（转写直入 prompt，不依赖 resume——CLI 会话丢失不失真） */
+export const CHAT_SUMMARY_TRANSCRIPT_MESSAGES = 40;
+export const CHAT_SUMMARY_TRANSCRIPT_MSG_MAX = 1000;
+/** 聊天回合懒过期宽限（秒）：Agent 执行超时 + 60s 余量；Hub 无定时器，读取/新发时按 created_at 判定 */
+export const CHAT_EXPIRE_S = CHAT_TIMEOUT_S + 60;
+
 export const PERMISSION_MODES = ['bypass', 'dontAsk', 'acceptEdits'] as const;
 export type PermissionMode = (typeof PERMISSION_MODES)[number];
 

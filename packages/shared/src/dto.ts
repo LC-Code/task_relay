@@ -1,5 +1,18 @@
 import { z } from 'zod';
-import { NOTIFICATION_TYPES, PRIORITIES, PUBLIC_ID_RE, ROLES, TASK_STATUSES, TEXT_MAX, TITLE_MAX } from './constants.js';
+import {
+  CHAT_MESSAGE_KINDS,
+  CHAT_ROLES,
+  CHAT_SESSION_STATUSES,
+  CHAT_TEXT_MAX,
+  CHAT_TURN_STATUSES,
+  NOTIFICATION_TYPES,
+  PRIORITIES,
+  PUBLIC_ID_RE,
+  ROLES,
+  TASK_STATUSES,
+  TEXT_MAX,
+  TITLE_MAX,
+} from './constants.js';
 
 /**
  * REST DTO（architecture §4.1）。全部 .strict()；
@@ -49,6 +62,8 @@ export const CreateTaskRequestSchema = z
     parent_source: PublicId.optional(),
     /** 预上传图片 id（POST /api/uploads 返回）；创建时落为任务附件（images ≤ 20） */
     image_ids: z.array(z.number().int().min(0)).max(20).optional(),
+    /** 需求沟通聊天会话 id（POST /api/chat/sessions 返回）：创建时烘入沟通记录为任务起始上下文，会话随即关闭 */
+    chat_session_id: z.number().int().min(0).optional(),
   })
   .strict();
 
@@ -118,3 +133,54 @@ export const NotificationsResponseSchema = z
   })
   .strict();
 export type NotificationsResponse = z.infer<typeof NotificationsResponseSchema>;
+
+/* ---------- 需求沟通聊天 DTO（创建任务前与 Agent 澄清需求；IDOR：会话按属主校验，违者 404） ---------- */
+
+/** POST /api/chat/sessions 请求：聊天会话绑定项目（Agent 在该项目仓库内沟通） */
+export const CreateChatSessionRequestSchema = z.object({ project_id: z.number().int().min(0) }).strict();
+
+/** POST /api/chat/sessions/:id/messages 请求 */
+export const ChatMessagePostSchema = z.object({ content: z.string().min(1).max(CHAT_TEXT_MAX) }).strict();
+
+/** 「从对话生成」产物：总结对话得到的任务标题 + 描述（回填新建任务表单） */
+export const ChatSummarySchema = z
+  .object({ title: z.string().min(1).max(TITLE_MAX), description: z.string().max(TEXT_MAX) })
+  .strict();
+
+/** 聊天会话 DTO（session_id = 最近一轮 Agent CLI 会话，供 resume 接续） */
+export const ChatSessionSchema = z
+  .object({
+    id: z.number().int(),
+    project_id: z.number().int(),
+    status: z.enum(CHAT_SESSION_STATUSES),
+    session_id: z.string().nullable(),
+    summary: ChatSummarySchema.nullable(),
+    created_at: z.string(),
+    updated_at: z.string(),
+  })
+  .strict();
+
+/** 聊天消息 DTO（status 跟踪 Agent 回合：pending 等待回复 / failed 时 error 存原因） */
+export const ChatMessageSchema = z
+  .object({
+    id: z.number().int(),
+    role: z.enum(CHAT_ROLES),
+    kind: z.enum(CHAT_MESSAGE_KINDS),
+    content: z.string().max(TEXT_MAX),
+    status: z.enum(CHAT_TURN_STATUSES),
+    error: z.string().nullable(),
+    created_at: z.string(),
+  })
+  .strict();
+
+/** GET /api/chat/sessions/:id 响应：全量消息列表（USER_PUSH 钉死 7 个 → 聊天实时性走 REST 轮询） */
+export const ChatSessionResponseSchema = z
+  .object({
+    session: ChatSessionSchema,
+    messages: z.array(ChatMessageSchema).max(1000),
+    last_id: z.number().int().nullable(),
+  })
+  .strict();
+export type ChatSessionDTO = z.infer<typeof ChatSessionSchema>;
+export type ChatMessageDTO = z.infer<typeof ChatMessageSchema>;
+export type ChatSummaryDTO = z.infer<typeof ChatSummarySchema>;

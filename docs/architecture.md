@@ -71,6 +71,8 @@ agents       (id, user_id, project_id, name, description, location, executor_typ
               status, last_seen_at, version, done_count, created_at)
 tasks        (id, public_id UNIQUE, user_id, project_id, agent_id NULL, schedule_id NULL,
               followup_of NULL, parent_source NULL, kind DEFAULT 'task',
+              chat_session_id NULL,                              -- 需求沟通聊天（无 FK 同 schedule_id 先例）：
+                                                                 -- 建任务烘入沟通记录为起始上下文，会话即关闭
               title, description, priority, status,
               permission_mode,                                  -- assign 时审计快照（Agent 配置 only）
               timeout_s NULL, max_budget_usd NULL, auto_commit_push DEFAULT 1,
@@ -78,6 +80,12 @@ tasks        (id, public_id UNIQUE, user_id, project_id, agent_id NULL, schedule
               tokens_in, tokens_out, cost_usd, num_turns, model_usage_json,
               diff_snapshot, commits_json, archived_at, starred_at,
               created_at, assigned_at, started_at, finished_at)
+chat_sessions(id, user_id, project_id, session_id NULL,          -- 最近一轮 CLI 会话（resume 接续；
+              status DEFAULT 'active', summary_json NULL,        -- executor_error 失败清空自愈）
+              created_at, updated_at)                            -- summary_json=「从对话生成」产物 {title,description}
+chat_messages(id, chat_session_id, role, kind DEFAULT 'message', -- role=user/agent/system；
+              content, status DEFAULT 'replied', error NULL,     -- kind=message/summarize_request/summary；
+              created_at)                                        -- status=pending/replied/failed（懒过期置 timeout）
 messages     (id, task_id, author_type, author_id NULL, kind, content, options_json, meta_json, created_at)
 task_events  (id, task_id, seq INT, type, payload JSON, created_at)   -- 保留策略见 §6
 artifacts    (id, task_id, user_id, filename, title, kind, mime_type, size, storage_path,
@@ -128,12 +136,16 @@ tasks(列表过滤[含 archived]/创建[来源任务参数/timeout/priority/auto
 归档·解档[仅终止态可归档；解档=重新放入看板，状态不变]) ·
 tasks/:pubId/messages(列表/答复/参考图) · tasks/:pubId/artifacts · artifacts/:id(attachment 白名单) ·
 notifications(列表[+unread_count]/单条已读[幂等]/全部已读；IDOR 同总规则) ·
+chat(sessions 创建[绑定项目]/详情[全量消息，轮询主读路径]/messages 发送/summarize 总结回合；
+IDOR 同总规则；机制见 client-connection §1.8) ·
 schedules(CRUD) · ws(ticket)
 
 ### 4.2 Agent 通道
-**WS 帧（穷举以 client-connection §6 为准）**：下行 hello_ok/assign/cancel/answer/pong/reconcile_reject；
+**WS 帧（穷举以 client-connection §6 为准）**：下行 hello_ok/assign/chat_assign/cancel/answer/pong/reconcile_reject；
 上行 hello(含 running_tasks+completed_pending)/started/event_batch/complete/fail/cancelled_ack/
-ignored/ping/agent_ready/flush_done/reconcile。关闭码 4401/4403/4409/4410/4429。
+ignored/ping/agent_ready/flush_done/reconcile/chat_reply/chat_fail。关闭码 4401/4403/4409/4410/4429。
+**聊天通道（chat_*）**：需求沟通独立帧组（纯对话：无标记行/产物/成果裁定/git）；断线不缓冲，
+Hub 懒过期兜底（client-connection §1.8）。
 **轮询降级端点（统一清单，与 v8 同构）**：POST heartbeat · GET tasks?status=pending ·
 GET tasks/:pubId · GET tasks/:pubId/state · GET tasks/:pubId/context ·
 GET tasks/:pubId/messages?after · POST claim(原子 409) · PATCH tasks/:pubId/status ·
@@ -144,7 +156,8 @@ POST tasks/:pubId/messages · POST tasks/:pubId/attachments · POST tasks/:pubId
 ### 4.3 用户 WS 推送（统一命名）
 task.created|task.status|task.message|task.event|task.artifact|agent.status|schedule.fired
 （事件名钉死 7 个——doc-alignment 漂移锁；**系统通知模块不新增帧**：通知落库后，
-Web 端由既有 task.status / task.message(question) 帧驱动防抖 REST 校准刷新通知中心。）
+Web 端由既有 task.status / task.message(question) 帧驱动防抖 REST 校准刷新通知中心；
+**需求沟通聊天同理不新增帧**：面板轮询 GET /api/chat/sessions/:id 取更新。）
 
 ## 5. Agent 执行设计（SDK）
 

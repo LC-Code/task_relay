@@ -4,6 +4,9 @@ import type {
   Artifact,
   AuditLog,
   AuthUser,
+  ChatMessage,
+  ChatSession,
+  ChatSessionResponse,
   CreateTaskInput,
   LoginResponse,
   Message,
@@ -327,6 +330,36 @@ export class ApiClient {
     const qs = afterSeq !== undefined ? `?after_seq=${afterSeq}` : '';
     const res = await this.request<{ events: TaskEvent[] }>('GET', `/api/tasks/${encodeURIComponent(publicId)}/events${qs}`);
     return res.events;
+  }
+
+  /* ---------- chat（需求沟通聊天；实时性=REST 轮询，USER_PUSH 无聊天帧） ---------- */
+
+  /** 创建聊天会话（绑定项目；活跃会话上限 429 chat_session_cap） */
+  async createChatSession(projectId: number): Promise<ChatSession> {
+    const res = await this.request<{ session: ChatSession }>('POST', '/api/chat/sessions', { project_id: projectId });
+    return res.session;
+  }
+
+  /** 会话详情 + 全量消息（面板轮询主读路径） */
+  async getChatSession(id: number): Promise<ChatSessionResponse> {
+    return this.request<ChatSessionResponse>('GET', `/api/chat/sessions/${id}`);
+  }
+
+  /** 发送用户消息（409 no_agent_online/turn_in_progress/session_closed/message_cap） */
+  async postChatMessage(id: number, content: string): Promise<ChatMessage> {
+    const res = await this.request<{ message: ChatMessage }>('POST', `/api/chat/sessions/${id}/messages`, { content });
+    return res.message;
+  }
+
+  /** 「从对话生成」：发起总结元回合，返回请求行 id（轮询见 summary 行/请求行 failed 即达终态） */
+  async requestChatSummary(id: number): Promise<number> {
+    const res = await this.request<{ message_id: number }>('POST', `/api/chat/sessions/${id}/summarize`, {});
+    return res.message_id;
+  }
+
+  /** 关闭会话（对话框放弃路径；幂等，历史保留只读） */
+  async deleteChatSession(id: number): Promise<void> {
+    await this.request<void>('DELETE', `/api/chat/sessions/${id}`);
   }
 
   /* ---------- artifacts ---------- */

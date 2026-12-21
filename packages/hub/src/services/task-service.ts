@@ -16,6 +16,7 @@ import {
 import type { TaskRow, UploadRow } from '../db/types.js';
 import { buildExecutionHistoryBlock } from './execution-history.js';
 import { createTaskNotification } from './notification-service.js';
+import { buildChatContextBlock, closeChatSession, getChatSessionRow } from './chat-service.js';
 
 /**
  * 任务服务层：状态机唯一执行点（主表=shared TASK_TRANSITIONS）、终止态守卫、
@@ -36,6 +37,8 @@ export interface CreateTaskForUserInput {
   parent_source?: string | null;
   /** 预上传图片 id（POST /api/uploads）；建任务时转写为 artifacts（kind=screenshot） */
   image_ids?: number[];
+  /** 需求沟通聊天会话 id（POST /api/chat/sessions）：沟通记录烘入 assign prompt，建后会话关闭 */
+  chat_session_id?: number | null;
 }
 
 /** assign 帧图片附件元数据（Agent 经 GET /api/agent/artifacts/:id 下载） */
@@ -75,6 +78,12 @@ export function createTaskForUser(
       if (!src || src.user_id !== userId) return { ok: false, code: 'source_not_found' };
     }
   }
+  // 聊天会话校验（不存在/他人/跨项目 → 404 语义；跨项目拒收防错误仓库上下文烘入；
+  // 与 image_ids 同批前置，避免半途失败）
+  if (input.chat_session_id !== undefined && input.chat_session_id !== null) {
+    const chat = getChatSessionRow(db, input.chat_session_id, userId);
+    if (!chat || chat.project_id !== input.project_id) return { ok: false, code: 'chat_session_not_found' };
+  }
   // 预上传 image_ids 先全量校验归属（不存在/他人 → 404 语义），避免任务已建而图片半途失败
   const imageIds = [...new Set(input.image_ids ?? [])];
   const uploads: UploadRow[] = [];
@@ -95,7 +104,10 @@ export function createTaskForUser(
     auto_commit_push: input.auto_commit_push === false ? 0 : 1,
     followup_of: null,
     parent_source: null,
+    chat_session_id: input.chat_session_id ?? null,
   });
+  // 聊天会话生命周期：任务创建成功即关闭（历史只读；沟通记录已烘入本任务 assign prompt）
+  if (input.chat_session_id) closeChatSession(db, input.chat_session_id);
   // followup_of/parent_source 存内部 id（public_id 已由服务层校验归属）
   if (input.followup_of) {
     const src = getTaskByPublicId(db, input.followup_of);
@@ -155,12 +167,15 @@ export const DISCIPLINE_BLOCK = [
   '4. 若搜索后仍无法定位相关入口，停止扩大探索，用 TASK_RELAY_ASK 标记行向任务发起方提问（可附 TASK_RELAY_OPTION 行给出候选项），不要靠通读全库猜测。',
 ].join('\n');
 
-/** 上下文烘入（接续主机制）：源摘要≤800 + 源线程最近 10 条≤300/条 + Hub 级执行记录（排除源任务）；
- *  末尾统一追加探索纪律块 + 可视化验收块（T-8：新会话免通读全项目） */
+/** 上下文烘入（接续主机制）：源摘要≤800 + 源线程最近 10 条≤300/条 + 需求沟通记录（建前聊天，如有）
+ *  + Hub 级执行记录（排除源任务）；末尾统一追加探索纪律块 + 可视化验收块（T-8：新会话免通读全项目） */
 export function buildAssignPrompt(db: Database.Database, task: TaskRow): string {
   const body = task.description ?? '';
   const refPublicId = task.followup_of ?? task.parent_source;
   const parts: string[] = [];
+  // 需求沟通记录：建任务前与 Agent 的对话（总结+最近消息），作为任务起始上下文
+  const chatBlock = buildChatContextBlock(db, task.chat_session_id, task.user_id);
+  if (chatBlock) parts.push(chatBlock);
   if (refPublicId !== null) {
     const refRow = db.prepare('SELECT id FROM tasks WHERE id = ?').get(refPublicId) as { id: number } | undefined;
     const source = refRow ? getTask(db, refRow.id, task.user_id) : null;

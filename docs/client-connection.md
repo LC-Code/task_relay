@@ -48,8 +48,8 @@ Hub:  校验 token_hash/协议版本(4409)/
       **单连接：同 agent_id 有活跃连接 → 先处理旧连接已收帧，再关旧连接(4410 superseded)**
       更新 agents.status/last_seen/allowed_workdirs/max_concurrency 入库（hostname 入库为 location）
 Hub→Agent: hello_ok {agent_id, server_time, executor_type}
-稳态: 下行 assign/cancel/answer/pong/reconcile_reject；
-      上行 started/event_batch/complete/fail/cancelled_ack/ignored/ping/agent_ready/flush_done/reconcile
+稳态: 下行 assign/chat_assign/cancel/answer/pong/reconcile_reject；
+      上行 started/event_batch/complete/fail/cancelled_ack/ignored/ping/agent_ready/flush_done/reconcile/chat_reply/chat_fail
 心跳: 30s ping；**连续 3 周期无 pong→判死→缓冲+退避重连**
 看门狗: last_seen>90s→offline；自判 offline 起 grace 120s→running/waiting_confirm→interrupted、
       assigned→pending
@@ -100,6 +100,32 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
 - X-Agent-Key；归属/限速桶与 WS 同等；终止态守卫兜底双通道并发写
 - 取消：Hub 置 cancelled→Agent /state 探针发现→杀进程树→不回写；
   **无 ack 等价物：取消传播延迟≤探针间隔，文档声明为可接受**
+
+### 1.8 需求沟通聊天通道（chat_assign / chat_reply / chat_fail）
+- 场景：创建任务前与 Agent 对话澄清需求（Web 新建任务对话框「聊一聊」侧栏）；独立于任务管道
+  （不建任务行、不进状态机/看板/通知/执行记录），Agent 侧纯对话执行——**无标记行解析、无产物上传、
+  无成果裁定、无 git 提交**（chat-runner 与 runTask 分离）
+- 派发：Hub `chat_assign {chat_id, message_id, prompt, workdir, session_id?, timeout_s?}` →
+  Agent 校验 workdir（不允许→chat_fail{workdir_not_allowed}）+ per-workdir 文件锁（占用→chat_fail{busy}，
+  与任务互斥）→ CLI/SDK 执行（`--resume session_id` 多轮接续）→
+  `chat_reply {chat_id, message_id, session_id, result, cost_usd?, num_turns?}` /
+  `chat_fail {chat_id, message_id, reason(timeout/executor_error/workdir_not_allowed/busy), detail?}`
+- 会话接续：Hub 存 chat_sessions.session_id（chat_reply 回传值）；常规回合 executor_error 失败→
+  清空 session_id（resume 死会话自愈启发式）；「从对话生成」总结回合为独立新会话（对话转写直入
+  prompt，不依赖 resume，不更新 session_id）
+- Web 实时性：**USER_PUSH 钉死 7 事件名不新增推送帧** → 聊天更新走 REST 轮询
+  `GET /api/chat/sessions/:id`（全量消息列表；懒过期：Hub 无定时器，读取/新发时把超宽限期
+  （CHAT_EXPIRE_S=超时+60s）的 pending 回合置 failed{timeout}）
+- REST 端点（用户 JWT；IDOR：非属主一律 404）：POST /api/chat/sessions（绑定项目，活跃上限
+  CHAT_SESSION_CAP=20→429；超 24h 无活动的孤儿 active 会话在下次创建时自动回收关闭——防 cap 死路）·
+  GET /api/chat/sessions/:id · DELETE /api/chat/sessions/:id（对话框放弃路径关闭会话，幂等 204；
+  Web 端对话框卸载时尽力调用）· POST …/messages（无在线 Agent→409 no_agent_online；回合未消→
+  409 turn_in_progress；会话关闭→409 session_closed；纯空白 content→400）·
+  POST …/summarize（409 no_messages；产物 {"title","description"} 解析失败→请求行 failed{parse_failed}）
+- 回传消解语义：回合已消解后的迟到/重复回传 → 服务层返回 stale（gateway 降为 info 日志；
+  not_found 仅归属不符/会话缺失 → warn）；updated_at 统一 SQL datetime('now') 格式
+- 任务联动：POST /api/tasks 带 chat_session_id（归属+同项目校验，违者 404 chat_session_not_found——
+  防错误仓库上下文烘入）→ 沟通记录烘入 assign prompt【需求沟通记录】块 → 会话即关闭（closed 历史只读）
 
 ## 2. Web 接入
 - 登录→JWT（localStorage v1 取舍）；REST Bearer；WS 一次性 ticket（POST /api/ws/ticket→
@@ -152,9 +178,9 @@ Web: 「下达接续」→POST tasks{followup_of}→新任务注入前情→闭�
 
 ## 6. shared 协议 schema 交付清单（Phase 0）
 - **迁移主表**（architecture §3 全枚举）+终止态守卫常量+单测
-- WS 帧穷举：下行 hello_ok/assign/cancel/answer/pong/reconcile_reject；
-  上行 hello/started/event_batch/complete/fail/question/cancelled_ack/ignored/ping/agent_ready/flush_done/reconcile；
-  关闭码 4401/4403/4409/4410/4429
+- WS 帧穷举：下行 hello_ok/assign/chat_assign/cancel/answer/pong/reconcile_reject；
+  上行 hello/started/event_batch/complete/fail/question/cancelled_ack/ignored/ping/agent_ready/flush_done/reconcile/chat_reply/chat_fail；
+  关闭码 4401/4403/4409/4410/4429（聊天通道无独立关闭码：断线由 Hub 懒过期兜底，§1.8）
 - 轮询降级 DTO（12 端点含 reconcile/state/context）
 - 用户推送 union（7 事件名）
 - 标记行解析 parseMarkers(text)→{ask?,options[],files[],splits[]}（三层共用+去重键+顺序保证）

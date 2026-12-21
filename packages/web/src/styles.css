@@ -919,6 +919,191 @@ input[type='radio'] {
   line-height: 1.4;
 }
 
+/* ---------- 需求沟通聊天（新建任务对话框侧栏 AgentChatPanel） ---------- */
+
+/* 主面板与沟通面板并排：表单左、沟通右（窄屏经媒体查询纵排） */
+.modal-with-aside {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  width: 100%;
+  max-width: 1180px;
+}
+.modal-with-aside .modal-panel {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.modal-aside {
+  flex: 0 0 380px;
+  min-width: 0;
+}
+
+.chat-panel {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chat-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.chat-header h3 {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 15px;
+  color: var(--text);
+}
+
+/* 消息区：容器内滚动（面板整体不撑破视口），新消息经 ref 滚到底 */
+.chat-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  min-height: 180px;
+  max-height: 44vh;
+  padding: 4px 2px;
+}
+.chat-empty {
+  margin: 8px 0;
+}
+
+.chat-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 92%;
+}
+/* 用户消息右侧、Agent/系统消息左侧（对话方向感） */
+.chat-msg-user {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+.chat-msg-agent,
+.chat-msg-system {
+  align-self: flex-start;
+}
+.chat-bubble {
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  font-size: 13px;
+}
+.chat-msg-user .chat-bubble {
+  background: var(--accent-soft);
+  border-color: #0ea5e966;
+}
+/* 思考态：呼吸动画（无 JS 定时器，纯 CSS） */
+.chat-thinking {
+  color: var(--muted);
+  animation: chat-pulse 1.4s ease-in-out infinite;
+}
+@keyframes chat-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.chat-msg-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--danger);
+  font-size: 12px;
+}
+.chat-msg-error button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+
+.chat-input-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: none; /* 覆盖全局 form max-width:560（侧栏内表单全宽） */
+  margin-top: 0;
+}
+.chat-input-row textarea {
+  resize: vertical;
+  min-height: 64px;
+}
+.chat-input-row button[type='submit'] {
+  align-self: flex-end;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 对话框表单：描述标签行（标签 + 聊一聊按钮）与「从对话生成」行 */
+.label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.chat-open-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  font-size: 12px;
+  color: var(--accent);
+  border-color: #0ea5e966;
+}
+.chat-gen-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 2px 0;
+}
+.chat-gen-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  font-size: 12px;
+  color: var(--violet);
+  border-color: #a78bfa66;
+}
+.chat-gen-row .hint {
+  font-size: 12px;
+}
+
+/* 窄屏：沟通面板纵排在表单下方（侧栏语义退化为上下布局） */
+@media (max-width: 1000px) {
+  .modal-with-aside {
+    flex-direction: column;
+  }
+  .modal-aside {
+    flex: none;
+    width: 100%;
+  }
+  .chat-messages {
+    max-height: 40vh;
+  }
+}
+
 /* ---------- 任务详情 ---------- */
 
 .task-detail {

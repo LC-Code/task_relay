@@ -2,9 +2,10 @@ import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent, type 
 import { Icon } from './Icon';
 import { PRIORITIES, type Priority } from '@taskrelay/shared';
 import { ApiClient, ApiError, getDefaultClient } from '../api/client';
-import { PRIORITY_LABELS } from '../constants';
-import type { Project } from '../api/types';
+import { chatErrorText, PRIORITY_LABELS } from '../constants';
+import type { ChatSession, Project } from '../api/types';
 import { Modal } from './Modal';
+import { AgentChatPanel, type ChatSummarySettled } from './AgentChatPanel';
 
 export interface NewTaskDialogProps {
   projects: Project[];
@@ -16,6 +17,8 @@ export interface NewTaskDialogProps {
   followupSource?: FollowupSourceInfo;
   /** 项目选择器预填（侧栏项目过滤下默认建到选中项目） */
   defaultProjectId?: number;
+  /** 聊天面板轮询间隔毫秒（测试注入小值加速；缺省面板内定 2000） */
+  chatPollIntervalMs?: number;
 }
 
 /** 接续源任务（详情页「接续任务」入口传入） */
@@ -54,8 +57,13 @@ interface DialogImage {
  * 接续模式（followupSource）：复用同一表单——项目锁定源项目、接续引用锁定源编号、
  * 描述预填源任务标号/标题/工作内容 + 末尾【本次要做】标签（buildFollowupDescription），
  * 打开即聚焦描述框且光标在标签后——可直接键入接续描述；提交仍走 createTask(followup_of)。
+ *
+ * 需求沟通聊天（「聊一聊」）：选中项目后可发起 Agent 沟通会话（右侧面板对话澄清需求）；
+ * 会话存续期间项目锁定（沟通内容绑定项目仓库）；描述框上方「从对话生成」把对话总结回填
+ * 标题/描述（覆盖式——显式点击即授权）；提交带 chat_session_id → Hub 把沟通记录烘入任务
+ * 起始上下文并关闭会话。
  */
-export function NewTaskDialog({ projects, onClose, onCreated, client, followupSource, defaultProjectId }: NewTaskDialogProps): ReactElement {
+export function NewTaskDialog({ projects, onClose, onCreated, client, followupSource, defaultProjectId, chatPollIntervalMs }: NewTaskDialogProps): ReactElement {
   const api = client ?? getDefaultClient();
   const isFollowup = followupSource !== undefined;
   const [projectId, setProjectId] = useState(
@@ -71,10 +79,29 @@ export function NewTaskDialog({ projects, onClose, onCreated, client, followupSo
   const [formError, setFormError] = useState<string | null>(null);
   const [serverError, setServerError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // 需求沟通聊天：会话/面板开关/总结回填状态
+  const [chatSession, setChatSession] = useState<ChatSession | null>(null);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [summarizeFromId, setSummarizeFromId] = useState<number | null>(null);
+  const [summarizing, setSummarizing] = useState(false);
+  const [summaryError, setSummaryError] = useState<string | null>(null);
+  const [summaryNote, setSummaryNote] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const descriptionRef = useRef<HTMLTextAreaElement>(null);
   const imagesRef = useRef<DialogImage[]>([]);
   imagesRef.current = images;
+  const chatSessionRef = useRef<ChatSession | null>(null);
+  chatSessionRef.current = chatSession;
+
+  // 对话框关闭/放弃时尽力关闭活跃会话（防孤儿 active 会话占满 cap 造成死路）；
+  // 失败忽略（服务端 24h 孤儿回收兜底）；建任务路径服务端已关会话，DELETE 幂等无副作用
+  useEffect(
+    () => () => {
+      const s = chatSessionRef.current;
+      if (s && s.status === 'active') void api.deleteChatSession(s.id).catch(() => undefined);
+    },
+    [api],
+  );
 
   // 接续模式：打开即聚焦描述框、光标置于末尾（【本次要做】标签后）——可直接键入接续描述。
   // 同时滚到文本框底部：程序化 setSelectionRange 不会触发浏览器自动滚动，不显式 scrollTop
@@ -152,6 +179,59 @@ export function NewTaskDialog({ projects, onClose, onCreated, client, followupSo
     });
   };
 
+  /* ---------- 需求沟通聊天 ---------- */
+
+  /** 聊一聊：已有会话 → 开合面板；无会话 → 需先选项目（会话绑定项目仓库）再创建 */
+  const toggleChat = async (): Promise<void> => {
+    if (chatSession) {
+      setChatOpen((v) => !v);
+      return;
+    }
+    if (!projectId) {
+      setFormError('请先选择项目再发起沟通（沟通内容在项目仓库内进行）');
+      return;
+    }
+    setFormError(null);
+    setServerError(null);
+    try {
+      const s = await api.createChatSession(Number(projectId));
+      setChatSession(s);
+      setChatOpen(true);
+    } catch (err) {
+      setServerError(err instanceof ApiError ? chatErrorText(err.code) : 'chat_session_failed');
+    }
+  };
+
+  /** 从对话生成：发起总结元回合（面板轮询监测终态后经 handleSummarySettled 回填） */
+  const handleSummarize = async (): Promise<void> => {
+    if (!chatSession || summarizing) return;
+    setSummarizing(true);
+    setSummaryError(null);
+    setSummaryNote(null);
+    try {
+      const reqId = await api.requestChatSummary(chatSession.id);
+      setSummarizeFromId(reqId);
+    } catch (err) {
+      setSummarizing(false);
+      setSummaryError(err instanceof ApiError ? chatErrorText(err.code) : 'summarize_failed');
+    }
+  };
+
+  /** 总结终态（面板回调）：成功 → 覆盖回填标题/描述；失败 → 按钮上方错误提示可重试 */
+  const handleSummarySettled = (result: ChatSummarySettled): void => {
+    setSummarizing(false);
+    setSummarizeFromId(null);
+    if (result.ok) {
+      setTitle(result.summary.title);
+      setDescription(result.summary.description);
+      setSummaryNote('已回填标题与描述，可继续修改');
+      setSummaryError(null);
+    } else {
+      setSummaryError(result.error);
+      setSummaryNote(null);
+    }
+  };
+
   const submit = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
     setFormError(null);
@@ -179,6 +259,8 @@ export function NewTaskDialog({ projects, onClose, onCreated, client, followupSo
         auto_commit_push: autoCommit,
         followup_of: followupOf.trim() || undefined,
         image_ids: images.length > 0 ? images.map((im) => im.id) : undefined,
+        // 聊天会话 → Hub 烘入沟通记录为任务起始上下文并关闭会话（compact 剔除 undefined）
+        chat_session_id: chatSession?.id,
       });
       onCreated(task.public_id);
     } catch (err) {
@@ -189,14 +271,30 @@ export function NewTaskDialog({ projects, onClose, onCreated, client, followupSo
   };
 
   return (
-    <Modal testId={isFollowup ? 'followup-dialog' : 'new-task-dialog'} title={isFollowup ? '接续任务' : '新建任务'} onClose={onClose}>
+    <Modal
+      testId={isFollowup ? 'followup-dialog' : 'new-task-dialog'}
+      title={isFollowup ? '接续任务' : '新建任务'}
+      onClose={onClose}
+      aside={
+        chatOpen && chatSession ? (
+          <AgentChatPanel
+            session={chatSession}
+            client={api}
+            summarizeFromId={summarizeFromId}
+            onSummarySettled={handleSummarySettled}
+            pollIntervalMs={chatPollIntervalMs}
+            onClose={() => setChatOpen(false)}
+          />
+        ) : undefined
+      }
+    >
       <form onSubmit={(e) => void submit(e)} onPaste={onPaste} className="task-form" data-testid="task-form" noValidate>
         <label htmlFor="nt-project">项目</label>
         <select
           id="nt-project"
           data-testid="task-project"
           value={projectId}
-          disabled={isFollowup}
+          disabled={isFollowup || chatSession !== null}
           onChange={(e) => setProjectId(e.target.value)}
         >
           <option value="">选择项目…</option>
@@ -206,13 +304,36 @@ export function NewTaskDialog({ projects, onClose, onCreated, client, followupSo
             </option>
           ))}
         </select>
-        <span className="field-hint">任务归属的项目：任务将在该项目的仓库目录内执行，看板按项目分组展示</span>
+        <span className="field-hint">
+          {chatSession ? '已发起 Agent 沟通，项目锁定（沟通内容在项目仓库内进行）' : '任务归属的项目：任务将在该项目的仓库目录内执行，看板按项目分组展示'}
+        </span>
 
         <label htmlFor="nt-title">标题</label>
         <input id="nt-title" data-testid="task-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={500} />
         <span className="field-hint">一句话说明任务内容，展示于看板便签与通知列表</span>
 
-        <label htmlFor="nt-description">描述</label>
+        <div className="label-row">
+          <label htmlFor="nt-description">描述</label>
+          <button type="button" className="chat-open-btn" data-testid="task-chat-open" onClick={() => void toggleChat()}>
+            <Icon name="messages-square" />
+            {chatOpen ? '收起沟通' : '聊一聊'}
+          </button>
+        </div>
+        {chatSession ? (
+          <div className="chat-gen-row" data-testid="task-chat-gen-row">
+            <button type="button" className="chat-gen-btn" data-testid="task-chat-summarize" disabled={summarizing} onClick={() => void handleSummarize()}>
+              <Icon name="sparkles" />
+              {summarizing ? '生成中…' : '从对话生成'}
+            </button>
+            <span className="hint" data-testid="task-chat-gen-hint">
+              {summarizing
+                ? 'Agent 正在总结对话，稍候自动回填…'
+                : summaryError
+                  ? summaryError
+                  : summaryNote ?? '总结对话内容，回填标题与描述（覆盖当前内容）'}
+            </span>
+          </div>
+        ) : null}
         <textarea
           id="nt-description"
           ref={descriptionRef}
