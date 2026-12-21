@@ -7,6 +7,7 @@ import { navigate } from '../router';
 import { useAuth } from '../state/auth';
 import { ArtifactsGallery, isInlineArtifact } from '../components/ArtifactsGallery';
 import { DiffCommitsPanel } from '../components/DiffCommitsPanel';
+import { EditTaskDialog } from '../components/EditTaskDialog';
 import { EventsPanel } from '../components/EventsPanel';
 import { MessageThread } from '../components/MessageThread';
 import { NewTaskDialog } from '../components/NewTaskDialog';
@@ -60,6 +61,7 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
   const [projects, setProjects] = useState<Project[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [followupOpen, setFollowupOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
   const { events, loading: eventsLoading, error: eventsError } = useTaskEvents(publicId, client, store);
 
   const load = useCallback(() => {
@@ -222,6 +224,11 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
           <span>创建：{formatDateTime(task.created_at)}</span>
         </div>
         <div className="detail-actions">
+          {task.status === 'pending' ? (
+            <button type="button" data-testid="edit-task" onClick={() => setEditOpen(true)}>
+              编辑任务
+            </button>
+          ) : null}
           {canCancel(task.status) ? (
             <button type="button" data-testid="cancel-task" onClick={() => void handleCancel()}>
               取消任务
@@ -291,6 +298,19 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
       <StatusTimeline messages={detail.messages} />
       <EventsPanel events={events} loading={eventsLoading} error={eventsError} />
       <ArtifactsGallery artifacts={otherArtifacts} client={client} />
+
+      {editOpen ? (
+        <EditTaskDialog
+          task={task}
+          projects={projects}
+          client={client}
+          onClose={() => setEditOpen(false)}
+          onSaved={() => {
+            setEditOpen(false);
+            load();
+          }}
+        />
+      ) : null}
 
       {followupOpen ? (
         <NewTaskDialog

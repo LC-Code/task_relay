@@ -221,3 +221,148 @@ describe('BoardPage 泳道映射', () => {
     store.disconnect();
   });
 });
+
+function renderBoardRaw(routes: FakeHandler) {
+  const fa = fakeApi(routes);
+  render(
+    <SocketProvider store={null}>
+      <AuthProvider client={new ApiClient()}>
+        <BoardPage />
+      </AuthProvider>
+    </SocketProvider>,
+  );
+  return fa;
+}
+
+describe('BoardPage 便签操作（编辑/归档）', () => {
+  it('终止态卡片显示归档按钮；pending/running 卡片不显示；已归档不显示', async () => {
+    renderBoard(
+      boardRoutes([
+        task({ public_id: 'T-1', status: 'pending', project_id: 1 }),
+        task({ public_id: 'T-2', status: 'done', project_id: 1 }),
+        task({ public_id: 'T-3', status: 'failed', project_id: 1 }),
+        task({ public_id: 'T-4', status: 'running', project_id: 1, agent_id: 10 }),
+        task({ public_id: 'T-5', status: 'done', project_id: 1, archived_at: '2026-12-20T00:00:00.000Z' }),
+      ]),
+    );
+    await screen.findByTestId('task-T-1');
+    expect(within(screen.getByTestId('task-T-2')).getByTestId('archive-T-2')).toBeInTheDocument();
+    expect(within(screen.getByTestId('task-T-3')).getByTestId('archive-T-3')).toBeInTheDocument();
+    expect(screen.queryByTestId('archive-T-1')).toBeNull();
+    expect(screen.queryByTestId('archive-T-4')).toBeNull();
+    expect(screen.queryByTestId('archive-T-5')).toBeNull();
+  });
+
+  it('待认领卡片显示编辑按钮；非 pending 卡片不显示', async () => {
+    renderBoard(
+      boardRoutes([
+        task({ public_id: 'T-1', status: 'pending', project_id: 1 }),
+        task({ public_id: 'T-2', status: 'done', project_id: 1 }),
+        task({ public_id: 'T-4', status: 'running', project_id: 1, agent_id: 10 }),
+      ]),
+    );
+    await screen.findByTestId('task-T-1');
+    expect(within(screen.getByTestId('task-T-1')).getByTestId('edit-T-1')).toBeInTheDocument();
+    expect(screen.queryByTestId('edit-T-2')).toBeNull();
+    expect(screen.queryByTestId('edit-T-4')).toBeNull();
+  });
+
+  it('点击归档 → POST archive → 成功后卡片脱板（归档区语义）', async () => {
+    const user = userEvent.setup();
+    const { calls } = renderBoardRaw(
+      routeTable({
+        'GET /api/projects': { body: { projects: [project({ id: 1 })] } },
+        'GET /api/agents': { body: { agents: [] } },
+        'GET /api/tasks': { body: { tasks: [task({ public_id: 'T-5', status: 'done', project_id: 1 })] } },
+        'POST /api/tasks/T-5/archive': {
+          body: { task: task({ public_id: 'T-5', status: 'done', project_id: 1, archived_at: '2026-12-21T00:00:00.000Z' }) },
+        },
+      }),
+    );
+    await user.click(await screen.findByTestId('archive-T-5'));
+    await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.path === '/api/tasks/T-5/archive')).toBe(true));
+    await waitFor(() => expect(screen.queryByTestId('task-T-5')).toBeNull());
+  });
+
+  it('归档 409 already_archived → 幂等脱板', async () => {
+    const user = userEvent.setup();
+    renderBoardRaw(
+      routeTable({
+        'GET /api/projects': { body: { projects: [project({ id: 1 })] } },
+        'GET /api/agents': { body: { agents: [] } },
+        'GET /api/tasks': { body: { tasks: [task({ public_id: 'T-6', status: 'done', project_id: 1 })] } },
+        'POST /api/tasks/T-6/archive': { status: 409, body: { error: 'already_archived' } },
+      }),
+    );
+    await user.click(await screen.findByTestId('archive-T-6'));
+    await waitFor(() => expect(screen.queryByTestId('task-T-6')).toBeNull());
+  });
+
+  it('归档 409 not_terminal（状态竞态）→ 错误横幅且卡片保留', async () => {
+    const user = userEvent.setup();
+    renderBoardRaw(
+      routeTable({
+        'GET /api/projects': { body: { projects: [project({ id: 1 })] } },
+        'GET /api/agents': { body: { agents: [] } },
+        'GET /api/tasks': { body: { tasks: [task({ public_id: 'T-7', status: 'done', project_id: 1 })] } },
+        'POST /api/tasks/T-7/archive': { status: 409, body: { error: 'not_terminal' } },
+      }),
+    );
+    await user.click(await screen.findByTestId('archive-T-7'));
+    await waitFor(() => expect(screen.getByTestId('board-action-error')).toHaveTextContent('仅已完成/失败/已取消'));
+    expect(screen.getByTestId('task-T-7')).toBeInTheDocument();
+  });
+
+  it('待认领卡片编辑 → 对话框预填 → PATCH 成功后卡片即时更新并关闭', async () => {
+    const user = userEvent.setup();
+    const routes: FakeHandler = (call) => {
+      if (call.method === 'PATCH' && call.path === '/api/tasks/T-1') {
+        const body = call.body as { title?: string };
+        return {
+          body: { task: task({ public_id: 'T-1', status: 'pending', project_id: 1, title: body.title ?? '原标题' }) },
+        };
+      }
+      return routeTable({
+        'GET /api/projects': { body: { projects: [project({ id: 1, name: 'proj-a' }), project({ id: 2, name: 'proj-b' })] } },
+        'GET /api/agents': { body: { agents: [] } },
+        'GET /api/tasks': {
+          body: { tasks: [task({ public_id: 'T-1', status: 'pending', project_id: 1, title: '原标题', priority: 'high', auto_commit_push: 1 })] },
+        },
+      })(call);
+    };
+    const { calls } = renderBoardRaw(routes);
+    await user.click(await screen.findByTestId('edit-T-1'));
+    const dialog = await screen.findByTestId('edit-task-dialog');
+    expect(within(dialog).getByTestId('edit-title')).toHaveValue('原标题');
+    expect(within(dialog).getByTestId('edit-priority-high')).toHaveAttribute('aria-checked', 'true');
+    expect(within(dialog).getByTestId('edit-autocommit')).toBeChecked();
+    await user.clear(within(dialog).getByTestId('edit-title'));
+    await user.type(within(dialog).getByTestId('edit-title'), '新标题');
+    await user.click(within(dialog).getByTestId('edit-priority-urgent'));
+    await user.click(within(dialog).getByTestId('task-edit-submit'));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === 'PATCH' && x.path === '/api/tasks/T-1');
+      expect(c).toBeDefined();
+      expect(c?.body).toMatchObject({ title: '新标题', priority: 'urgent' });
+    });
+    await waitFor(() => expect(screen.getByTestId('task-T-1')).toHaveTextContent('新标题'));
+    await waitFor(() => expect(screen.queryByTestId('edit-task-dialog')).toBeNull());
+  });
+
+  it('编辑提交 409 not_editable（他端已认领竞态）→ 对话框内提示且保留', async () => {
+    const user = userEvent.setup();
+    const base = routeTable({
+      'GET /api/projects': { body: { projects: [project({ id: 1 })] } },
+      'GET /api/agents': { body: { agents: [] } },
+      'GET /api/tasks': { body: { tasks: [task({ public_id: 'T-1', status: 'pending', project_id: 1 })] } },
+    });
+    const routes: FakeHandler = (call) =>
+      call.method === 'PATCH' ? { status: 409, body: { error: 'not_editable' } } : base(call);
+    renderBoardRaw(routes);
+    await user.click(await screen.findByTestId('edit-T-1'));
+    const dialog = await screen.findByTestId('edit-task-dialog');
+    await user.click(within(dialog).getByTestId('task-edit-submit'));
+    await waitFor(() => expect(within(dialog).getByTestId('edit-task-error')).toHaveTextContent('仅待认领'));
+    expect(screen.getByTestId('edit-task-dialog')).toBeInTheDocument();
+  });
+});

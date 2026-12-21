@@ -72,6 +72,8 @@
 - [ ] Vite+React 脚手架、API client、WS hook（ticket+断线校准+after_seq）、auth 存储
 - [ ] 登录/注册（待启用提示）；管理员用户管理页（approve/reject/role/status/reset）
 - [ ] 看板：项目列×状态泳道+卡片（接续链/自动提交/耗时/消息数）
+- [ ] 看板便签治理：终止态归档按钮 + 待认领编辑（PATCH /api/tasks/:id，已上线待部署）；
+      ⚙ 编辑/归档无 WS 推送帧（task.updated 缺失）→ 他端看板陈旧至重连校准，需先改 shared 协议再补
 - [ ] 任务列表：过滤+归档+星标+批量归档
 - [ ] 任务详情：任务链/线程（选项按钮）/进度流/时间线/附件画廊/diff+commits/下达接续/取消/
       参考图上传/⚙ 离线 Agent 排队提示（"已排队，等待 Agent 上线"）

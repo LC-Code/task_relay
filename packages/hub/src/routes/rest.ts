@@ -5,6 +5,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {
   CreateTaskRequestSchema,
   TEXT_MAX,
+  TITLE_MAX,
+  PRIORITIES,
   LIMITS,
   MessageReplySchema,
   ScheduleRequestSchema,
@@ -81,6 +83,18 @@ const ProjectUpdateSchema = z
     base_branch: z.string().min(1).max(200).optional(),
     color: z.string().max(20).nullable().optional(),
     description: z.string().max(2000).nullable().optional(),
+  })
+  .strict()
+  .refine((o) => Object.keys(o).length > 0);
+
+/** 任务编辑：strict 白名单字段（与创建表单可编辑子集对齐）；空 body 拒绝；仅 pending 任务可编辑（服务层守卫） */
+const TaskUpdateSchema = z
+  .object({
+    title: z.string().min(1).max(TITLE_MAX).optional(),
+    description: z.string().max(TEXT_MAX).nullable().optional(),
+    priority: z.enum(PRIORITIES).optional(),
+    project_id: z.number().int().min(1).optional(),
+    auto_commit_push: z.boolean().optional(),
   })
   .strict()
   .refine((o) => Object.keys(o).length > 0);
@@ -340,6 +354,27 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
       artifacts: repo.listArtifacts(req.server.db, task.id),
       chain: repo.getTaskChain(req.server.db, task),
     };
+  });
+
+  /** 任务编辑：仅待领取（pending）任务可编辑；409 not_editable / 404 not_found·project_not_found */
+  app.patch<{ Params: { publicId: string }; Body: unknown }>('/api/tasks/:publicId', { preHandler: pre }, (req, reply) => {
+    const parsed = TaskUpdateSchema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
+    const res = taskService.updateTaskForUser(req.server.db, req.user!.id, req.params.publicId, parsed.data);
+    if (!res.ok) {
+      return reply
+        .code(res.code === 'not_found' || res.code === 'project_not_found' ? 404 : 409)
+        .send({ error: res.code });
+    }
+    // 审计对齐姊妹 update 端点（project_update/agent_update）：任务内容烘入 assign prompt，改动可追溯
+    repo.insertAuditLog(req.server.db, {
+      actor_id: req.user!.id,
+      actor_type: 'user',
+      action: 'task_update',
+      target: req.params.publicId,
+      ip: req.ip,
+    });
+    return { task: res.task };
   });
 
   app.post<{ Params: { publicId: string } }>('/api/tasks/:publicId/cancel', { preHandler: pre }, async (req, reply) => {

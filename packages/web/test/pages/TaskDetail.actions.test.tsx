@@ -258,3 +258,96 @@ describe('TaskDetailPage 归档操作', () => {
     expect(screen.queryByTestId('archive-task')).toBeNull();
   });
 });
+
+describe('TaskDetailPage 任务编辑（待领取）', () => {
+  it('pending 任务显示编辑按钮 → 对话框预填当前值 → PATCH 成功后关闭', async () => {
+    const user = userEvent.setup();
+    const routes = baseRoutes({
+      task: { status: 'pending', title: '原标题', description: '原描述', priority: 'high', auto_commit_push: 1 },
+      extra: (c) =>
+        c.method === 'PATCH' && c.path === '/api/tasks/T-1'
+          ? { body: { task: task({ public_id: 'T-1', status: 'pending', title: '新标题' }) } }
+          : undefined,
+    });
+    const { calls } = renderDetail(routes);
+    await user.click(await screen.findByTestId('edit-task'));
+    const dialog = await screen.findByTestId('edit-task-dialog');
+    // 预填当前任务值（项目/标题/描述/优先级/自动提交）
+    expect(within(dialog).getByTestId('edit-project')).toHaveValue('1');
+    expect(within(dialog).getByTestId('edit-title')).toHaveValue('原标题');
+    expect(within(dialog).getByTestId('edit-description')).toHaveValue('原描述');
+    expect(within(dialog).getByTestId('edit-priority-high')).toHaveAttribute('aria-checked', 'true');
+    expect(within(dialog).getByTestId('edit-autocommit')).toBeChecked();
+    await user.clear(within(dialog).getByTestId('edit-title'));
+    await user.type(within(dialog).getByTestId('edit-title'), '新标题');
+    await user.click(within(dialog).getByTestId('task-edit-submit'));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === 'PATCH' && x.path === '/api/tasks/T-1');
+      expect(c).toBeDefined();
+      expect(c?.body).toMatchObject({ title: '新标题', priority: 'high', project_id: 1, auto_commit_push: true });
+    });
+    await waitFor(() => expect(screen.queryByTestId('edit-task-dialog')).toBeNull());
+  });
+
+  it('清空描述提交 → description 传 null（清除语义，不被 compact 丢弃）', async () => {
+    const user = userEvent.setup();
+    const routes = baseRoutes({
+      task: { status: 'pending', description: '将被清空' },
+      extra: (c) =>
+        c.method === 'PATCH' ? { body: { task: task({ public_id: 'T-1', status: 'pending', description: null }) } } : undefined,
+    });
+    const { calls } = renderDetail(routes);
+    await user.click(await screen.findByTestId('edit-task'));
+    const dialog = await screen.findByTestId('edit-task-dialog');
+    await user.clear(within(dialog).getByTestId('edit-description'));
+    await user.click(within(dialog).getByTestId('task-edit-submit'));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === 'PATCH');
+      expect(c?.body).toMatchObject({ description: null });
+    });
+  });
+
+  it('非 pending 任务（running/done/interrupted）不显示编辑按钮', async () => {
+    for (const status of ['running', 'done', 'interrupted'] as const) {
+      const { unmount } = renderWithStatus(status);
+      await screen.findByTestId('task-status');
+      expect(screen.queryByTestId('edit-task')).toBeNull();
+      unmount();
+    }
+  });
+
+  it('编辑提交 409 not_editable → 对话框内错误提示且保留供修正', async () => {
+    const user = userEvent.setup();
+    const base = baseRoutes({ task: { status: 'pending' } });
+    const routes = (call: FakeCall) =>
+      call.method === 'PATCH' ? { status: 409, body: { error: 'not_editable' } } : base(call);
+    renderDetail(routes);
+    await user.click(await screen.findByTestId('edit-task'));
+    const dialog = await screen.findByTestId('edit-task-dialog');
+    await user.click(within(dialog).getByTestId('task-edit-submit'));
+    await waitFor(() => expect(within(dialog).getByTestId('edit-task-error')).toHaveTextContent('仅待认领'));
+    expect(screen.getByTestId('edit-task-dialog')).toBeInTheDocument();
+  });
+
+  it('空标题提交 → 表单校验错误，不发请求', async () => {
+    const user = userEvent.setup();
+    const { calls } = renderDetail(baseRoutes({ task: { status: 'pending', title: 'x' } }));
+    await user.click(await screen.findByTestId('edit-task'));
+    const dialog = await screen.findByTestId('edit-task-dialog');
+    await user.clear(within(dialog).getByTestId('edit-title'));
+    await user.click(within(dialog).getByTestId('task-edit-submit'));
+    await waitFor(() => expect(within(dialog).getByRole('alert')).toBeInTheDocument());
+    expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+  });
+});
+
+function renderWithStatus(status: 'running' | 'done' | 'interrupted') {
+  fakeApi(baseRoutes({ task: { status } }));
+  return render(
+    <SocketProvider store={null}>
+      <AuthProvider client={new ApiClient()}>
+        <TaskDetailPage publicId="T-1" />
+      </AuthProvider>
+    </SocketProvider>,
+  );
+}

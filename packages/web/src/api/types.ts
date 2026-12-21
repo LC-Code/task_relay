@@ -183,6 +183,15 @@ export interface CreateTaskInput {
   image_ids?: number[];
 }
 
+/** PATCH /api/tasks/:publicId 输入（仅待领取任务可编辑）；description null = 清空描述 */
+export interface UpdateTaskInput {
+  title?: string;
+  description?: string | null;
+  priority?: Priority;
+  project_id?: number;
+  auto_commit_push?: boolean;
+}
+
 /** POST /api/uploads 返回：任务创建前的预上传图片元数据 */
 export interface UploadedImage {
   id: number;

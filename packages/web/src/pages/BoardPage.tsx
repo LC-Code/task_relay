@@ -4,6 +4,7 @@ import { ApiError } from '../api/client';
 import { LANE_LABELS, LANE_ORDER } from '../constants';
 import { navigate } from '../router';
 import { useAuth } from '../state/auth';
+import { EditTaskDialog } from '../components/EditTaskDialog';
 import { NewTaskDialog } from '../components/NewTaskDialog';
 import { TaskCard } from '../components/TaskCard';
 import { useWsStore } from '../ws/context';
@@ -21,6 +22,10 @@ export function BoardPage(): ReactElement {
   const [tasks, setTasks] = useState<Task[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
+  /** 便签动作错误（归档/编辑失败）：与加载错误分横幅展示 */
+  const [actionError, setActionError] = useState<string | null>(null);
+  /** 正在编辑的任务（null = 关闭编辑对话框） */
+  const [editing, setEditing] = useState<Task | null>(null);
 
   const load = useCallback(() => {
     Promise.all([client.listProjects(), client.listAgents(), client.listTasks()])
@@ -75,6 +80,33 @@ export function BoardPage(): ReactElement {
   const agentName = (agentId: number | null): string | null =>
     agentId === null ? null : (agents.find((a) => a.id === agentId)?.name ?? `agent#${agentId}`);
 
+  /** 归档便签任务：成功后脱板（看板列表缺省排除归档 = 归档区语义）；already_archived 幂等同效 */
+  const handleArchive = useCallback(
+    async (task: Task): Promise<void> => {
+      setActionError(null);
+      try {
+        await client.archiveTask(task.public_id);
+        setTasks((prev) => prev?.filter((t) => t.public_id !== task.public_id) ?? prev);
+      } catch (err) {
+        const code = err instanceof ApiError ? err.code : 'request_failed';
+        if (code === 'already_archived') {
+          setTasks((prev) => prev?.filter((t) => t.public_id !== task.public_id) ?? prev);
+        } else {
+          setActionError(
+            code === 'not_terminal' ? '仅已完成/失败/已取消的任务可归档' : code === 'not_found' ? '任务不存在' : code,
+          );
+        }
+      }
+    },
+    [client],
+  );
+
+  /** 编辑保存：原地替换任务行（不整板重拉） */
+  const handleSaved = useCallback((saved: Task): void => {
+    setTasks((prev) => prev?.map((t) => (t.public_id === saved.public_id ? saved : t)) ?? prev);
+    setEditing(null);
+  }, []);
+
   return (
     <div className="board-page" data-testid="board">
       <header className="board-header">
@@ -86,6 +118,11 @@ export function BoardPage(): ReactElement {
       {error ? (
         <p role="alert" className="form-error">
           看板加载失败：{error}
+        </p>
+      ) : null}
+      {actionError ? (
+        <p role="alert" className="form-error" data-testid="board-action-error">
+          操作失败：{actionError}
         </p>
       ) : null}
       {projects === null || tasks === null ? (
@@ -119,7 +156,13 @@ export function BoardPage(): ReactElement {
                       {g.label}
                     </span>
                     {g.ts.map((t) => (
-                      <TaskCard key={t.public_id} task={t} agentName={agentName(t.agent_id)} />
+                      <TaskCard
+                        key={t.public_id}
+                        task={t}
+                        agentName={agentName(t.agent_id)}
+                        onEdit={setEditing}
+                        onArchive={(task) => void handleArchive(task)}
+                      />
                     ))}
                   </div>
                 ))}
@@ -138,6 +181,9 @@ export function BoardPage(): ReactElement {
             navigate(`#/task/${publicId}`);
           }}
         />
+      ) : null}
+      {editing && projects ? (
+        <EditTaskDialog task={editing} projects={projects} client={client} onClose={() => setEditing(null)} onSaved={handleSaved} />
       ) : null}
     </div>
   );

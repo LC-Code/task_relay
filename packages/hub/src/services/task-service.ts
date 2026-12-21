@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import { canCancel, canTransition, INLINE_PREVIEW_MIMES, isTerminal, type TaskStatus } from '@taskrelay/shared';
+import { canCancel, canTransition, INLINE_PREVIEW_MIMES, isTerminal, type Priority, type TaskStatus } from '@taskrelay/shared';
 import {
   assignTask,
   createTask,
@@ -317,6 +317,66 @@ export function requeueTask(db: Database.Database, publicId: string, userId: num
   updateTaskStatus(db, task.id, task.user_id, [task.status], 'pending');
   db.prepare('UPDATE tasks SET agent_id = NULL WHERE id = ?').run(task.id);
   return { ok: true };
+}
+
+export interface UpdateTaskInput {
+  title?: string;
+  description?: string | null;
+  priority?: Priority;
+  project_id?: number;
+  auto_commit_push?: boolean;
+}
+
+/**
+ * 编辑任务（待领取治理）：仅 pending（待认领）任务可编辑——被认领/执行后内容冻结
+ * （assign prompt 已烘入上下文，改描述不生效且破坏执行一致性）。
+ * 状态机零改动（编辑不触发迁移）；IDOR：非属主/不存在 → not_found（404 语义）。
+ */
+export function updateTaskForUser(
+  db: Database.Database,
+  userId: number,
+  publicId: string,
+  patchInput: UpdateTaskInput,
+): ServiceResult<{ task: TaskRow }> {
+  const task = byPublicId(db, publicId, userId);
+  if (!task) return { ok: false, code: 'not_found' };
+  if (task.status !== 'pending') return { ok: false, code: 'not_editable' };
+  if (patchInput.project_id !== undefined && !getProject(db, patchInput.project_id, userId)) {
+    return { ok: false, code: 'project_not_found' };
+  }
+  const sets: string[] = [];
+  const params: (string | number | null)[] = [];
+  if (patchInput.title !== undefined) {
+    sets.push('title = ?');
+    params.push(patchInput.title);
+  }
+  if (patchInput.description !== undefined) {
+    sets.push('description = ?');
+    params.push(patchInput.description);
+  }
+  if (patchInput.priority !== undefined) {
+    sets.push('priority = ?');
+    params.push(patchInput.priority);
+  }
+  if (patchInput.project_id !== undefined) {
+    sets.push('project_id = ?');
+    params.push(patchInput.project_id);
+  }
+  if (patchInput.auto_commit_push !== undefined) {
+    sets.push('auto_commit_push = ?');
+    params.push(patchInput.auto_commit_push ? 1 : 0);
+  }
+  if (sets.length > 0) {
+    // 状态谓词防御纵深：守卫在写路径再确认一次（防未来异步化后 check-then-write 失效），对齐 archiveTask 写法
+    db.prepare(`UPDATE tasks SET ${sets.join(', ')} WHERE id = ? AND user_id = ? AND status = 'pending'`).run(
+      ...params,
+      task.id,
+      userId,
+    );
+  }
+  const updated = getTask(db, task.id, userId);
+  if (!updated) return { ok: false, code: 'not_found' };
+  return { ok: true, task: updated };
 }
 
 /**

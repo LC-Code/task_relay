@@ -18,6 +18,7 @@ import type {
   Task,
   TaskDetail,
   TaskEvent,
+  UpdateTaskInput,
   UploadedImage,
   WsTicket,
 } from './types';
@@ -236,6 +237,16 @@ export class ApiClient {
 
   async createTask(input: CreateTaskInput): Promise<Task> {
     const res = await this.request<{ task: Task }>('POST', '/api/tasks', compact({ ...input }));
+    return res.task;
+  }
+
+  /** 编辑任务（仅待领取；409 not_editable）。不经 compact()——null 是清空描述的合法值须保留；仅剔除 undefined 键（后端 strict schema） */
+  async updateTask(publicId: string, patch: UpdateTaskInput): Promise<Task> {
+    const body: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(patch)) {
+      if (value !== undefined) body[key] = value;
+    }
+    const res = await this.request<{ task: Task }>('PATCH', `/api/tasks/${encodeURIComponent(publicId)}`, body);
     return res.task;
   }
 

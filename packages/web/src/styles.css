@@ -545,6 +545,32 @@ input[type='radio'] {
   background: #0f172a1a;
   color: #0f172a;
 }
+/* 便签链接层：整卡可点进详情（按钮动作行是其兄弟节点，避免嵌套交互元素） */
+.task-note-body {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+}
+/* 便签动作行（编辑=待认领 / 归档=终止态）：右排小按钮，半透明贴纸质感 */
+.task-note-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 8px;
+}
+.task-note-actions button {
+  font-size: 11px;
+  line-height: 1;
+  padding: 4px 9px;
+  border: 1px solid #0f172a40;
+  border-radius: 3px;
+  background: #ffffffb3;
+  color: #0f172a;
+  cursor: pointer;
+}
+.task-note-actions button:hover {
+  background: #fff;
+}
 .note-p-low {
   background: #bfdbfe;
 }

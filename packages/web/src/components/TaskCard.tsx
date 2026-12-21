@@ -1,4 +1,5 @@
 import type { CSSProperties, ReactElement } from 'react';
+import { isTerminal } from '@taskrelay/shared';
 import { formatTaskElapsed } from '../format';
 import { PRIORITY_LABELS } from '../constants';
 import type { Task } from '../api/types';
@@ -7,6 +8,9 @@ export interface TaskCardProps {
   task: Task;
   agentName?: string | null;
   now?: number;
+  /** 便签动作（BoardPage 注入）：待认领任务显示「编辑」；终止态未归档任务显示「归档」 */
+  onEdit?: (task: Task) => void;
+  onArchive?: (task: Task) => void;
 }
 
 /** 便利贴确定旋转角（id 哈希 → 微小倾角，墙贴质感） */
@@ -17,37 +21,58 @@ function rotOf(id: string): number {
   return ROTATIONS[h % ROTATIONS.length] ?? 0;
 }
 
-/** 看板便利贴：每任务一张贴于阶段泳道（颜色=优先级，微倾角，悬停扶正） */
-export function TaskCard({ task, agentName, now }: TaskCardProps): ReactElement {
+/**
+ * 看板便利贴：每任务一张贴于阶段泳道（颜色=优先级，微倾角，悬停扶正）。
+ * 结构：整卡链接层（导航详情）+ 底部动作行（编辑=待认领 / 归档=终止态未归档，
+ * 与 Hub 端点守卫一致：archive 仅终止态、edit 仅 pending）。动作按钮为链接层兄弟节点（非嵌套交互元素）。
+ */
+export function TaskCard({ task, agentName, now, onEdit, onArchive }: TaskCardProps): ReactElement {
   const chained = task.followup_of !== null || task.parent_source !== null;
+  const canEdit = onEdit !== undefined && task.status === 'pending';
+  const canArchive = onArchive !== undefined && isTerminal(task.status) && task.archived_at === null;
   return (
-    <a
+    <div
       className={`task-note note-p-${task.priority}`}
       style={{ '--rot': `${rotOf(task.public_id)}deg` } as CSSProperties}
-      href={`#/task/${task.public_id}`}
       data-testid={`task-${task.public_id}`}
     >
-      <div className="task-card-head">
-        <span className="task-pid">{task.public_id}</span>
-        <span className={`priority priority-${task.priority}`}>{PRIORITY_LABELS[task.priority]}</span>
-      </div>
-      <div className="task-title">{task.title}</div>
-      <div className="task-meta">
-        {agentName ? <span data-testid="card-agent">{agentName}</span> : null}
-        <span data-testid="elapsed" title="耗时">
-          {formatTaskElapsed(task, now ?? Date.now())}
-        </span>
-        {chained ? (
-          <span className="mark" data-testid="followup-mark" title="接续链任务">
-            接续
+      <a className="task-note-body" href={`#/task/${task.public_id}`}>
+        <div className="task-card-head">
+          <span className="task-pid">{task.public_id}</span>
+          <span className={`priority priority-${task.priority}`}>{PRIORITY_LABELS[task.priority]}</span>
+        </div>
+        <div className="task-title">{task.title}</div>
+        <div className="task-meta">
+          {agentName ? <span data-testid="card-agent">{agentName}</span> : null}
+          <span data-testid="elapsed" title="耗时">
+            {formatTaskElapsed(task, now ?? Date.now())}
           </span>
-        ) : null}
-        {task.auto_commit_push === 1 ? (
-          <span className="mark" data-testid="autocommit-mark" title="自动提交推送">
-            自动提交
-          </span>
-        ) : null}
-      </div>
-    </a>
+          {chained ? (
+            <span className="mark" data-testid="followup-mark" title="接续链任务">
+              接续
+            </span>
+          ) : null}
+          {task.auto_commit_push === 1 ? (
+            <span className="mark" data-testid="autocommit-mark" title="自动提交推送">
+              自动提交
+            </span>
+          ) : null}
+        </div>
+      </a>
+      {canEdit || canArchive ? (
+        <div className="task-note-actions">
+          {canEdit ? (
+            <button type="button" data-testid={`edit-${task.public_id}`} title="编辑任务" onClick={() => onEdit?.(task)}>
+              编辑
+            </button>
+          ) : null}
+          {canArchive ? (
+            <button type="button" data-testid={`archive-${task.public_id}`} title="归档（移入归档区）" onClick={() => onArchive?.(task)}>
+              归档
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
   );
 }
