@@ -7,7 +7,7 @@ import type { WebSocket as WSClient } from 'ws';
 import { WebSocket } from 'ws';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.js';
-import { generateAgentToken } from '../src/auth/tokens.js';
+import { generateAgentToken, signSession } from '../src/auth/tokens.js';
 import { hashPassword } from '../src/auth/password.js';
 import {
   createAgent,
@@ -220,4 +220,64 @@ describe('WS 集成（agent 通道 + 用户推送 + ticket）', () => {
     await app.inject({ method: 'POST', url: '/api/auth/logout', headers: { authorization: `Bearer ${jwt}` } });
     expect(await closeP).toBe(4401);
   });
+});
+
+describe('T-28 残留缺口：ignored{unknown_task} 兜底（C）', () => {
+  const helloFrame = (projectId: number): string =>
+    JSON.stringify({
+      type: 'hello', protocol: 1, hostname: 'h', version: '0.1.0', project_id: projectId,
+      allowed_workdirs: ['/home/u'], max_concurrency: 1, running_tasks: [], completed_pending: [],
+    });
+
+  const statusOf = (id: number): string => (db.prepare('SELECT status FROM tasks WHERE id = ?').get(id) as { status: string }).status;
+
+  const connectAgent = async (token: string): Promise<WSClient> => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/api/agent/ws`, { headers: { authorization: `Bearer ${token}` } });
+    await new Promise((r) => ws.once('open', r));
+    return ws;
+  };
+
+  /** 直建 active 用户 + 自签 JWT（绕开 /api/auth/register 的 5/min 限流——同文件多用例共享限流桶） */
+  async function seedUser(email: string): Promise<{ userId: number; jwt: string }> {
+    const u = createUser(hub.db, { email, password_hash: 'h', name: 'n', role: 'user', status: 'active' });
+    const jwt = await signSession(SECRET, { id: u.id, role: 'user', tv: u.token_version });
+    return { userId: u.id, jwt };
+  }
+
+  it('缺口 C 兜底：ignored{unknown_task} → 本 agent running 任务置 interrupted + 用户推送；already_running 不改状态', async () => {
+    const { userId, jwt } = await seedUser('pa-c@b.co');
+    const { p, agent, token } = stack(userId);
+
+    // 先连接完成 hello（对账已跑完），再种子 running 任务——避免僵尸分支抢先迁移干扰断言
+    const agentWs = await connectAgent(token);
+    agentWs.send(helloFrame(p.id));
+    await once(agentWs, (m) => m.type === 'hello_ok', 'hello_ok');
+
+    const ticket = (await app.inject({ method: 'POST', url: '/api/ws/ticket', headers: { authorization: `Bearer ${jwt}` } })).json().ticket;
+    const userWs = new WebSocket(`ws://127.0.0.1:${port}/api/ws?ticket=${ticket}`);
+    await new Promise((r) => userWs.once('open', r));
+
+    const seedRunning = (title: string) => {
+      const t = mkTask(userId, p.id, title);
+      db.prepare('UPDATE tasks SET agent_id = ? WHERE id = ?').run(agent.id, t.id);
+      updateTaskStatus(db, t.id, userId, ['pending'], 'assigned');
+      updateTaskStatus(db, t.id, userId, ['assigned'], 'running');
+      return t;
+    };
+
+    // unknown_task + 本 agent running 任务 → interrupted 浮出（用户可 requeue），不再静默卡死
+    const t1 = seedRunning('stuck-running');
+    const interruptedP = once(userWs, (m) => m.type === 'task.status' && m.task_id === t1.public_id && m.status === 'interrupted', 'interrupted-push');
+    agentWs.send(JSON.stringify({ type: 'ignored', task_id: t1.public_id, reason: 'unknown_task' }));
+    await interruptedP;
+    expect(statusOf(t1.id)).toBe('interrupted');
+
+    // 对照：already_running 不触发兜底（锁竞争留痕语义不变）
+    const t2 = seedRunning('busy-running');
+    agentWs.send(JSON.stringify({ type: 'ignored', task_id: t2.public_id, reason: 'already_running' }));
+    await new Promise((r) => setTimeout(r, 300));
+    expect(statusOf(t2.id)).toBe('running');
+    agentWs.close();
+    userWs.close();
+  }, 15000);
 });

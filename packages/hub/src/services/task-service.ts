@@ -295,7 +295,12 @@ export function cancelTask(db: Database.Database, publicId: string, userId: numb
   return { ok: true, wasRunning: task.status === 'running', agent_id: task.agent_id };
 }
 
-/** answer：waiting_confirm→running；question 消息标记 answered */
+/**
+ * answer：waiting_confirm→running；question 消息标记 answered。
+ * 注（T-28）：agent 离线时 answer 帧无法送达，任务由看门狗宽限期置 interrupted 浮出
+ * （client-connection §1.3 既定语义，tp-watchdog 钉死）；agent 在线但接续失败时由
+ * ignored{unknown_task} 兜底置 interrupted（gateway）。
+ */
 export function answerQuestion(
   db: Database.Database,
   publicId: string,

@@ -20,6 +20,7 @@ import { downloadTaskImages } from './attachments.js';
 import { normalizeHub } from './hub-url.js';
 import { materializeClaudeSettings } from './claude-settings.js';
 import { loadEnvFile } from './env-file.js';
+import { ActiveStateStore, type ActiveTaskState } from './active-state.js';
 
 async function main(): Promise<void> {
   const cfgPath = process.argv[2] ?? `${process.env.HOME ?? ''}/.taskrelay/config.json`;
@@ -50,6 +51,29 @@ async function main(): Promise<void> {
   const aborts = new Map<string, AbortController>();
   /** task_id → 执行前基线树 sha（成果裁定基线）；跨 run 记忆化——question→answer 接续复用原任务基线；终态帧删除 */
   const activeBaselines = new Map<string, string | null>();
+
+  // T-28 缺口 B：活动任务状态盘上持久化——daemon 重启后 answer 帧仍能找回 session/workdir
+  // 接续 run（此前内存 Map 随重启丢失 → ignored{unknown_task} → 任务卡 running 无 surfaced）
+  const activeStateStore = new ActiveStateStore(join(confDir, 'active-tasks.json'));
+  const loadedState = activeStateStore.load();
+  if (loadedState.error) console.error(`[taskrelay-agent] active-tasks.json unreadable (${loadedState.error}); starting with empty state`);
+  for (const [taskId, st] of loadedState.states) {
+    activeSessions.set(taskId, st.session_id);
+    activeWorkdirs.set(taskId, st.workdir);
+    activeBaselines.set(taskId, st.baseline);
+  }
+  /** 三个活动 Map → 单文件落盘（原子写；失败记日志不致命——持久化是增强不是运行前提） */
+  const syncActiveState = (): void => {
+    try {
+      const states = new Map<string, ActiveTaskState>();
+      for (const [taskId, sessionId] of activeSessions) {
+        states.set(taskId, { session_id: sessionId, workdir: activeWorkdirs.get(taskId) ?? '', baseline: activeBaselines.get(taskId) ?? null });
+      }
+      activeStateStore.save(states);
+    } catch (err) {
+      console.error(`[taskrelay-agent] active-tasks.json persist failed: ${err instanceof Error ? err.message : err}`);
+    }
+  };
 
   const followups = async (publicId: string, items: Array<{ title: string; description?: string }>): Promise<void> => {
     const r = await fetch(`${httpBase}/api/agent/tasks/${publicId}/followups`, {
@@ -93,7 +117,10 @@ async function main(): Promise<void> {
     followups,
     captureChanges,
     captureBaseline: async (workdir) => {
-      if (!activeBaselines.has(taskId)) activeBaselines.set(taskId, await captureBaseline(workdir));
+      if (!activeBaselines.has(taskId)) {
+        activeBaselines.set(taskId, await captureBaseline(workdir));
+        syncActiveState(); // 基线随活动状态落盘——重启后接续 run 复用原基线（成果裁定不漏前半段变更）
+      }
       return activeBaselines.get(taskId) ?? null;
     },
     commitAndPush,
@@ -179,6 +206,7 @@ async function main(): Promise<void> {
             send: (f) => {
               if (f.type === 'started') {
                 activeSessions.set(String(f.task_id), String(f.session_id));
+                syncActiveState(); // session 就绪即落盘（question 前崩溃/重启也能接续）
                 conn.send({ ...f, permission_mode: cfg.permission_mode }); // N5 审计快照
                 return;
               }
@@ -196,6 +224,7 @@ async function main(): Promise<void> {
           if (!endedInQuestion) {
             activeWorkdirs.delete(assign.task_id);
             activeSessions.delete(assign.task_id);
+            syncActiveState(); // 终态清理落盘（基线已在终态帧 send 时删除）
           }
         });
         return;
@@ -217,6 +246,7 @@ async function main(): Promise<void> {
                 // 接续 run 终态 → 清理 workdir/session（与 assign 路径 question 退出时的保留成对）
                 activeWorkdirs.delete(String(f.task_id));
                 activeSessions.delete(String(f.task_id));
+                syncActiveState(); // 清理落盘（接续 run 再次 question 则无变更、无需落盘）
               }
               // 接续 run 再次 question → 保留，等待下一次 answer（支持多轮追问）
               conn.send(f);

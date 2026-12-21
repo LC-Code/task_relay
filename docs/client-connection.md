@@ -78,7 +78,9 @@ Hub→Agent: hello_ok {agent_id, server_time, executor_type}
 ④ Agent 发 flush_done（+agent_ready）→ Hub 派发 pending（≤max_concurrency，
    **排除 running_tasks+completed_pending**）
 ⑤ 恢复实时上行
-重复 assign（本地在跑/已终态）→ ignored 帧{reason} 供 Hub 对账留痕
+重复 assign（本地在跑/已终态）→ ignored 帧{reason} 供 Hub 对账留痕；
+其中 ignored{unknown_task}（接续上下文丢失，如 daemon 重启）→ Hub 兜底将该 agent 的
+running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
 ```
 - **timeout 自 started 起算；waiting_confirm 期间暂停计时**
 - Web 重连：REST 全量校准+after_seq 补传

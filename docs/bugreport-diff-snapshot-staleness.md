@@ -76,3 +76,13 @@
     终态帧成对清理 workdir/session（接续 run 再次 question 则保留，支持多轮追问）。验证：一次性
     hub + 真实守护进程（cli.ts）+ 假 CLI 的端到端链路——修复前任务答复后卡死（执行器仅 1 次调用），
     修复后 waiting_confirm → 点选答复 → 接续 run → done 全链路贯通（执行器 2 次调用，第 2 次带答复）。
+  - **T-28 残留缺口加固（2026-12-21）**：主断链修复后仍有两条「答复后任务卡 running」路径——
+    ① daemon 重启丢 activeSessions/activeWorkdirs/activeBaselines 内存 Map，answer 到达即
+    `ignored{unknown_task}`，任务永卡 running（看门狗只管离线 agent，在线但接续失败无人 surfacing）；
+    ② Hub 收 `ignored{unknown_task}` 仅日志留痕，无兜底。修复：agent 新增 `ActiveStateStore`
+    （confDir 下 `active-tasks.json`：tmp+rename 原子写、0600），session/workdir/baseline 落盘，
+    重启后 answer 仍能 `--resume` 接续（成果基线同复用原基线）；Hub gateway 对
+    `ignored{unknown_task}` 兜底——本 agent 的 running 任务置 interrupted + 用户推送（与僵尸分支
+    同语义，用户可 requeue）。验证（真实守护进程 + 假 CLI e2e）：question 后杀 daemon 重启再答复 →
+    接续至 done；删状态文件后答复 → 任务浮出 interrupted。注：「agent 离线期间答复 → answer 帧不
+    送达」为平台既定语义（看门狗宽限期置 interrupted，tp-watchdog 钉死），不在此改动范围。

@@ -91,7 +91,11 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
   };
   wsHub.agentSend = (agentId, frame) => send(agentConns.get(agentId), frame);
   wsHub.invalidateUser = (userId, code) => wsHub.closeUser(userId, code);
-  wsHub.agentConnected = (agentId) => agentConns.has(agentId);
+  // T-28 缺口 A：socket 真正 OPEN 才算连接（map 残留半死连接会让 answer 帧发进死 socket 被静默丢弃）
+  wsHub.agentConnected = (agentId) => {
+    const c = agentConns.get(agentId);
+    return c !== undefined && c.socket.readyState === c.socket.OPEN;
+  };
   // B7：被取代连接 drain——处理已入队帧后关闭（supersede 时即调度，不等新消息）
   const scheduleDrain = (conn: Conn): void => {
     if (conn.drainScheduled) return;
@@ -401,9 +405,23 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
         return;
       }
       case 'cancelled_ack':
-      case 'ignored':
         app.log.info({ frame }, 'agent acknowledgement');
         return;
+      case 'ignored': {
+        app.log.info({ frame }, 'agent acknowledgement');
+        // T-28 缺口 C 兜底：answer 接续 run 找不到任务状态（如 daemon 重启丢失活动状态）时回
+        // ignored{unknown_task}——若任务仍 running 则永无 surfaced（看门狗只管离线 agent）。
+        // 置 interrupted 让任务浮出（用户可 requeue），与僵尸语义一致；already_running 留痕语义不变。
+        if (frame.reason === 'unknown_task') {
+          const row = taskRef(String(frame.task_id));
+          if (row && ownsTask(row, agentId, agent.user_id) && row.status === 'running') {
+            updateTaskStatus(db, row.id, row.user_id, ['running'], 'interrupted');
+            wsHub.pushUser(row.user_id, { type: 'task.status', task_id: row.public_id, status: 'interrupted' });
+            app.log.warn({ frame }, 'ignored{unknown_task} on running task → interrupted');
+          }
+        }
+        return;
+      }
       case 'question': {
         const taskId = String(frame.task_id);
         const row = taskRef(taskId);
