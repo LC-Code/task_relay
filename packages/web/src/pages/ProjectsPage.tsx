@@ -10,7 +10,12 @@ const DELETE_IN_USE = 'project_in_use';
 /**
  * 项目管理：创建/编辑弹窗 + 列表 + 删除（hub 引用守卫：agents/tasks/schedules 任一引用 → 409 横幅提示）。
  */
-export function ProjectsPage(): ReactElement {
+export interface ProjectsPageProps {
+  /** 项目增/改/删成功后的回调（侧栏中部项目过滤区同步刷新，T-39） */
+  onProjectsChanged?: () => void;
+}
+
+export function ProjectsPage({ onProjectsChanged }: ProjectsPageProps): ReactElement {
   const { client } = useAuth();
   const [projects, setProjects] = useState<Project[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -87,6 +92,7 @@ export function ProjectsPage(): ReactElement {
       }
       setFormOpen(false);
       load();
+      onProjectsChanged?.();
     } catch (err) {
       setFormError(err instanceof ApiError ? err.code : editing ? 'update_failed' : 'create_failed');
     }
@@ -98,6 +104,7 @@ export function ProjectsPage(): ReactElement {
       await client.deleteProject(deleteTarget.id);
       setDeleteTarget(null);
       load();
+      onProjectsChanged?.();
     } catch (err) {
       setDeleteTarget(null);
       setError(

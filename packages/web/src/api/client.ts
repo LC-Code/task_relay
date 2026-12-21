@@ -138,6 +138,11 @@ export class ApiClient {
     await this.request<void>('POST', '/api/auth/logout', {});
   }
 
+  /** 修改本人密码（hub 校验旧密码；成功后 bumpTokenVersion 使全部旧会话失效 → 调用方须引导重新登录） */
+  async changePassword(oldPassword: string, newPassword: string): Promise<void> {
+    await this.request<void>('POST', '/api/auth/password', { old_password: oldPassword, new_password: newPassword });
+  }
+
   /* ---------- ws ticket ---------- */
 
   async wsTicket(): Promise<WsTicket> {

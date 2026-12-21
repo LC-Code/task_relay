@@ -363,8 +363,184 @@ input[type='radio'] {
   color: var(--muted);
   font-size: 11px;
 }
-.sidenav-foot button {
+/* 仅直子按钮（用户区/登出）撑满；用户面板模态内按钮不受影响 */
+.sidenav-foot > button {
   width: 100%;
+}
+
+/* —— 中部：项目过滤区（T-39 三段侧栏）—— */
+.sidenav-projects {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.sidenav-section-label {
+  padding: 0 10px 6px;
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+.sidenav-project {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .sidenav-project:hover {
+    background: var(--panel);
+    color: var(--text);
+  }
+}
+.sidenav-project.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  box-shadow: inset 2.5px 0 0 var(--accent);
+}
+.project-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.project-dot-all {
+  background: #64748b;
+}
+.sidenav-project-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidenav-projects-hint {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+/* 底部用户区：整块可点（展开用户面板） */
+.sidenav-user-button {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  border-radius: 9px;
+  padding: 6px;
+  text-align: left;
+}
+@media (hover: hover) {
+  .sidenav-user-button:hover {
+    background: var(--panel);
+  }
+}
+
+/* —— 用户面板（模态内信息 + 改密表单）—— */
+.user-panel-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 0;
+}
+.user-panel-section + .user-panel-section {
+  border-top: 1px solid var(--border);
+}
+.user-panel-section h4 {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--muted);
+}
+.user-info-list {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.user-info-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+}
+.user-info-row dt {
+  flex: none;
+  color: var(--muted);
+}
+.user-info-row dd {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.user-panel-form button {
+  margin-top: 8px;
+}
+.password-done {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.password-done button {
+  align-self: flex-start;
+}
+
+/* 响应式：900px 收起态只留项目色点；640px 顶栏模式项目区横排滚动 */
+@media (max-width: 900px) {
+  .sidenav-section-label,
+  .sidenav-project-name,
+  .sidenav-projects-hint {
+    display: none;
+  }
+  .sidenav-project {
+    justify-content: center;
+    padding: 7px 0;
+  }
+}
+@media (max-width: 640px) {
+  .sidenav-projects {
+    order: 4;
+    flex: 1 1 100%;
+    flex-direction: row;
+    gap: 4px;
+    margin-top: 0;
+    padding-top: 0;
+    border-top: none;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .sidenav-projects::-webkit-scrollbar {
+    display: none;
+  }
+  .sidenav-project {
+    flex: none;
+    width: auto;
+  }
+  .sidenav-project-name {
+    display: inline; /* 顶栏横排空间恢复项目名（900px 块曾隐藏） */
+  }
 }
 
 .app-main {
@@ -395,12 +571,12 @@ input[type='radio'] {
   .sidenav-user {
     justify-content: center;
   }
-  .sidenav-foot button,
+  .sidenav-foot > button,
   .sidenav-foot .ws-indicator {
     white-space: nowrap;
     justify-content: center;
   }
-  .sidenav-foot button {
+  .sidenav-foot > button {
     padding: 6px 4px;
   }
 }
@@ -1513,7 +1689,7 @@ section[aria-label='审计日志'] {
     padding: 0;
     border-top: none;
   }
-  .sidenav-foot button {
+  .sidenav-foot > button {
     width: auto;
     padding: 6px 12px;
   }

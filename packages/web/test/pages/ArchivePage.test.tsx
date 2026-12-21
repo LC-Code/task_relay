@@ -8,12 +8,12 @@ import { SocketProvider } from '../../src/ws/context';
 import { fakeApi, routeTable, type FakeCall, type FakeHandler, type FakeRouteResult } from '../helpers/fakeApi';
 import { project, task } from '../helpers/fixtures';
 
-function renderArchive(routes: FakeHandler) {
+function renderArchive(routes: FakeHandler, selectedProjectId?: number) {
   const fa = fakeApi(routes);
   render(
     <SocketProvider store={null}>
       <AuthProvider client={new ApiClient()}>
-        <ArchivePage />
+        <ArchivePage selectedProjectId={selectedProjectId} />
       </AuthProvider>
     </SocketProvider>,
   );
@@ -94,5 +94,33 @@ describe('ArchivePage 归档管理', () => {
     const row = await screen.findByTestId('archive-row-T-3');
     await user.click(within(row).getByTestId('unarchive-button'));
     expect(await screen.findByRole('alert')).toBeInTheDocument();
+  });
+});
+describe('ArchivePage 项目过滤（侧栏中部选择联动）', () => {
+  it('选中项目 → 仅显示该项目归档任务，计数与过滤提示同步', async () => {
+    renderArchive(
+      routeTable({
+        'GET /api/projects': { body: { projects: [project({ id: 1, name: 'proj-a' }), project({ id: 2, name: 'proj-b' })] } },
+        'GET /api/tasks': {
+          body: {
+            tasks: [
+              task({ public_id: 'T-3', status: 'done', archived_at: ARCHIVED, project_id: 1 }),
+              task({ public_id: 'T-4', status: 'done', archived_at: ARCHIVED, project_id: 2 }),
+            ],
+          },
+        },
+      }),
+      2,
+    );
+    expect(await screen.findByTestId('archive-row-T-4')).toBeInTheDocument();
+    expect(screen.queryByTestId('archive-row-T-3')).toBeNull();
+    expect(screen.getByTestId('archive-project-filter')).toHaveTextContent('proj-b');
+    expect(screen.getByTestId('archive-count')).toHaveTextContent('1 个任务');
+  });
+
+  it('未选择项目 → 全量归档且无过滤提示', async () => {
+    renderArchive(archiveRoutes({ tasks: [task({ public_id: 'T-3', status: 'done', archived_at: ARCHIVED, project_id: 1 })] }));
+    expect(await screen.findByTestId('archive-row-T-3')).toBeInTheDocument();
+    expect(screen.queryByTestId('archive-project-filter')).toBeNull();
   });
 });

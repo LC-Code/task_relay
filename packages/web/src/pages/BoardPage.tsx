@@ -11,11 +11,17 @@ import { TaskCard } from '../components/TaskCard';
 import { useWsStore } from '../ws/context';
 import type { Agent, Project, Task, UserPushFrame } from '../api/types';
 
+export interface BoardPageProps {
+  /** 侧栏中部项目过滤（T-39）：非 null → 看板仅显示该项目任务 */
+  selectedProjectId?: number | null;
+}
+
 /**
  * 看板：项目列 × 状态泳道（shared KANBAN_LANES 单一事实源）。
  * WS 实时：task.created 入板、task.status 换道、重连后 REST 全量校准。
+ * 项目过滤为客户端投影：WS 增量仍入全量列表，显示层按 selectedProjectId 收敛。
  */
-export function BoardPage(): ReactElement {
+export function BoardPage({ selectedProjectId = null }: BoardPageProps): ReactElement {
   const { client } = useAuth();
   const store = useWsStore();
   const [projects, setProjects] = useState<Project[] | null>(null);
@@ -81,6 +87,18 @@ export function BoardPage(): ReactElement {
   const agentName = (agentId: number | null): string | null =>
     agentId === null ? null : (agents.find((a) => a.id === agentId)?.name ?? `agent#${agentId}`);
 
+  /** 项目过滤投影：显示层任务集（泳道计数/分组/空态均以此为准） */
+  const visibleTasks = useMemo(
+    () => (tasks ?? []).filter((t) => selectedProjectId === null || t.project_id === selectedProjectId),
+    [tasks, selectedProjectId],
+  );
+
+  /** 过滤生效时对话框项目集收敛为选中项目（新建默认落可见项目） */
+  const dialogProjects = useMemo(
+    () => (projects === null ? null : selectedProjectId === null ? projects : projects.filter((p) => p.id === selectedProjectId)),
+    [projects, selectedProjectId],
+  );
+
   /**
    * 接续链索引（从在板列表派生，免 Hub 协议改动）：内部 id → public 编号（上任务解析用）、
    * 父内部 id → 直接下级列表（下级编号 chips 用）。WS 增量帧（task.created）入 state 后自动重算；
@@ -134,6 +152,11 @@ export function BoardPage(): ReactElement {
     <div className="board-page" data-testid="board">
       <header className="board-header">
         <h1>看板</h1>
+        {selectedProjectId !== null && projects ? (
+          <span className="hint board-filter-chip" data-testid="board-project-filter">
+            项目：{projects.find((p) => p.id === selectedProjectId)?.name ?? `project#${selectedProjectId}`}
+          </span>
+        ) : null}
         <button type="button" data-testid="new-task-button" onClick={() => setDialogOpen(true)}>
           <Icon name="plus" />
           新建任务
@@ -156,7 +179,7 @@ export function BoardPage(): ReactElement {
       ) : (
         <div className="board-wall">
           {LANE_ORDER.map((lane) => {
-            const laneTasks = tasks.filter((t) => laneOf(t.status) === lane);
+            const laneTasks = visibleTasks.filter((t) => laneOf(t.status) === lane);
             const groups: Array<{ key: string; label: string; color: string; ts: typeof laneTasks }> = [];
             for (const p of projects) {
               const ts = laneTasks.filter((t) => t.project_id === p.id);
@@ -203,9 +226,10 @@ export function BoardPage(): ReactElement {
           })}
         </div>
       )}
-      {dialogOpen && projects ? (
+      {dialogOpen && dialogProjects ? (
         <NewTaskDialog
-          projects={projects}
+          projects={dialogProjects}
+          defaultProjectId={selectedProjectId ?? undefined}
           client={client}
           onClose={() => setDialogOpen(false)}
           onCreated={(publicId) => {
@@ -214,8 +238,8 @@ export function BoardPage(): ReactElement {
           }}
         />
       ) : null}
-      {editing && projects ? (
-        <EditTaskDialog task={editing} projects={projects} client={client} onClose={() => setEditing(null)} onSaved={handleSaved} />
+      {editing && dialogProjects ? (
+        <EditTaskDialog task={editing} projects={dialogProjects} client={client} onClose={() => setEditing(null)} onSaved={handleSaved} />
       ) : null}
     </div>
   );

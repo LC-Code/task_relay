@@ -14,6 +14,8 @@ export interface NewTaskDialogProps {
   client?: ApiClient;
   /** 接续模式：项目锁定源项目 + 接续引用锁定源编号 + 描述预填源任务上下文；提交仍走 createTask(followup_of) */
   followupSource?: FollowupSourceInfo;
+  /** 项目选择器预填（侧栏项目过滤下默认建到选中项目） */
+  defaultProjectId?: number;
 }
 
 /** 接续源任务（详情页「接续任务」入口传入） */
@@ -53,10 +55,12 @@ interface DialogImage {
  * 描述预填源任务标号/标题/工作内容 + 末尾【本次要做】标签（buildFollowupDescription），
  * 打开即聚焦描述框且光标在标签后——可直接键入接续描述；提交仍走 createTask(followup_of)。
  */
-export function NewTaskDialog({ projects, onClose, onCreated, client, followupSource }: NewTaskDialogProps): ReactElement {
+export function NewTaskDialog({ projects, onClose, onCreated, client, followupSource, defaultProjectId }: NewTaskDialogProps): ReactElement {
   const api = client ?? getDefaultClient();
   const isFollowup = followupSource !== undefined;
-  const [projectId, setProjectId] = useState(followupSource ? String(followupSource.projectId) : '');
+  const [projectId, setProjectId] = useState(
+    followupSource ? String(followupSource.projectId) : defaultProjectId !== undefined ? String(defaultProjectId) : '',
+  );
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState(followupSource ? buildFollowupDescription(followupSource) : '');
   const [priority, setPriority] = useState('');

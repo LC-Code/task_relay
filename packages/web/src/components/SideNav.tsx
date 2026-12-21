@@ -1,8 +1,10 @@
-import type { ReactElement } from 'react';
+import { useState, type ReactElement } from 'react';
 import { Icon } from './Icon';
+import { UserPanel } from './UserPanel';
 import { WsStatusIndicator } from './WsStatusIndicator';
+import { getDefaultClient, type ApiClient } from '../api/client';
 import type { SocketStatus } from '../ws/socket';
-import type { AuthUser } from '../api/types';
+import type { AuthUser, Project } from '../api/types';
 
 export interface SideNavProps {
   user: AuthUser;
@@ -12,6 +14,14 @@ export interface SideNavProps {
   /** 系统通知未读数（通知中心模块；0/缺省 → 不显示角标） */
   unreadCount?: number;
   onLogout: () => void;
+  /** 中部项目过滤区：用户所属项目列表（null = 加载中） */
+  projects?: Project[] | null;
+  /** 中部项目过滤区：当前选中项目 id（null = 全部） */
+  selectedProjectId?: number | null;
+  /** 中部项目过滤区：选择回调（null = 全部） */
+  onSelectProject?: (id: number | null) => void;
+  /** 用户面板客户端（缺省模块单例） */
+  client?: ApiClient;
 }
 
 interface NavItem {
@@ -33,10 +43,27 @@ const NAV_ITEMS: NavItem[] = [
 
 const ADMIN_ITEM: NavItem = { key: 'admin', href: '#/admin', label: '管理', testid: 'nav-admin', icon: AdminIcon };
 
-/** 全局侧边导航：品牌 + 页面菜单（含通知入口/未读角标）+ WS 指示 + 用户信息/登出（管理入口仅 role=admin） */
-export function SideNav({ user, wsStatus, active, unreadCount, onLogout }: SideNavProps): ReactElement {
+/**
+ * 全局侧边导航三段结构（T-39）：
+ * 上＝品牌 + 页面菜单（含通知入口/未读角标）；中＝用户所属项目过滤区；
+ * 下＝用户操作区（用户名/登录状态/基本信息，点击展开用户面板：查看信息 + 修改密码）+ 登出。
+ * 管理入口仅 role=admin。
+ */
+export function SideNav({
+  user,
+  wsStatus,
+  active,
+  unreadCount,
+  onLogout,
+  projects,
+  selectedProjectId,
+  onSelectProject,
+  client,
+}: SideNavProps): ReactElement {
   const items = user.role === 'admin' ? [...NAV_ITEMS, ADMIN_ITEM] : NAV_ITEMS;
   const initial = (user.name || user.email).charAt(0).toUpperCase();
+  const [panelOpen, setPanelOpen] = useState(false);
+  const showAllSelected = (selectedProjectId ?? null) === null;
 
   return (
     <aside className="sidenav" data-testid="sidenav" aria-label="主导航">
@@ -68,9 +95,51 @@ export function SideNav({ user, wsStatus, active, unreadCount, onLogout }: SideN
         })}
       </nav>
 
+      <div className="sidenav-projects" data-testid="sidenav-projects" aria-label="项目过滤">
+        <div className="sidenav-section-label">项目</div>
+        {projects === null || projects === undefined ? (
+          <p className="hint sidenav-projects-hint">加载项目…</p>
+        ) : (
+          <>
+            <button
+              type="button"
+              data-testid="project-filter-all"
+              className={showAllSelected ? 'sidenav-project active' : 'sidenav-project'}
+              aria-pressed={showAllSelected}
+              onClick={() => onSelectProject?.(null)}
+            >
+              <span className="project-dot project-dot-all" aria-hidden="true" />
+              <span className="sidenav-project-name">全部项目</span>
+            </button>
+            {projects.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                data-testid={`project-filter-${p.id}`}
+                className={selectedProjectId === p.id ? 'sidenav-project active' : 'sidenav-project'}
+                aria-pressed={selectedProjectId === p.id}
+                title={p.name}
+                onClick={() => onSelectProject?.(p.id)}
+              >
+                <span className="project-dot" style={{ background: p.color }} aria-hidden="true" />
+                <span className="sidenav-project-name">{p.name}</span>
+              </button>
+            ))}
+            {projects.length === 0 ? <p className="hint sidenav-projects-hint">暂无项目</p> : null}
+          </>
+        )}
+      </div>
+
       <div className="sidenav-foot">
         <WsStatusIndicator status={wsStatus} />
-        <div className="sidenav-user">
+        <button
+          type="button"
+          className="sidenav-user sidenav-user-button"
+          data-testid="user-panel-button"
+          aria-haspopup="dialog"
+          aria-label="打开用户面板"
+          onClick={() => setPanelOpen(true)}
+        >
           <span className="sidenav-avatar" aria-hidden="true">
             {initial}
           </span>
@@ -78,11 +147,20 @@ export function SideNav({ user, wsStatus, active, unreadCount, onLogout }: SideN
             <strong>{user.name || user.email}</strong>
             <small>{user.email}</small>
           </span>
-        </div>
+        </button>
         <button type="button" data-testid="logout-button" onClick={onLogout}>
           <Icon name="log-out" />
           登出
         </button>
+        {panelOpen ? (
+          <UserPanel
+            user={user}
+            wsStatus={wsStatus}
+            client={client ?? getDefaultClient()}
+            onClose={() => setPanelOpen(false)}
+            onLogout={onLogout}
+          />
+        ) : null}
       </div>
     </aside>
   );

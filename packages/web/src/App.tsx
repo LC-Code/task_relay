@@ -14,6 +14,7 @@ import { NotificationToasts } from './components/NotificationToasts';
 import { SideNav, type SideNavProps } from './components/SideNav';
 import { AuthProvider, useAuth } from './state/auth';
 import { useNotificationCenter } from './state/notifications';
+import { useProjectFilter } from './state/projectFilter';
 import { navigate, useHashRoute, type Route } from './router';
 import { SocketProvider } from './ws/context';
 import { UserSocketStore, type SocketStatus } from './ws/socket';
@@ -85,6 +86,9 @@ function Shell(): ReactElement {
   // 系统通知中心（单例状态：侧边栏角标 + 通知页同源；仅认证期激活）
   const notifications = useNotificationCenter(status === 'authed' ? client : null, store);
 
+  // 侧栏中部项目过滤区（T-39）：项目列表 + 看板/归档页过滤选择单点持有
+  const projectFilter = useProjectFilter();
+
   if (status === 'loading') return <p className="hint app-hint">加载中…</p>;
 
   const isPublicRoute = route.name === 'login' || route.name === 'register';
@@ -108,15 +112,18 @@ function Shell(): ReactElement {
             active={activeNavOf(route)}
             unreadCount={notifications.unreadCount}
             onLogout={() => void logout()}
+            projects={projectFilter.projects}
+            selectedProjectId={projectFilter.selectedId}
+            onSelectProject={projectFilter.selectProject}
           />
         ) : null}
         <main className="app-main">
-          {route.name === 'board' ? <BoardPage /> : null}
+          {route.name === 'board' ? <BoardPage selectedProjectId={projectFilter.selectedId} /> : null}
           {route.name === 'task' ? <TaskDetailPage publicId={route.params.publicId} /> : null}
           {route.name === 'notifications' ? <NotificationsPage center={notifications} /> : null}
-          {route.name === 'archive' ? <ArchivePage /> : null}
+          {route.name === 'archive' ? <ArchivePage selectedProjectId={projectFilter.selectedId} /> : null}
           {route.name === 'agents' ? <AgentsPage /> : null}
-          {route.name === 'projects' ? <ProjectsPage /> : null}
+          {route.name === 'projects' ? <ProjectsPage onProjectsChanged={projectFilter.refresh} /> : null}
           {route.name === 'schedules' ? <SchedulesPage /> : null}
           {route.name === 'admin' ? (user?.role === 'admin' ? <AdminPage /> : <p role="alert">无权访问管理员工具</p>) : null}
           {route.name === 'notfound' ? <p>页面不存在</p> : null}

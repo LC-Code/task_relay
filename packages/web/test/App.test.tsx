@@ -134,3 +134,42 @@ describe('App 路由守卫与全局壳', () => {
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('无权访问'));
   });
 });
+describe('App 侧栏三段联动（T-39）', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    window.location.hash = '';
+    installWs();
+  });
+
+  it('中部选择项目 → 看板按项目过滤；底部用户区可打开用户面板', async () => {
+    localStorage.setItem(TOKEN_KEY, 'tok');
+    const user = userEvent.setup();
+    fakeApi(
+      routeTable({
+        ...shellRouteRecord({ id: 1, email: 'a@b.co', name: 'A', role: 'user' }),
+        'GET /api/projects': { body: { projects: [project({ id: 1, name: 'proj-a' }), project({ id: 2, name: 'proj-b' })] } },
+        'GET /api/tasks': {
+          body: {
+            tasks: [
+              task({ public_id: 'T-1', status: 'pending', project_id: 1 }),
+              task({ public_id: 'T-2', status: 'pending', project_id: 2 }),
+            ],
+          },
+        },
+      }),
+    );
+    render(<App client={new ApiClient()} />);
+    await waitFor(() => expect(window.location.hash).toBe('#/board'));
+    expect(await screen.findByTestId('task-T-1')).toBeInTheDocument();
+
+    // 中部项目区选中 proj-b → 看板只剩 T-2
+    await user.click(screen.getByTestId('project-filter-2'));
+    await waitFor(() => expect(screen.queryByTestId('task-T-1')).toBeNull());
+    expect(screen.getByTestId('task-T-2')).toBeInTheDocument();
+    expect(screen.getByTestId('board-project-filter')).toHaveTextContent('proj-b');
+
+    // 底部用户区 → 用户面板（查看信息/修改密码）
+    await user.click(screen.getByTestId('user-panel-button'));
+    expect(await screen.findByRole('dialog', { name: '用户面板' })).toBeInTheDocument();
+  });
+});

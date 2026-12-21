@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ProjectsPage } from '../../src/pages/ProjectsPage';
@@ -8,7 +8,7 @@ import { SocketProvider } from '../../src/ws/context';
 import { fakeApi } from '../helpers/fakeApi';
 import { project } from '../helpers/fixtures';
 
-function renderProjects(): { calls: ReturnType<typeof fakeApi>['calls'] } {
+function renderProjects(props: Partial<Parameters<typeof ProjectsPage>[0]> = {}): { calls: ReturnType<typeof fakeApi>['calls'] } {
   let createdNow = false;
   const { calls } = fakeApi((call) => {
     if (call.method === 'GET' && call.path === '/api/projects') {
@@ -35,7 +35,7 @@ function renderProjects(): { calls: ReturnType<typeof fakeApi>['calls'] } {
   render(
     <SocketProvider store={null}>
       <AuthProvider client={new ApiClient()}>
-        <ProjectsPage />
+        <ProjectsPage {...props} />
       </AuthProvider>
     </SocketProvider>,
   );
@@ -134,4 +134,17 @@ describe('ProjectsPage', () => {
     expect(labels).toEqual(['名称', '仓库路径', '基线分支', '描述', null]);
   });
 
+});
+describe('ProjectsPage 全局项目过滤联动', () => {
+  it('创建项目成功 → 调用 onProjectsChanged 通知侧栏项目区刷新', async () => {
+    const user = userEvent.setup();
+    const onProjectsChanged = vi.fn();
+    renderProjects({ onProjectsChanged });
+    await user.click(screen.getByTestId('project-create-open'));
+    await user.type(screen.getByTestId('project-name'), 'proj-b');
+    await user.type(screen.getByTestId('project-repo-path'), '/srv/repos/b');
+    await user.type(screen.getByTestId('project-base-branch'), 'develop');
+    await user.click(screen.getByTestId('project-create-submit'));
+    await waitFor(() => expect(onProjectsChanged).toHaveBeenCalledOnce());
+  });
 });

@@ -18,12 +18,12 @@ function makeTestStore(): UserSocketStore {
   });
 }
 
-function renderBoard(routes: FakeHandler, store: UserSocketStore | null = null) {
+function renderBoard(routes: FakeHandler, store: UserSocketStore | null = null, selectedProjectId?: number) {
   fakeApi(routes);
   return render(
     <SocketProvider store={store}>
       <AuthProvider client={new ApiClient()}>
-        <BoardPage />
+        <BoardPage selectedProjectId={selectedProjectId} />
       </AuthProvider>
     </SocketProvider>,
   );
@@ -433,5 +433,42 @@ describe('BoardPage 便签操作（编辑/归档）', () => {
     await user.click(within(dialog).getByTestId('task-edit-submit'));
     await waitFor(() => expect(within(dialog).getByTestId('edit-task-error')).toHaveTextContent('仅待认领'));
     expect(screen.getByTestId('edit-task-dialog')).toBeInTheDocument();
+  });
+});
+describe('BoardPage 项目过滤（侧栏中部选择联动）', () => {
+  it('选中项目 → 看板仅显示该项目任务与分组，头部显示过滤提示', async () => {
+    renderBoard(
+      boardRoutes([
+        task({ public_id: 'T-1', status: 'pending', project_id: 1 }),
+        task({ public_id: 'T-2', status: 'pending', project_id: 2 }),
+      ]),
+      null,
+      2,
+    );
+    expect(await screen.findByTestId('task-T-2')).toBeInTheDocument();
+    expect(screen.queryByTestId('task-T-1')).toBeNull();
+    expect(screen.getByTestId('board-project-filter')).toHaveTextContent('proj-b');
+    // 泳道计数随过滤收敛（仅 proj-b 的 1 条待认领）
+    expect(within(screen.getByTestId('lane-pending_claim')).getByTestId('lane-count-pending_claim')).toHaveTextContent('1');
+  });
+
+  it('未选择项目 → 全项目显示且无过滤提示', async () => {
+    renderBoard(
+      boardRoutes([
+        task({ public_id: 'T-1', status: 'pending', project_id: 1 }),
+        task({ public_id: 'T-2', status: 'pending', project_id: 2 }),
+      ]),
+    );
+    expect(await screen.findByTestId('task-T-1')).toBeInTheDocument();
+    expect(screen.getByTestId('task-T-2')).toBeInTheDocument();
+    expect(screen.queryByTestId('board-project-filter')).toBeNull();
+  });
+
+  it('过滤下新建任务对话框项目锁定为选中项目', async () => {
+    const user = userEvent.setup();
+    renderBoard(boardRoutes([]), null, 2);
+    await user.click(await screen.findByTestId('new-task-button'));
+    const dialog = await screen.findByTestId('new-task-dialog');
+    expect(within(dialog).getByTestId('task-project')).toHaveValue('2');
   });
 });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react';
 import { Icon } from '../components/Icon';
 import { ApiError } from '../api/client';
 import { STATUS_LABELS } from '../constants';
@@ -7,12 +7,18 @@ import { useAuth } from '../state/auth';
 import { useWsStore } from '../ws/context';
 import type { Project, Task } from '../api/types';
 
+export interface ArchivePageProps {
+  /** 侧栏中部项目过滤（T-39）：非 null → 仅显示该项目归档 */
+  selectedProjectId?: number | null;
+}
+
 /**
  * 归档管理（看板治理）：已归档终态任务列表（GET /api/tasks?archived=true）。
  * 「重新放入看板」= 解档（unarchive 清 archived_at，状态保持原样）——回板后可接续/复核；
  * 详情链接进任务页（接续任务/取消归档同样可用）。
+ * 项目过滤为客户端投影（列表与计数同步收敛）。
  */
-export function ArchivePage(): ReactElement {
+export function ArchivePage({ selectedProjectId = null }: ArchivePageProps): ReactElement {
   const { client } = useAuth();
   const store = useWsStore();
   const [projects, setProjects] = useState<Project[]>([]);
@@ -55,13 +61,24 @@ export function ArchivePage(): ReactElement {
 
   const projectName = (projectId: number): string => projects.find((p) => p.id === projectId)?.name ?? `project#${projectId}`;
 
+  /** 项目过滤投影：显示层归档列表（计数同步收敛） */
+  const visibleTasks = useMemo(
+    () => (tasks ?? []).filter((t) => selectedProjectId === null || t.project_id === selectedProjectId),
+    [tasks, selectedProjectId],
+  );
+
   return (
     <div className="archive-page" data-testid="archive-page">
       <header className="board-header">
         <h1>归档</h1>
+        {selectedProjectId !== null ? (
+          <span className="hint board-filter-chip" data-testid="archive-project-filter">
+            项目：{projectName(selectedProjectId)}
+          </span>
+        ) : null}
         {tasks !== null ? (
           <span className="hint" data-testid="archive-count">
-            {tasks.length} 个任务
+            {visibleTasks.length} 个任务
           </span>
         ) : null}
       </header>
@@ -72,11 +89,11 @@ export function ArchivePage(): ReactElement {
       ) : null}
       {tasks === null ? (
         <p className="hint">加载中…</p>
-      ) : tasks.length === 0 ? (
+      ) : visibleTasks.length === 0 ? (
         <p className="empty">暂无归档任务</p>
       ) : (
         <ul className="archive-list" data-testid="archive-list">
-          {tasks.map((t) => (
+          {visibleTasks.map((t) => (
             <li key={t.public_id} className="archive-row" data-testid={`archive-row-${t.public_id}`}>
               <a className="task-pid" href={`#/task/${t.public_id}`}>
                 {t.public_id}
