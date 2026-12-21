@@ -1025,6 +1025,13 @@ input[type='radio'] {
   color: var(--muted);
   font-size: 12px;
 }
+.artifact-thumb-btn {
+  display: block;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: zoom-in;
+}
 
 .lightbox {
   position: fixed;
@@ -1038,8 +1045,37 @@ input[type='radio'] {
   z-index: 200;
 }
 .lightbox img {
-  max-width: 90vw;
+  /* 预留双侧箭头空间（约 160px），避免窄视口下 stage 横向溢出 */
+  max-width: min(90vw, calc(100vw - 180px));
   max-height: 80vh;
+}
+.lightbox-stage {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.lightbox-arrow {
+  font-size: 40px;
+  line-height: 1;
+  padding: 8px 14px;
+  color: #fff;
+  background: #ffffff1f;
+  border: 1px solid #ffffff40;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.lightbox-arrow:hover {
+  background: #ffffff33;
+}
+.lightbox-bar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.lightbox-counter {
+  color: #fff;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
 }
 
 .diff-panel pre {

@@ -1,5 +1,5 @@
 import { INLINE_PREVIEW_MIMES } from '@taskrelay/shared';
-import { useEffect, useState, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactElement } from 'react';
 import type { ApiClient } from '../api/client';
 import { formatBytes } from '../format';
 import type { Artifact } from '../api/types';
@@ -23,7 +23,7 @@ export function isInlineArtifact(a: Artifact): boolean {
  */
 export function ArtifactsGallery({ artifacts, client, title = '附件', testId = 'artifacts-gallery' }: ArtifactsGalleryProps): ReactElement {
   const [urls, setUrls] = useState<Record<number, string>>({});
-  const [lightbox, setLightbox] = useState<{ url: string; filename: string } | null>(null);
+  const [lightboxId, setLightboxId] = useState<number | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -42,6 +42,39 @@ export function ArtifactsGallery({ artifacts, client, title = '附件', testId =
       cancelled = true;
     };
   }, [artifacts, client, urls]);
+
+  // 灯箱翻页：可导航序列 = inline 且预览 URL 已加载的产物（按画廊顺序），首尾循环
+  const navigable = artifacts.filter((a) => isInlineArtifact(a) && urls[a.id] !== undefined);
+  const currentIndex = lightboxId === null ? -1 : navigable.findIndex((a) => a.id === lightboxId);
+  const current = currentIndex >= 0 ? navigable[currentIndex] : null;
+
+  const step = (delta: number): void => {
+    if (current === null || navigable.length < 2) return;
+    const next = (currentIndex + delta + navigable.length) % navigable.length;
+    setLightboxId(navigable[next].id);
+  };
+
+  // 悬挂守卫：artifacts prop 刷新使被展示产物移除时关闭灯箱，避免陈旧 id 在刷新回来后意外重开
+  useEffect(() => {
+    if (lightboxId !== null && current === null) setLightboxId(null);
+  }, [lightboxId, current]);
+
+  // 打开时焦点移入 dialog：键盘翻页/关闭事件只作用于灯箱自身，不劫持背景输入
+  const lightboxRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (lightboxId !== null) lightboxRef.current?.focus();
+  }, [lightboxId]);
+
+  const onLightboxKey = (e: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (e.key === 'Escape') setLightboxId(null);
+    else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      step(1);
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      step(-1);
+    }
+  };
 
   const download = async (a: Artifact): Promise<void> => {
     try {
@@ -70,14 +103,14 @@ export function ArtifactsGallery({ artifacts, client, title = '附件', testId =
           <li key={a.id} className="artifact-item">
             {isInlineArtifact(a) ? (
               urls[a.id] !== undefined ? (
-                <img
-                  className="artifact-thumb"
-                  role="img"
-                  data-testid={`artifact-img-${a.id}`}
-                  src={urls[a.id]}
-                  alt={a.filename}
-                  onClick={() => setLightbox({ url: urls[a.id] as string, filename: a.filename })}
-                />
+                <button
+                  type="button"
+                  className="artifact-thumb-btn"
+                  aria-label={`预览 ${a.filename}`}
+                  onClick={() => setLightboxId(a.id)}
+                >
+                  <img className="artifact-thumb" role="img" data-testid={`artifact-img-${a.id}`} src={urls[a.id]} alt={a.filename} />
+                </button>
               ) : (
                 <span className="hint">预览加载中…</span>
               )
@@ -93,20 +126,54 @@ export function ArtifactsGallery({ artifacts, client, title = '附件', testId =
           </li>
         ))}
       </ul>
-      {lightbox ? (
+      {current !== null ? (
         <div
+          ref={lightboxRef}
           className="lightbox"
           data-testid="lightbox"
           role="dialog"
           aria-label="附件预览"
+          tabIndex={-1}
+          onKeyDown={onLightboxKey}
           onClick={(e) => {
-            if (e.target === e.currentTarget) setLightbox(null);
+            if (e.target === e.currentTarget) setLightboxId(null);
           }}
         >
-          <img role="img" src={lightbox.url} alt={lightbox.filename} />
-          <button type="button" onClick={() => setLightbox(null)}>
-            关闭
-          </button>
+          <div className="lightbox-stage">
+            {navigable.length > 1 ? (
+              <button
+                type="button"
+                className="lightbox-arrow"
+                data-testid="lightbox-prev"
+                aria-label="上一张"
+                onClick={() => step(-1)}
+              >
+                ‹
+              </button>
+            ) : null}
+            <img role="img" src={urls[current.id] as string} alt={current.filename} />
+            {navigable.length > 1 ? (
+              <button
+                type="button"
+                className="lightbox-arrow"
+                data-testid="lightbox-next"
+                aria-label="下一张"
+                onClick={() => step(1)}
+              >
+                ›
+              </button>
+            ) : null}
+          </div>
+          <div className="lightbox-bar">
+            {navigable.length > 1 ? (
+              <span className="lightbox-counter" data-testid="lightbox-counter" aria-live="polite">
+                {currentIndex + 1} / {navigable.length}
+              </span>
+            ) : null}
+            <button type="button" onClick={() => setLightboxId(null)}>
+              关闭
+            </button>
+          </div>
         </div>
       ) : null}
     </section>
