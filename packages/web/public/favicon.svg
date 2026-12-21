@@ -1,0 +1,9 @@
+<!-- T-47 站点图标：几何与 SideNav BrandMark 同源（三色节点中继图形），深色圆角底 tile 保证浅/深标签栏均可辨识。 -->
+<!-- PNG 回退（favicon-32.png / apple-touch-icon.png）由本文件经 chromium headless 栅格化，命令见提交信息。 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <rect width="32" height="32" rx="7" fill="#0f172a" />
+  <path d="M9 15 L23 9 M9 17 L23 23" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round" opacity="0.85" fill="none" />
+  <circle cx="6" cy="16" r="3.8" fill="#38bdf8" />
+  <circle cx="26" cy="8" r="3.3" fill="#818cf8" />
+  <circle cx="26" cy="24" r="3.3" fill="#4ade80" />
+</svg>
