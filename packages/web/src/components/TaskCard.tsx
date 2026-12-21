@@ -33,7 +33,8 @@ function rotOf(id: string): number {
  * 底部动作行（编辑=待认领 / 归档=终止态未归档）与 Hub 端点守卫一致，默认隐藏、悬停便签浮现。
  * 接续链（T-46）：「接续链 T-根 → … → T-本 → T-下级」单行描述上下级谱系（当前加粗下划线，
  * 分支下级以「、」并列）；无任何谱系时不渲染该行。
- * 时间口径（T-46）：待认领=未认领时长、终态=创建→完成耗时、进行中=已进行时长（悬浮显口径）。
+ * 时间口径（T-46）：待认领=未认领时长、终态=创建→完成耗时、进行中=已进行时长；
+ * 显示于便签左下角（钟表图标 + 时间，悬浮 CSS 气泡提示口径含义，T-46 补充）。
  */
 export function TaskCard({ task, projectName, agentName, now, chainPath, childTasks, onEdit, onArchive }: TaskCardProps): ReactElement {
   const chained = task.followup_of != null || task.parent_source != null;
@@ -81,14 +82,15 @@ export function TaskCard({ task, projectName, agentName, now, chainPath, childTa
           </div>
         ) : null}
         <div className="task-meta">
+          <span className="task-time" data-testid="card-time" data-tip={time.title}>
+            <Icon name="clock" size={11} />
+            {time.label ? `${time.label} ${time.value}` : time.value}
+          </span>
           {task.auto_commit_push === 1 ? (
             <span className="mark" data-testid="autocommit-mark" title="自动提交推送">
               自动提交
             </span>
           ) : null}
-          <span className="task-time" data-testid="card-time" title={time.title}>
-            {time.label ? `${time.label} ${time.value}` : time.value}
-          </span>
         </div>
       </a>
       {canEdit || canArchive ? (

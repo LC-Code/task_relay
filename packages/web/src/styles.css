@@ -970,10 +970,36 @@ input[type='radio'] {
 .chainline-kids {
   color: #14532d;
 }
-/* 时间口径标签（T-46）：右浮于标记行（未认领 / 耗时 / 已进行） */
+/* 时间口径标签（T-46）：左下角「钟表图标 + 时间」（未认领 / 耗时 / 已进行）；
+   悬浮 CSS 气泡提示口径含义（data-tip → ::after，原生 title 无法进验收截图） */
 .task-note .task-time {
-  margin-left: auto;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   color: #334155;
+  cursor: help;
+}
+.task-note .task-time::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 5;
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: #0f172aee;
+  color: #f8fafc;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px #00000066;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+.task-note .task-time:hover::after {
+  opacity: 1;
 }
 /* 便签动作行（编辑=待认领 / 归档=终止态）：右排小按钮，半透明贴纸质感；
    默认隐藏（占位不跳版），悬停/键盘聚焦便签时浮现（T-46）；触屏无悬停则常显 */

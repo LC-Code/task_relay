@@ -119,13 +119,20 @@ describe('BoardPage 泳道映射', () => {
     expect(card.className).toContain('note-p-urgent');
     expect(within(card).getByTestId('autocommit-mark')).toBeInTheDocument();
     // 时间口径：执行中=已进行（created_at → now，卡面 now 为渲染时刻，仅断言口径前缀）
-    expect(within(card).getByTestId('card-time')).toHaveTextContent('已进行');
+    const timeEl = within(card).getByTestId('card-time');
+    expect(timeEl).toHaveTextContent('已进行');
+    // T-46 补充：时间居便签左下角，钟表图标 + 时间，悬浮 CSS 气泡（data-tip）提示口径含义
+    expect(timeEl.querySelector('.ic-clock')).toBeInTheDocument();
+    expect(timeEl).toHaveAttribute('data-tip', '创建至今（执行中）的时长');
   });
 
   it('卡片字段：待认领卡时间=未认领时长；Agent 未指派回退', async () => {
     renderBoard(boardRoutes([task({ public_id: 'T-1', status: 'pending', project_id: 2, created_at: '2026-12-18T01:00:00.000Z' })]));
     const card = await screen.findByTestId('task-T-1');
-    expect(within(card).getByTestId('card-time')).toHaveTextContent('未认领');
+    const pendingTime = within(card).getByTestId('card-time');
+    expect(pendingTime).toHaveTextContent('未认领');
+    expect(pendingTime).toHaveAttribute('data-tip', '创建至今未被认领的时长');
+    expect(pendingTime.querySelector('.ic-clock')).toBeInTheDocument();
     expect(within(card).getByTestId('card-project')).toHaveTextContent('proj-b');
     expect(within(card).getByTestId('card-agent')).toHaveTextContent('未指派');
   });

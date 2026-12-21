@@ -8,6 +8,7 @@ export const ICON_NAMES = [
   'chevron-down',
   'circle-check',
   'circle-x',
+  'clock',
   'copy',
   'copy-x',
   'download',
