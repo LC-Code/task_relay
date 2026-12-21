@@ -60,6 +60,18 @@ describe('uploadArtifact kind=effect（可视化验收效果图）', () => {
     expect(r).toEqual({ ok: false, code: 'mime_undetectable' });
   });
 
+  it('octet-stream 声明（multipart 无类型二进制缺省声明）视为未声明：png → effect 收，魔数仍权威', () => {
+    // agent FormData Blob 缺省 type=application/octet-stream；该声明无 spoofing 信息，不应误拒效果图回传
+    const r = uploadArtifact(db, { task_public_id: taskId, user_id: userId, filename: 'ui.png', kind: 'effect', buf: PNG, declaredMime: 'application/octet-stream' });
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.artifact).toMatchObject({ kind: 'effect', mime_type: 'image/png', filename: 'ui.png' });
+  });
+
+  it('具体声明与魔数冲突仍拒（spoofing 防御不变）：jpeg 字节标 image/png → kind_mime_mismatch', () => {
+    const r = uploadArtifact(db, { task_public_id: taskId, user_id: userId, filename: 'fake.png', kind: 'screenshot', buf: JPEG, declaredMime: 'image/png' });
+    expect(r).toEqual({ ok: false, code: 'kind_mime_mismatch' });
+  });
+
   it('screenshot（用户参考图）语义不变：png 仍收为 screenshot，与 effect 不混', () => {
     const r = uploadArtifact(db, { task_public_id: taskId, user_id: userId, filename: 'ref.png', kind: 'screenshot', buf: PNG });
     expect(r.ok).toBe(true);

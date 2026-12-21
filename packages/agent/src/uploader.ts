@@ -23,6 +23,24 @@ export interface UploaderDeps {
   fetchFn?: typeof fetch;
 }
 
+/** 扩展名 → 声明 mime：multipart part 的 Content-Type 须与 Hub 魔数推导一致，否则 kind_mime_mismatch 拒收 */
+const EXT_MIMES: ReadonlyArray<[ext: string, mime: string]> = [
+  ['.png', 'image/png'],
+  ['.jpg', 'image/jpeg'],
+  ['.jpeg', 'image/jpeg'],
+  ['.gif', 'image/gif'],
+  ['.webp', 'image/webp'],
+  ['.pdf', 'application/pdf'],
+  ['.html', 'text/html'],
+  ['.htm', 'text/html'],
+];
+
+function declaredMimeFor(filePath: string): string {
+  const p = filePath.replace(/\\/g, '/').toLowerCase();
+  for (const [ext, mime] of EXT_MIMES) if (p.endsWith(ext)) return mime;
+  return 'application/octet-stream';
+}
+
 export async function uploadArtifactFile(
   deps: UploaderDeps,
   input: { taskId: string; workdir: string; filePath: string; kind: string },
@@ -40,7 +58,7 @@ export async function uploadArtifactFile(
   const form = new FormData();
   form.set('task_id', input.taskId);
   form.set('kind', input.kind);
-  form.set('file', new Blob([new Uint8Array(buf)], { type: 'application/octet-stream' }), input.filePath.split('/').pop() ?? 'artifact');
+  form.set('file', new Blob([new Uint8Array(buf)], { type: declaredMimeFor(input.filePath) }), input.filePath.split('/').pop() ?? 'artifact');
   const fetchFn = deps.fetchFn ?? fetch;
   try {
     const res = await fetchFn(`${deps.hubHttpBase}/api/agent/artifacts`, {

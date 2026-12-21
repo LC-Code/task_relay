@@ -78,8 +78,10 @@ export function uploadArtifact(
     ext = '';
   } else {
     if (!detected) return { ok: false, code: 'mime_undetectable' };
-    // Content-Type 声明 spoofing 无效：声明与魔数不一致即拒
-    if (input.declaredMime && input.declaredMime !== detected.mime) return { ok: false, code: 'kind_mime_mismatch' };
+    // Content-Type 声明 spoofing 无效：声明与魔数不一致即拒。
+    // application/octet-stream 是 multipart 无类型二进制的缺省声明（无主张信息，agent FormData 即如此），视为未声明
+    const declared = input.declaredMime?.trim().toLowerCase();
+    if (declared && declared !== 'application/octet-stream' && declared !== detected.mime) return { ok: false, code: 'kind_mime_mismatch' };
     if (!KIND_ALLOWED_MIMES[kind].includes(detected.mime)) return { ok: false, code: 'kind_mime_mismatch' };
     mime = detected.mime;
     ext = detected.ext;
