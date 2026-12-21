@@ -13,6 +13,7 @@
   --danger: #f87171;
   --warn: #fbbf24;
   --ok: #4ade80;
+  --violet: #a78bfa;
   --radius: 8px;
   --font: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
   --mono: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
@@ -698,6 +699,57 @@ input[type='radio'] {
   border-color: var(--danger);
   color: var(--danger);
 }
+/* pending/assigned 补色：8 种任务状态全部有色可辨（状态徽章全局共享，含任务链条节点） */
+.status-pending {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.status-assigned {
+  border-color: var(--violet);
+  color: var(--violet);
+}
+
+/* 任务链条（前置任务追溯）：followup_of 谱系树——节点可点击跳转，当前任务高亮 */
+.chain-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+}
+.chain-children {
+  list-style: none;
+  margin: 0 0 0 15px;
+  padding: 0 0 0 14px;
+  border-left: 1px dashed var(--border);
+}
+.chain-item {
+  margin: 4px 0;
+}
+.chain-node {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 5px 10px;
+  text-align: left;
+}
+.chain-node-current {
+  border-color: var(--accent);
+  cursor: default;
+}
+.chain-node-title {
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chain-current-mark {
+  flex: none;
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  padding: 0 6px;
+  font-size: 11px;
+}
 
 .detail-actions {
   display: flex;
@@ -842,7 +894,8 @@ input[type='radio'] {
 }
 
 .task-content,
-.result-section {
+.result-section,
+.task-chain {
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -850,7 +903,8 @@ input[type='radio'] {
   margin-top: 12px;
 }
 .task-content h3,
-.result-section h3 {
+.result-section h3,
+.task-chain h3 {
   margin: 0 0 6px;
   font-size: 13px;
   color: var(--muted);

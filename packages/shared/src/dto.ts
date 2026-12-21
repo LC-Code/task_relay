@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { PRIORITIES, PUBLIC_ID_RE, ROLES, TEXT_MAX, TITLE_MAX } from './constants.js';
+import { PRIORITIES, PUBLIC_ID_RE, ROLES, TASK_STATUSES, TEXT_MAX, TITLE_MAX } from './constants.js';
 
 /**
  * REST DTO（architecture §4.1）。全部 .strict()；
@@ -51,6 +51,23 @@ export const CreateTaskRequestSchema = z
     image_ids: z.array(z.number().int().min(0)).max(20).optional(),
   })
   .strict();
+
+/**
+ * 任务链条节点（前置任务追溯）：GET /api/tasks/:publicId 响应随附 `chain` 的节点 DTO。
+ * chain = followup_of 谱系全量视图（祖先 → 当前任务 → 后代，含分支）；
+ * 节点只含导航所需最小字段，完整数据经各自详情端点获取。
+ */
+export const TaskChainNodeSchema = z
+  .object({
+    public_id: PublicId,
+    title: z.string().max(TITLE_MAX),
+    status: z.enum(TASK_STATUSES),
+    created_at: z.string(),
+    /** 源任务 public 编号；null = 链头（或悬空/跨用户引用不可解析） */
+    followup_of: PublicId.nullable(),
+  })
+  .strict();
+export type TaskChainNode = z.infer<typeof TaskChainNodeSchema>;
 
 export const MessageReplySchema = z
   .object({ content: z.string().min(1).max(TEXT_MAX), option: z.string().max(300).optional() })

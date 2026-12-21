@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3';
+import type { TaskChainNode, TaskStatus } from '@taskrelay/shared';
 import {
   type AgentRow,
   type ArtifactRow,
@@ -182,6 +183,76 @@ export function getTask(db: Database.Database, id: number, userId: number): Task
 
 export function getTaskByPublicId(db: Database.Database, publicId: string): TaskRow | null {
   return (db.prepare('SELECT * FROM tasks WHERE public_id = ?').get(publicId) as TaskRow | undefined) ?? null;
+}
+
+/** 任务链条节点上限（防御：异常数据/超长谱系不致失控查询） */
+const TASK_CHAIN_MAX_NODES = 200;
+
+/**
+ * 任务链条：followup_of 谱系全量视图（祖先 → 当前任务 → 后代，后代 BFS 含分支 fan-out）。
+ * 返回最小导航节点（shared TaskChainNodeSchema）；followup_of 输出源任务 public 编号
+ * （悬空/跨用户引用不可解析 → null = 链头）。parent_source（重派引用）不入链。
+ * IDOR 防线：所有查询携带 user_id；环守卫：visited 集合 + 节点上限。
+ */
+export function getTaskChain(db: Database.Database, task: TaskRow): TaskChainNode[] {
+  interface ChainEntry {
+    row: TaskRow;
+    sourceInternalId: number | null;
+  }
+  const entries: ChainEntry[] = [];
+  const seen = new Set<number>([task.id]);
+
+  // 向上：followup_of 前驱（环/跨用户/缺失即停）
+  const ancestors: TaskRow[] = [];
+  let cur: TaskRow = task;
+  while (cur.followup_of !== null && !seen.has(cur.followup_of) && ancestors.length < TASK_CHAIN_MAX_NODES) {
+    const prev = db
+      .prepare('SELECT * FROM tasks WHERE id = ? AND user_id = ?')
+      .get(cur.followup_of, task.user_id) as TaskRow | undefined;
+    if (!prev) break;
+    ancestors.push(prev);
+    seen.add(prev.id);
+    cur = prev;
+  }
+  ancestors.reverse();
+  for (const row of ancestors) entries.push({ row, sourceInternalId: row.followup_of });
+  entries.push({ row: task, sourceInternalId: task.followup_of });
+
+  // 向下：followup_of 后代（BFS，ORDER BY id 稳定序；环/上限守卫）
+  let frontier: number[] = [task.id];
+  while (frontier.length > 0 && entries.length < TASK_CHAIN_MAX_NODES) {
+    const next: number[] = [];
+    for (const parentId of frontier) {
+      const kids = db
+        .prepare('SELECT * FROM tasks WHERE followup_of = ? AND user_id = ? ORDER BY id')
+        .all(parentId, task.user_id) as TaskRow[];
+      for (const kid of kids) {
+        if (seen.has(kid.id) || entries.length >= TASK_CHAIN_MAX_NODES) continue;
+        seen.add(kid.id);
+        entries.push({ row: kid, sourceInternalId: kid.followup_of });
+        next.push(kid.id);
+      }
+    }
+    frontier = next;
+  }
+
+  // 源内部 id → public_id（跨用户/缺失不可解析 → null，前端视为链头）
+  const sourceIds = [...new Set(entries.map((e) => e.sourceInternalId).filter((x): x is number => x !== null))];
+  const publicById = new Map<number, string>();
+  for (const sid of sourceIds) {
+    const r = db
+      .prepare('SELECT public_id FROM tasks WHERE id = ? AND user_id = ?')
+      .get(sid, task.user_id) as { public_id: string } | undefined;
+    if (r) publicById.set(sid, r.public_id);
+  }
+
+  return entries.map((e) => ({
+    public_id: e.row.public_id,
+    title: e.row.title,
+    status: e.row.status as TaskStatus,
+    created_at: e.row.created_at,
+    followup_of: e.sourceInternalId === null ? null : (publicById.get(e.sourceInternalId) ?? null),
+  }));
 }
 
 /** 状态更新（带 from 集合乐观校验）；running 记 started_at，终态记 finished_at。返回受影响行数。 */

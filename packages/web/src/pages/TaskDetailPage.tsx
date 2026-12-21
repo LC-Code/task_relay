@@ -11,6 +11,7 @@ import { EventsPanel } from '../components/EventsPanel';
 import { MessageThread } from '../components/MessageThread';
 import { NewTaskDialog } from '../components/NewTaskDialog';
 import { StatusTimeline } from '../components/StatusTimeline';
+import { TaskChain } from '../components/TaskChain';
 import { useWsStore } from '../ws/context';
 import { useTaskEvents } from '../ws/useTaskEvents';
 import type { Agent, Message, Project, TaskDetail, UserPushFrame } from '../api/types';
@@ -246,6 +247,9 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
           </button>
         </div>
       </header>
+
+      {/* 任务链条（前置任务追溯）：followup_of 谱系；旧版响应缺 chain 字段时容错为空 */}
+      <TaskChain chain={detail.chain ?? []} currentPublicId={task.public_id} />
 
       {error ? (
         <p role="alert" data-testid="detail-error" className="form-error">

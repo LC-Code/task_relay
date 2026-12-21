@@ -333,7 +333,13 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     const tail = req.server.db
       .prepare('SELECT * FROM messages WHERE task_id = ? ORDER BY id DESC LIMIT 50')
       .all(task.id) as unknown[];
-    return { task, messages: tail.reverse(), artifacts: repo.listArtifacts(req.server.db, task.id) };
+    // chain = followup_of 谱系（前置任务追溯）：祖先 → 当前 → 后代，节点为最小导航 DTO
+    return {
+      task,
+      messages: tail.reverse(),
+      artifacts: repo.listArtifacts(req.server.db, task.id),
+      chain: repo.getTaskChain(req.server.db, task),
+    };
   });
 
   app.post<{ Params: { publicId: string } }>('/api/tasks/:publicId/cancel', { preHandler: pre }, async (req, reply) => {

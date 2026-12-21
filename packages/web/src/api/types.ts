@@ -146,10 +146,22 @@ export interface AuditLog {
   ts: string;
 }
 
+/** 任务链条节点（与 shared TaskChainNodeSchema 对齐）：followup_of 谱系导航 DTO */
+export interface TaskChainNode {
+  public_id: string;
+  title: string;
+  status: TaskStatus;
+  created_at: string;
+  /** 源任务 public 编号；null = 链头（或悬空/跨用户引用不可解析） */
+  followup_of: string | null;
+}
+
 export interface TaskDetail {
   task: Task;
   messages: Message[];
   artifacts: Artifact[];
+  /** 接续谱系（祖先 → 当前 → 后代）；旧版 hub 响应可能缺失 → 消费侧需容错 */
+  chain: TaskChainNode[];
 }
 
 export interface MessagesPage {
