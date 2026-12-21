@@ -18,8 +18,9 @@ function optionsOf(message: Message): string[] {
 }
 
 function answeredOf(message: Message): { answered: boolean; answer?: string } {
-  const meta = parseJsonSafe<{ answered?: boolean; answer?: string }>(message.meta_json, null);
-  return { answered: meta?.answered === true, answer: meta?.answer };
+  // Hub answerQuestion 落 meta 的字段为 answered_option；answer 为旧测试/兼容别名
+  const meta = parseJsonSafe<{ answered?: boolean; answer?: string; answered_option?: string }>(message.meta_json, null);
+  return { answered: meta?.answered === true, answer: meta?.answered_option ?? meta?.answer };
 }
 
 /** 任务消息线程：system/user/agent 气泡 + question 选项按钮 + 写入框（终止态禁用） */

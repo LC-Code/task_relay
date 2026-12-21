@@ -117,6 +117,17 @@ describe('TaskDetailPage 消息线程', () => {
     expect(within(q).queryByTestId('qopt-0')).toBeNull();
   });
 
+  it('hub 格式已答复 meta（answered_option）→ 标记回显所选选项', async () => {
+    renderDetail(
+      detailRoutes({
+        messages: [questionMessage({ meta_json: JSON.stringify({ answered: true, answered_option: '测试环境' }) })],
+      }),
+    );
+    const q = await screen.findByTestId('msg-501');
+    expect(q).toHaveTextContent('已答复：测试环境');
+    expect(within(q).queryByTestId('qopt-0')).toBeNull();
+  });
+
   it('终止态（done）→ 写入框移除并提示；question 选项禁用', async () => {
     renderDetail(
       detailRoutes({
