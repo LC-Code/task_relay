@@ -97,6 +97,21 @@
 - [ ] Agent 签名自更新；canUseTool 远程审批流；HTML 产物子域 iframe 预览；
       HttpOnly Cookie+SameSite/Secure+CSRF；Postgres/S3；多租户
 
+## Agent 升级通道与取消回滚（设计定稿 2026-12-22，详见 docs/agent-upgrade.md）
+- [ ] 一期 — 版本可见性 + 手动升级：版本构建注入（x.y.z+SHA，弃硬编码 0.1.0）+ tarball/镜像 VERSION +
+      AgentsPage 版本列与状态徽章（最新/落后/升级中/等待任务/失败/本地开发版/需手动）+
+      幂等安装器（--upgrade：保留 confDir/原子 dist 换/dist.old/lockfile 检测/三平台重启）+
+      手动升级指令 UI + 发布 runbook「agent 代码变更必 bump 版本」纪律（脚本自检警告）
+- [ ] 二期 — 回滚核心模块 + 看板取消并回滚 + 推送升级闭环：基线树恢复 + 已推送提交 revert（绝不改写历史）+
+      线程事件上报；看板/详情取消确认框回滚复选框（仅 running/waiting_confirm，cancel 帧 rollback 标志
+      shared 先行，无 caps 隐藏）；hello caps + upgrade/accepted/deferred/done/failed 帧（§6 穷举同步）+
+      hello 接入检出落后自动推送 + 派发排除 + drain 门禁（停领任务/聊天 busy/pending-upgrade.json 持久化）+
+      强制升级（cancelTask 复用 + 取消+回滚闭环，回滚失败中止升级）
+- [ ] 三期 — 打磨：新 dist 崩溃循环自回滚 + 升级历史 UI + 自动推送开关 + rollback_preview 变更预览 +
+      终止态任务回滚（开放问题）
+- [ ] 实操验收：Agent #1 经一期手动路径升级（解锁需求沟通聊天）；二期看板取消回滚实测在跑任务
+      （工作区干净恢复 + 已推送提交 revert）；带 agent 改动的发版 → 在线 agent 自动升级重连上报
+
 ## 里程碑验收
 - M1（P0-P1）：Hub 启动；主表/对账全分支/守卫/IDOR(body 引用)/审计/DST 测试全绿
 - M2（P2）：真机 Agent 跑通 SDK 任务（ASK 答复恢复/abort 取消/sandbox 硬门/洁净检查/降级切换）
