@@ -15,6 +15,7 @@ import {
 import { hashAgentToken } from '../auth/tokens.js';
 import { authenticateBearer } from '../auth/middleware.js';
 import * as taskService from '../services/task-service.js';
+import { createTaskNotification } from '../services/notification-service.js';
 import { decideReconciliation } from './reconcile.js';
 import { TicketStore } from './tickets.js';
 import { scanWatchdog } from './scan.js';
@@ -420,6 +421,13 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
           meta: null,
         });
         updateTaskStatus(db, row.id, row.user_id, [row.status], 'waiting_confirm');
+        // 系统通知：任务待确认 → 属主通知中心；先落库再推帧（Web 端帧驱动校准刷新须能看到该行）
+        createTaskNotification(db, {
+          user_id: row.user_id,
+          task_id: row.id,
+          type: 'task_waiting_confirm',
+          detail: String(frame.content),
+        });
         wsHub.pushUser(row.user_id, { type: 'task.message', task_id: taskId, message });
         wsHub.pushUser(row.user_id, { type: 'task.status', task_id: taskId, status: 'waiting_confirm' });
         return;

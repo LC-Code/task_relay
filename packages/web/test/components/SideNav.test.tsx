@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { SideNav } from '../../src/components/SideNav';
 import type { AuthUser } from '../../src/api/types';
@@ -44,5 +44,30 @@ describe('SideNav 侧边导航', () => {
     render(<SideNav user={USER} wsStatus="open" active="board" onLogout={onLogout} />);
     await user.click(screen.getByTestId('logout-button'));
     expect(onLogout).toHaveBeenCalledOnce();
+  });
+
+  it('通知入口常驻（nav-notifications → #/notifications）', () => {
+    renderNav();
+    const item = within(screen.getByTestId('sidenav')).getByTestId('nav-notifications');
+    expect(item).toHaveAttribute('href', '#/notifications');
+    expect(item).toHaveTextContent('通知');
+  });
+
+  it('未读角标：缺省/0 隐藏；正数显示；>99 封顶 99+', () => {
+    renderNav();
+    expect(screen.queryByTestId('notifications-badge')).toBeNull();
+
+    cleanup();
+    renderNav({ unreadCount: 3 });
+    expect(screen.getByTestId('notifications-badge')).toHaveTextContent('3');
+
+    cleanup();
+    renderNav({ unreadCount: 120 });
+    expect(screen.getByTestId('notifications-badge')).toHaveTextContent('99+');
+  });
+
+  it('notifications 路由高亮（aria-current）', () => {
+    renderNav({ active: 'notifications' });
+    expect(screen.getByTestId('nav-notifications')).toHaveAttribute('aria-current', 'page');
   });
 });

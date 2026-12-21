@@ -5,12 +5,14 @@ import { AgentsPage } from './pages/AgentsPage';
 import { ArchivePage } from './pages/ArchivePage';
 import { BoardPage } from './pages/BoardPage';
 import { LoginPage } from './pages/LoginPage';
+import { NotificationsPage } from './pages/NotificationsPage';
 import { ProjectsPage } from './pages/ProjectsPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { SchedulesPage } from './pages/SchedulesPage';
 import { TaskDetailPage } from './pages/TaskDetailPage';
 import { SideNav, type SideNavProps } from './components/SideNav';
 import { AuthProvider, useAuth } from './state/auth';
+import { useNotificationCenter } from './state/notifications';
 import { navigate, useHashRoute, type Route } from './router';
 import { SocketProvider } from './ws/context';
 import { UserSocketStore, type SocketStatus } from './ws/socket';
@@ -27,6 +29,7 @@ function activeNavOf(route: Route): SideNavProps['active'] {
     case 'projects':
     case 'schedules':
     case 'archive':
+    case 'notifications':
     case 'admin':
       return route.name;
     default:
@@ -78,6 +81,9 @@ function Shell(): ReactElement {
     };
   }, [status, client]);
 
+  // 系统通知中心（单例状态：侧边栏角标 + 通知页同源；仅认证期激活）
+  const notifications = useNotificationCenter(status === 'authed' ? client : null, store);
+
   if (status === 'loading') return <p className="hint app-hint">加载中…</p>;
 
   const isPublicRoute = route.name === 'login' || route.name === 'register';
@@ -94,10 +100,19 @@ function Shell(): ReactElement {
   return (
     <SocketProvider store={store}>
       <div className="app-shell">
-        {user ? <SideNav user={user} wsStatus={wsStatus} active={activeNavOf(route)} onLogout={() => void logout()} /> : null}
+        {user ? (
+          <SideNav
+            user={user}
+            wsStatus={wsStatus}
+            active={activeNavOf(route)}
+            unreadCount={notifications.unreadCount}
+            onLogout={() => void logout()}
+          />
+        ) : null}
         <main className="app-main">
           {route.name === 'board' ? <BoardPage /> : null}
           {route.name === 'task' ? <TaskDetailPage publicId={route.params.publicId} /> : null}
+          {route.name === 'notifications' ? <NotificationsPage center={notifications} /> : null}
           {route.name === 'archive' ? <ArchivePage /> : null}
           {route.name === 'agents' ? <AgentsPage /> : null}
           {route.name === 'projects' ? <ProjectsPage /> : null}

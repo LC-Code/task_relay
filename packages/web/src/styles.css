@@ -1528,3 +1528,136 @@ section[aria-label='审计日志'] {
     white-space: normal;
   }
 }
+
+/* ---------- 系统通知（通知中心模块） ---------- */
+
+/* 侧边栏未读角标（通知入口） */
+.nav-badge {
+  margin-left: auto;
+  min-width: 18px;
+  padding: 1px 6px;
+  border-radius: 9px;
+  background: var(--danger);
+  color: #0f172a;
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+  line-height: 16px;
+}
+
+.notification-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.notification-row {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+/* 未读行：左侧强调条 + 面板提亮（与已读行可一眼分辨） */
+.notification-row.unread {
+  border-left: 3px solid var(--accent);
+  background: var(--panel-2);
+}
+
+.notification-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+  min-width: 0;
+}
+
+a.notification-main:hover {
+  background: var(--accent-soft);
+}
+
+.unread-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: 0 0 auto;
+}
+
+.notification-chip {
+  padding: 2px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  font-size: 12px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.chip-task_done {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+.chip-task_failed {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.chip-task_waiting_confirm {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.notification-task {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.notification-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.notification-body {
+  flex: 2;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notification-time {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+/* 已读行整体弱化（未读点消失 + 文本降对比） */
+.notification-row:not(.unread) .notification-main {
+  opacity: 0.72;
+}
+
+@media (max-width: 720px) {
+  .notification-main {
+    flex-wrap: wrap;
+  }
+  .notification-task {
+    flex-basis: 100%;
+    order: -1;
+  }
+  .notification-body {
+    flex-basis: 100%;
+    white-space: normal;
+  }
+}

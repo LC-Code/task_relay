@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { PRIORITIES, PUBLIC_ID_RE, ROLES, TASK_STATUSES, TEXT_MAX, TITLE_MAX } from './constants.js';
+import { NOTIFICATION_TYPES, PRIORITIES, PUBLIC_ID_RE, ROLES, TASK_STATUSES, TEXT_MAX, TITLE_MAX } from './constants.js';
 
 /**
  * REST DTO（architecture §4.1）。全部 .strict()；
@@ -92,3 +92,29 @@ export const AgentCreatedResponseSchema = z
     token: z.string().min(20).max(200),
   })
   .strict();
+
+/**
+ * 系统通知 DTO（通知中心模块）：GET /api/notifications 列表项。
+ * task_public_id/task_title 由 notifications LEFT JOIN tasks 得出（导航跳转用；
+ * 悬空引用 → null，前端退化为纯文本展示）；read_at null = 未读。
+ */
+export const NotificationSchema = z
+  .object({
+    id: z.number().int(),
+    type: z.enum(NOTIFICATION_TYPES),
+    task_public_id: PublicId.nullable(),
+    task_title: z.string().max(TITLE_MAX).nullable(),
+    body: z.string().max(1000).nullable(),
+    read_at: z.string().nullable(),
+    created_at: z.string(),
+  })
+  .strict();
+export type NotificationDTO = z.infer<typeof NotificationSchema>;
+
+export const NotificationsResponseSchema = z
+  .object({
+    notifications: z.array(NotificationSchema).max(200),
+    unread_count: z.number().int().nonnegative(),
+  })
+  .strict();
+export type NotificationsResponse = z.infer<typeof NotificationsResponseSchema>;

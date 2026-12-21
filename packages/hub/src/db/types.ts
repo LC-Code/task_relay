@@ -239,3 +239,28 @@ export interface InsertAuditLogInput {
   target: string | null;
   ip: string | null;
 }
+
+/* ---------- notifications（系统通知模块） ---------- */
+
+export interface NotificationRow {
+  id: number;
+  user_id: number;
+  task_id: number | null;
+  type: string;
+  body: string | null;
+  read_at: string | null;
+  created_at: string;
+}
+
+export interface InsertNotificationInput {
+  user_id: number;
+  task_id: number | null;
+  type: string;
+  body: string | null;
+}
+
+/** 列表 DTO 行：通知行 + 任务导航字段（LEFT JOIN tasks；悬空引用 → null） */
+export interface NotificationListItem extends NotificationRow {
+  task_public_id: string | null;
+  task_title: string | null;
+}

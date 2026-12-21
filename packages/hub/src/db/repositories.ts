@@ -12,6 +12,9 @@ import {
   type InsertAuditLogInput,
   type InsertMessageInput,
   type MessageRow,
+  type InsertNotificationInput,
+  type NotificationListItem,
+  type NotificationRow,
   type ProjectRow,
   type ScheduleRow,
   type TaskEventRow,
@@ -438,4 +441,55 @@ export function insertWechatBinding(db: Database.Database, input: { user_id: num
 
 export function getWechatBindingByOpenid(db: Database.Database, openid: string): { user_id: number } | null {
   return (db.prepare('SELECT user_id FROM wechat_bindings WHERE openid = ?').get(openid) as { user_id: number } | undefined) ?? null;
+}
+
+/* ---------- notifications（系统通知模块） ---------- */
+
+export function insertNotification(db: Database.Database, input: InsertNotificationInput): NotificationRow {
+  const info = db
+    .prepare('INSERT INTO notifications (user_id, task_id, type, body, created_at) VALUES (?, ?, ?, ?, ?)')
+    .run(input.user_id, input.task_id, input.type, input.body, new Date().toISOString());
+  return db.prepare('SELECT * FROM notifications WHERE id = ?').get(Number(info.lastInsertRowid)) as NotificationRow;
+}
+
+/** 列表（新→旧）：LEFT JOIN tasks 取导航字段（public_id/title）；user_id 恒为属主（IDOR 数据层防线） */
+export function listNotifications(db: Database.Database, userId: number, limit: number): NotificationListItem[] {
+  const capped = Math.min(Math.max(limit, 1), 200);
+  return db
+    .prepare(
+      `SELECT n.id, n.user_id, n.task_id, n.type, n.body, n.read_at, n.created_at,
+              t.public_id AS task_public_id, t.title AS task_title
+       FROM notifications n LEFT JOIN tasks t ON t.id = n.task_id
+       WHERE n.user_id = ? ORDER BY n.id DESC LIMIT ?`,
+    )
+    .all(userId, capped) as NotificationListItem[];
+}
+
+export function countUnreadNotifications(db: Database.Database, userId: number): number {
+  return (db.prepare('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL').get(userId) as { n: number }).n;
+}
+
+/** 单条置读（幂等：已读再按仍视为成功）；非属主/不存在 → false（路由层 404） */
+export function markNotificationRead(db: Database.Database, userId: number, id: number): boolean {
+  const owned = db.prepare('SELECT id FROM notifications WHERE id = ? AND user_id = ?').get(id, userId) as { id: number } | undefined;
+  if (!owned) return false;
+  db.prepare('UPDATE notifications SET read_at = ? WHERE id = ? AND read_at IS NULL').run(new Date().toISOString(), id);
+  return true;
+}
+
+export function markAllNotificationsRead(db: Database.Database, userId: number): number {
+  const info = db
+    .prepare('UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL')
+    .run(new Date().toISOString(), userId);
+  return info.changes;
+}
+
+/** 任务事件消解（如问题已答复）：该任务指定类型的未读通知批量置读；返回置读数 */
+export function resolveNotificationsForTask(db: Database.Database, taskId: number, types: readonly string[]): number {
+  if (types.length === 0) return 0;
+  const placeholders = types.map(() => '?').join(', ');
+  const info = db
+    .prepare(`UPDATE notifications SET read_at = ? WHERE task_id = ? AND type IN (${placeholders}) AND read_at IS NULL`)
+    .run(new Date().toISOString(), taskId, ...types);
+  return info.changes;
 }

@@ -4,6 +4,9 @@ import {
   LoginRequestSchema,
   LoginResponseSchema,
   MessageReplySchema,
+  NOTIFICATION_TYPES,
+  NotificationSchema,
+  NotificationsResponseSchema,
   PasswordPolicy,
   RegisterRequestSchema,
   ScheduleRequestSchema,
@@ -89,5 +92,45 @@ describe('调度 DTO', () => {
     expect(ScheduleRequestSchema.safeParse({ ...ok, cron: '' }).success).toBe(false);
     expect(ScheduleRequestSchema.safeParse({ ...ok, timezone: '' }).success).toBe(false);
     expect(ScheduleRequestSchema.safeParse({ ...ok, evil: 1 }).success).toBe(false);
+  });
+});
+
+describe('系统通知 DTO（通知中心模块）', () => {
+  it('NOTIFICATION_TYPES 三类：任务完成 / 失败 / 待确认', () => {
+    expect([...NOTIFICATION_TYPES]).toEqual(['task_done', 'task_failed', 'task_waiting_confirm']);
+  });
+
+  it('NotificationSchema：任务导航字段可 null（悬空引用容错）；strict 拒绝多余键', () => {
+    const base = {
+      id: 1,
+      type: 'task_done',
+      task_public_id: 'T-3',
+      task_title: '任务标题',
+      body: '结果摘要摘录',
+      read_at: null,
+      created_at: '2026-12-21T08:00:00.000Z',
+    };
+    expect(NotificationSchema.safeParse(base).success).toBe(true);
+    expect(NotificationSchema.safeParse({ ...base, task_public_id: null, task_title: null, body: null }).success).toBe(true);
+    expect(NotificationSchema.safeParse({ ...base, read_at: '2026-12-21T09:00:00.000Z' }).success).toBe(true);
+    expect(NotificationSchema.safeParse({ ...base, type: 'task.bogus' }).success).toBe(false);
+    expect(NotificationSchema.safeParse({ ...base, task_public_id: 'nope' }).success).toBe(false);
+    expect(NotificationSchema.safeParse({ ...base, junk: 1 }).success).toBe(false);
+  });
+
+  it('NotificationsResponseSchema：列表 + unread_count（非负）', () => {
+    const item = {
+      id: 1,
+      type: 'task_failed',
+      task_public_id: 'T-1',
+      task_title: 't',
+      body: null,
+      read_at: null,
+      created_at: '2026-12-21T08:00:00.000Z',
+    };
+    expect(NotificationsResponseSchema.safeParse({ notifications: [item], unread_count: 1 }).success).toBe(true);
+    expect(NotificationsResponseSchema.safeParse({ notifications: [], unread_count: 0 }).success).toBe(true);
+    expect(NotificationsResponseSchema.safeParse({ notifications: [], unread_count: -1 }).success).toBe(false);
+    expect(NotificationsResponseSchema.safeParse({ notifications: [], junk: 1 }).success).toBe(false);
   });
 });

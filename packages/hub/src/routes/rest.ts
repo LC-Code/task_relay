@@ -113,6 +113,12 @@ const TaskListQuery = z
   })
   .strict();
 
+/** 通知列表查询：limit 缺省 50、上限 200（非法查询参数回落缺省，不报错） */
+const NotificationListQuery = z
+  .object({ limit: z.coerce.number().int().min(1).max(200).optional() })
+  .strict();
+const NOTIFICATIONS_DEFAULT_LIMIT = 50;
+
 function notFound(reply: FastifyReply): void {
   void reply.code(404).send({ error: 'not_found' });
 }
@@ -470,6 +476,33 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     const task = repo.getTaskByPublicId(req.server.db, req.params.publicId);
     if (!task || task.user_id !== req.user!.id) return notFound(reply);
     return { events: taskService.listEventsAfter(req.server.db, task.public_id, req.query.after_seq ? Number(req.query.after_seq) : -1) };
+  });
+
+  /* ---------- notifications（系统通知中心；IDOR：非属主一律 404） ---------- */
+
+  /** 通知列表（新→旧）+ 未读数；LEFT JOIN tasks 附带导航字段（task_public_id/task_title） */
+  app.get('/api/notifications', { preHandler: pre }, (req) => {
+    const parsed = NotificationListQuery.safeParse(req.query);
+    const limit = parsed.success ? (parsed.data.limit ?? NOTIFICATIONS_DEFAULT_LIMIT) : NOTIFICATIONS_DEFAULT_LIMIT;
+    const db = req.server.db;
+    return {
+      notifications: repo.listNotifications(db, req.user!.id, limit),
+      unread_count: repo.countUnreadNotifications(db, req.user!.id),
+    };
+  });
+
+  /** 全部已读（幂等；updated=本次置读条数） */
+  app.post('/api/notifications/read-all', { preHandler: pre }, (req) => ({
+    ok: true,
+    updated: repo.markAllNotificationsRead(req.server.db, req.user!.id),
+  }));
+
+  /** 单条已读（幂等：已读再按仍 ok）；不存在/非属主/非法 id → 404 not_found */
+  app.post<{ Params: { id: string } }>('/api/notifications/:id/read', { preHandler: pre }, (req, reply) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return notFound(reply);
+    if (!repo.markNotificationRead(req.server.db, req.user!.id, id)) return notFound(reply);
+    return { ok: true };
   });
 
   /* ---------- artifacts ---------- */

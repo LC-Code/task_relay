@@ -10,10 +10,12 @@ import {
   insertArtifact,
   listMessages,
   listTaskEvents,
+  resolveNotificationsForTask,
   updateTaskStatus,
 } from '../db/repositories.js';
 import type { TaskRow, UploadRow } from '../db/types.js';
 import { buildExecutionHistoryBlock } from './execution-history.js';
+import { createTaskNotification } from './notification-service.js';
 
 /**
  * 任务服务层：状态机唯一执行点（主表=shared TASK_TRANSITIONS）、终止态守卫、
@@ -260,6 +262,8 @@ export function handleComplete(
     payload.commits ? JSON.stringify(payload.commits) : null,
     task.id,
   );
+  // 系统通知：任务完成 → 属主通知中心（与状态迁移同路径，通知必达）
+  createTaskNotification(db, { user_id: task.user_id, task_id: task.id, type: 'task_done', detail: payload.result });
   return { ok: true };
 }
 
@@ -272,6 +276,13 @@ export function handleFail(db: Database.Database, publicId: string, reason: stri
   }
   updateTaskStatus(db, task.id, task.user_id, [task.status], 'failed');
   db.prepare('UPDATE tasks SET error = ? WHERE id = ?').run(detail ? `${reason}: ${detail}` : reason, task.id);
+  // 系统通知：任务失败 → 属主通知中心（body=失败原因摘录）
+  createTaskNotification(db, {
+    user_id: task.user_id,
+    task_id: task.id,
+    type: 'task_failed',
+    detail: detail ? `${reason}: ${detail}` : reason,
+  });
   return { ok: true };
 }
 
@@ -306,6 +317,8 @@ export function answerQuestion(
     msg.id,
   );
   updateTaskStatus(db, task.id, task.user_id, ['waiting_confirm'], 'running');
+  // 问题已答复 → 该任务的「待确认」未读通知自动置读（通知不再指向已消解事项）
+  resolveNotificationsForTask(db, task.id, ['task_waiting_confirm']);
   return { ok: true };
 }
 

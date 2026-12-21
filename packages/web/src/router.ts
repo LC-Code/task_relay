@@ -9,6 +9,7 @@ export type Route =
   | { name: 'projects' }
   | { name: 'schedules' }
   | { name: 'archive' }
+  | { name: 'notifications' }
   | { name: 'admin' }
   | { name: 'notfound' };
 
@@ -36,6 +37,8 @@ export function parseRoute(hash: string): Route {
       return segments.length === 1 ? { name: 'schedules' } : { name: 'notfound' };
     case 'archive':
       return segments.length === 1 ? { name: 'archive' } : { name: 'notfound' };
+    case 'notifications':
+      return segments.length === 1 ? { name: 'notifications' } : { name: 'notfound' };
     case 'admin':
       return segments.length === 1 ? { name: 'admin' } : { name: 'notfound' };
     case 'task':

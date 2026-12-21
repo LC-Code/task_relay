@@ -160,6 +160,20 @@ CREATE TABLE IF NOT EXISTS wechat_bindings (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- 系统通知（通知中心模块）：任务关键状态事件（done/failed/waiting_confirm）→ 属主通知；
+-- read_at NULL = 未读；task_id 可空（通知与任务解耦演进）；列表经 LEFT JOIN tasks 取导航字段
+CREATE TABLE IF NOT EXISTS notifications (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  task_id INTEGER REFERENCES tasks(id),
+  type TEXT NOT NULL,
+  body TEXT,
+  read_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, id);
+CREATE INDEX IF NOT EXISTS idx_notifications_unread ON notifications(user_id, read_at);
+
 CREATE TABLE IF NOT EXISTS audit_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   actor_id INTEGER,

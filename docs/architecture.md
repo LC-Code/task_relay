@@ -85,6 +85,9 @@ artifacts    (id, task_id, user_id, filename, title, kind, mime_type, size, stor
 schedules    (id, user_id, project_id, agent_id NULL, name, cron, timezone,
               prompt_template, enabled, last_run_at, next_run_at, created_at)
 wechat_bindings (id, user_id, openid UNIQUE, created_at)
+notifications  (id, user_id, task_id NULL, type, body, read_at NULL, created_at)
+               -- 系统通知模块：type ∈ shared NOTIFICATION_TYPES（task_done/task_failed/task_waiting_confirm）；
+               -- 创建与状态迁移同路径（handleComplete/handleFail/question 帧）；read_at NULL=未读
 audit_logs   (id, actor_id, actor_type, action, target, ip, ts)
 ```
 
@@ -124,6 +127,7 @@ agents(CRUD+reset-key；**无查看明文端点**) · projects(CRUD) ·
 tasks(列表过滤[含 archived]/创建[来源任务参数/timeout/priority/auto_commit_push/max_budget_usd]/详情/取消/重派/
 归档·解档[仅终止态可归档；解档=重新放入看板，状态不变]) ·
 tasks/:pubId/messages(列表/答复/参考图) · tasks/:pubId/artifacts · artifacts/:id(attachment 白名单) ·
+notifications(列表[+unread_count]/单条已读[幂等]/全部已读；IDOR 同总规则) ·
 schedules(CRUD) · ws(ticket)
 
 ### 4.2 Agent 通道
@@ -139,6 +143,8 @@ POST tasks/:pubId/messages · POST tasks/:pubId/attachments · POST tasks/:pubId
 
 ### 4.3 用户 WS 推送（统一命名）
 task.created|task.status|task.message|task.event|task.artifact|agent.status|schedule.fired
+（事件名钉死 7 个——doc-alignment 漂移锁；**系统通知模块不新增帧**：通知落库后，
+Web 端由既有 task.status / task.message(question) 帧驱动防抖 REST 校准刷新通知中心。）
 
 ## 5. Agent 执行设计（SDK）
 

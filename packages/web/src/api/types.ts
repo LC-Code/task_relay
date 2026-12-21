@@ -1,6 +1,6 @@
-import type { Priority, TaskStatus } from '@taskrelay/shared';
+import type { NotificationType, Priority, TaskStatus } from '@taskrelay/shared';
 
-export type { Priority, TaskStatus };
+export type { Priority, TaskStatus, NotificationType };
 
 export interface AuthUser {
   id: number;
@@ -167,6 +167,25 @@ export interface TaskDetail {
 export interface MessagesPage {
   messages: Message[];
   last_id: number | null;
+}
+
+/** 系统通知（与 shared NotificationSchema 对齐）：任务关键状态事件 → 通知中心 */
+export interface Notification {
+  id: number;
+  type: NotificationType;
+  /** 跳转导航字段（LEFT JOIN tasks）；null = 悬空引用，退化为纯文本 */
+  task_public_id: string | null;
+  task_title: string | null;
+  body: string | null;
+  /** null = 未读 */
+  read_at: string | null;
+  created_at: string;
+}
+
+/** GET /api/notifications 响应（与 shared NotificationsResponseSchema 对齐） */
+export interface NotificationListResponse {
+  notifications: Notification[];
+  unread_count: number;
 }
 
 /* ---------- 请求 DTO（与 hub zod schema 对齐，.strict() → 只发送提供的键） ---------- */

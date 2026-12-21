@@ -1,4 +1,17 @@
-import type { Agent, Artifact, Message, Project, Schedule, Task, TaskEvent, AuditLog } from '../../src/api/types';
+import type { Agent, Artifact, Message, Notification, Project, Schedule, Task, TaskEvent, AuditLog } from '../../src/api/types';
+
+export function notification(over: Partial<Notification> = {}): Notification {
+  return {
+    id: 1,
+    type: 'task_done',
+    task_public_id: 'T-1',
+    task_title: '任务标题',
+    body: '结果摘要摘录',
+    read_at: null,
+    created_at: '2026-12-21T08:00:00.000Z',
+    ...over,
+  };
+}
 
 export function project(over: Partial<Project> = {}): Project {
   return {

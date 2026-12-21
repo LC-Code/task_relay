@@ -7,7 +7,9 @@ export interface SideNavProps {
   user: AuthUser;
   wsStatus: SocketStatus;
   /** 当前路由名（task 详情归看板高亮，由调用方折算） */
-  active: 'board' | 'archive' | 'agents' | 'projects' | 'schedules' | 'admin';
+  active: 'board' | 'notifications' | 'archive' | 'agents' | 'projects' | 'schedules' | 'admin';
+  /** 系统通知未读数（通知中心模块；0/缺省 → 不显示角标） */
+  unreadCount?: number;
   onLogout: () => void;
 }
 
@@ -21,6 +23,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { key: 'board', href: '#/board', label: '看板', testid: 'nav-board', icon: BoardIcon },
+  { key: 'notifications', href: '#/notifications', label: '通知', testid: 'nav-notifications', icon: BellIcon },
   { key: 'archive', href: '#/archive', label: '归档', testid: 'nav-archive', icon: ArchiveIcon },
   { key: 'agents', href: '#/agents', label: 'Agents', testid: 'nav-agents', icon: AgentsIcon },
   { key: 'projects', href: '#/projects', label: '项目', testid: 'nav-projects', icon: ProjectsIcon },
@@ -29,8 +32,8 @@ const NAV_ITEMS: NavItem[] = [
 
 const ADMIN_ITEM: NavItem = { key: 'admin', href: '#/admin', label: '管理', testid: 'nav-admin', icon: AdminIcon };
 
-/** 全局侧边导航：品牌 + 页面菜单 + WS 指示 + 用户信息/登出（管理入口仅 role=admin） */
-export function SideNav({ user, wsStatus, active, onLogout }: SideNavProps): ReactElement {
+/** 全局侧边导航：品牌 + 页面菜单（含通知入口/未读角标）+ WS 指示 + 用户信息/登出（管理入口仅 role=admin） */
+export function SideNav({ user, wsStatus, active, unreadCount, onLogout }: SideNavProps): ReactElement {
   const items = user.role === 'admin' ? [...NAV_ITEMS, ADMIN_ITEM] : NAV_ITEMS;
   const initial = (user.name || user.email).charAt(0).toUpperCase();
 
@@ -54,6 +57,11 @@ export function SideNav({ user, wsStatus, active, onLogout }: SideNavProps): Rea
             >
               <Icon />
               <span className="sidenav-label">{item.label}</span>
+              {item.key === 'notifications' && unreadCount !== undefined && unreadCount > 0 ? (
+                <span className="nav-badge" data-testid="notifications-badge" aria-label={`${unreadCount} 条未读通知`}>
+                  {unreadCount > 99 ? '99+' : unreadCount}
+                </span>
+              ) : null}
             </a>
           );
         })}
@@ -97,6 +105,15 @@ function BoardIcon(): ReactElement {
       <rect x="4" y="4" width="4.5" height="16" rx="1.5" />
       <rect x="10" y="4" width="4.5" height="11" rx="1.5" />
       <rect x="16" y="4" width="4.5" height="7" rx="1.5" />
+    </svg>
+  );
+}
+
+function BellIcon(): ReactElement {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+      <path d="M13.7 21a2 2 0 0 1-3.4 0" />
     </svg>
   );
 }

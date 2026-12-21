@@ -98,6 +98,14 @@ export type ExecutorType = (typeof EXECUTOR_TYPES)[number];
 export const ARTIFACT_KINDS = ['screenshot', 'effect', 'document', 'html', 'other'] as const;
 export type ArtifactKind = (typeof ARTIFACT_KINDS)[number];
 
+/**
+ * 系统通知类型（通知中心模块）：任务关键状态事件 → 用户通知。
+ * 用户 WS 推送事件钉死 7 个（doc-alignment 漂移锁），通知实时性由既有
+ * task.status / task.message 帧驱动 Web 端 REST 校准刷新，不新增推送帧。
+ */
+export const NOTIFICATION_TYPES = ['task_done', 'task_failed', 'task_waiting_confirm'] as const;
+export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
+
 /** 可内联预览的 mime（其余一律 attachment，security H4） */
 export const INLINE_PREVIEW_MIMES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
 

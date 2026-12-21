@@ -9,6 +9,7 @@ import type {
   Message,
   MessageReplyInput,
   MessagesPage,
+  NotificationListResponse,
   PostMessageResult,
   Project,
   ProjectInput,
@@ -347,6 +348,23 @@ export class ApiClient {
       throw new ApiError(code, res.status, code);
     }
     return res.blob();
+  }
+
+  /* ---------- notifications（系统通知中心） ---------- */
+
+  /** 通知列表（新→旧）+ 未读数 */
+  async listNotifications(limit = 50): Promise<NotificationListResponse> {
+    return this.request<NotificationListResponse>('GET', `/api/notifications?limit=${limit}`);
+  }
+
+  /** 单条已读（幂等）；非属主/不存在 → 404 */
+  async markNotificationRead(id: number): Promise<{ ok: boolean }> {
+    return this.request<{ ok: boolean }>('POST', `/api/notifications/${id}/read`, {});
+  }
+
+  /** 全部已读；updated=本次置读条数 */
+  async markAllNotificationsRead(): Promise<{ ok: boolean; updated: number }> {
+    return this.request<{ ok: boolean; updated: number }>('POST', '/api/notifications/read-all', {});
   }
 
   /* ---------- schedules ---------- */
