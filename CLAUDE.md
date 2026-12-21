@@ -1,0 +1,88 @@
+# CLAUDE.md · TaskRelay 项目地图
+
+> 本文件会被 Claude 会话启动时自动加载（执行器 `settingSources` 含 project 源）。
+> 用途：让新会话开局就有项目地图，**不要通读全项目**；细节按文末指引跳转 docs/。
+> 维护约定：架构级变化时同步更新本文件（保持精炼，≤150 行）。
+
+## 这是什么
+
+TaskRelay = 多机 Claude Code 任务中继系统：Web 下发任务 → Hub 调度 → 各机器 Agent 用
+Claude Code CLI/SDK 无头执行（stream-json）→ 线程消息/进度流/产物/diff/自动提交推送回传。
+
+```
+Web/小程序 ──HTTPS+WSS──► Hub（Fastify + SQLite WAL + cron 调度）──WSS（Agent 反向连接，NAT 友好）──► Agent×N
+```
+
+## Monorepo 结构（npm workspaces + TypeScript，Node ≥20）
+
+| 目录 | 职责 | 关键文件 |
+|------|------|----------|
+| `packages/shared` | **协议单一事实源**：状态机主表/WS 帧/DTO/标记行解析 | `constants.ts`、`state-machine.ts`、`protocol.ts`、`dto.ts`、`markers.ts` |
+| `packages/hub` | Fastify REST + WS 网关 + 调度器 + SQLite | `services/task-service.ts`（状态机唯一执行点 + assign prompt 烘入）、`services/execution-history.ts`（Hub 级执行记录）、`ws/gateway.ts`、`db/schema.ts`、`routes/rest.ts`、`scheduler/` |
+| `packages/agent` | 目标机 runner：WS 反连 + 无头执行 + 断线缓冲/对账 | `runner.ts`（SDK/cli 统一执行循环）、`cli-executor.ts`（缺省后端，直接 spawn CLI）、`ws-client.ts`、`queue.ts`、`config.ts`、`git.ts` |
+| `packages/web` | React 19 + Vite 管理 UI | `pages/`、`components/`、`ws/useTaskEvents.ts` |
+| `deploy/` | Docker/compose/nginx/systemd/跨平台安装器 | `docker-compose.yml`、`agent-install.sh`、`agent-install.mjs`、`Dockerfile.allinone` |
+| `docs/` | PRD/架构/评审/纪律/bug 报告 | `architecture.md`（v2.2 最全）、`agent-discipline.md`（执行器纪律与新会话上下文机制） |
+
+## 常用命令
+
+```bash
+npm install && npm run build            # 全 workspace 安装+构建
+npm run test                            # 全 workspace vitest
+npm run test -w @taskrelay/hub          # 单 workspace（hub | agent | web | shared）
+npm run test:coverage -w @taskrelay/hub # 覆盖率门槛 80/75/80/80（硬编码于各 vitest.config）
+npm run typecheck                       # tsc -b 全仓
+cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web 8081）
+```
+
+## 核心不变量（改动勿破）
+
+1. **状态机**：任务状态迁移只经 `canTransition`（主表 `shared/constants.ts` TASK_TRANSITIONS）；
+   hub `task-service` 是唯一执行点；终止态守卫 `isTerminal`。
+2. **IDOR**：所有 `:id/:publicId` 资源路由先做 user 归属校验，违者一律 **404**（not_found 语义），不给 403。
+3. **shared = 单一事实源**：协议帧/DTO/状态机改动必须先改 shared 再同步 Hub/Agent/Web 两端；
+   `test/third-party/` 与 `tp-` 前缀文件是第三方 conform/审计测试——**改实现，不改测试**。
+4. **assign prompt 烘入**：`buildAssignPrompt` = 源任务摘要（接续时）+ 项目近期执行记录（Hub 级，
+   排除源任务）+ 探索纪律块（DISCIPLINE_BLOCK）+ 可视化验收块（VISUAL_ACCEPTANCE_BLOCK）；
+   机制详解见 `docs/agent-discipline.md`（T-8：新会话免通读全项目）。
+5. **最小 env**：runner 不 spread `process.env`；SDK `env` 选项为替换语义且在 systemd 上下文会破坏
+   CLI 认证——认证变量由 daemon 进程环境继承（unit EnvironmentFile）。
+6. **机密**：agent token 落库 AES-256-GCM 密文（密钥派生自 HUB_JWT_SECRET）+ sha256 哈希校验；
+   明文只在创建/重置/属主取回时出现。bypassPermissions 不是沙箱（README 安全节随部署分发，PRD F9）。
+7. **成果裁定**：执行前基线快照（临时索引 tree）→ 执行后工作区树 diff；`.taskrelay/` 排除出快照与自动提交。
+8. **执行后端**：`executor_backend` 缺省 **cli**（spawn 原生 CLI + stream-json NDJSON，绕开 SDK 控制通道
+   在 systemd 下秒死问题），`sdk` 可选；两者产出 SDK 同形消息，runner 循环零改动。
+
+## 数据模型速记
+
+- `tasks.followup_of / parent_source` 存**内部 id**（public_id `T-<n>` 只用于 API 边界与展示）。
+- 执行结果列都在 tasks 表：`result_summary/error/cost_usd/num_turns/model_usage_json/diff_snapshot/commits_json/
+  session_id/started_at/finished_at`；Hub 级执行记录 = 按项目聚合这些列（不另建表）。
+- 迁移方式：`openDatabase` 每次启动全量幂等 DDL（IF NOT EXISTS）+ PRAGMA 列迁移（agents 表）。
+
+## 测试约定
+
+- vitest + AAA 模式；hub 用临时目录真 SQLite（`openDatabase`）+ `app.inject`；执行器经 `RunnerDeps.query`
+  测试替身注入；web 用 jsdom + testing-library（`test/helpers/` 有 fakeApi/mockSocket/fixtures）。
+- 每包覆盖率门槛 lines 80 / branches 75 / functions 80 / statements 80，CI 级硬编码。
+
+## 部署速记
+
+- all-in-one 容器：`deploy/docker-compose.yml`（hub 8080 + web 8081，nginx 静态 + /api /ws 反代）。
+- 生产（47.94.48.220）：Caddy TLS，公网入口 443，服务端口仅 loopback；服务器侧 git 拉取走 `127.0.0.1:5000`。
+- Agent 安装：Linux `deploy/agent-install.sh`；无仓库目标机用 hub 下发的跨平台 `agent-install.mjs`
+  （`GET /install.mjs`，agent token 鉴权）。
+
+## 已知坑
+
+- **WSL2 本机**：node 在 `~/.local/opt/node/bin`（非交互 shell 默认 PATH 没有，需先 export）；
+  目标仓库放 `/mnt/c` 有性能与权限问题（安装器会警告）。
+- **better-sqlite3 是原生模块**：node 大版本升级后需 rebuild（root package.json `allowScripts` 白名单）。
+- 各包 `dist/` 是构建产物：grep/搜索时排除，避免读到过期副本。
+- GitHub 无 remote（本仓提交为本地 main 直线历史）；提交信息用中文 conventional commits。
+
+## 文档指引
+
+`docs/architecture.md`（架构 v2.2，改动前必读相关节）· `docs/agent-discipline.md`（执行器探索纪律、
+Hub 级执行记录、CLAUDE.md 部署指南）· `docs/PRD.md` · `docs/client-connection.md`（协议帧穷举以其中 §6 为准）·
+`docs/deploy-allinone.md` · `docs/task_list.md`（任务台账）。README「安全注意事项」节必须随部署分发。
