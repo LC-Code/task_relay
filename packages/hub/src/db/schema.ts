@@ -81,6 +81,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   finished_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_user_status ON tasks(user_id, status);
+-- Hub 级执行记录查询（execution-history：项目终态任务按完成时间聚合）
+CREATE INDEX IF NOT EXISTS idx_tasks_project_status ON tasks(project_id, status);
 
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

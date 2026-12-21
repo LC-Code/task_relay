@@ -256,3 +256,56 @@ describe('事件补传游标', () => {
     expect(listEventsAfter(db, 'T-99999', -1)).toEqual([]);
   });
 });
+
+describe('buildAssignPrompt（T-8：探索纪律 + Hub 级执行记录）', () => {
+  const doneTask = (userId: number, projectId: number, title: string, summary: string, commits?: Array<{ sha: string; message: string }>) => {
+    const t = mk(userId, projectId, title);
+    updateTaskStatus(db, t.id, userId, ['pending'], 'done');
+    db.prepare('UPDATE tasks SET result_summary = ?, commits_json = ? WHERE id = ?')
+      .run(summary, commits ? JSON.stringify(commits) : null, t.id);
+    return t;
+  };
+
+  it('新任务 prompt 烘入探索纪律块与项目近期执行记录', () => {
+    const { u, p } = stack();
+    const done = doneTask(u.id, p.id, '已完成的活', '看板式布局改造完成', [{ sha: 'abc1234def', message: 'feat: x' }]);
+    const fresh = mk(u.id, p.id, '新的活');
+    const prompt = buildAssignPrompt(db, fresh);
+    expect(prompt).toContain('描述正文');
+    // 探索纪律块：所有 assign prompt 统一追加（防新会话通读全项目）
+    expect(prompt).toContain('探索纪律');
+    expect(prompt).toContain('TASK_RELAY_ASK'); // 纪律引用提问标记机制（找不到入口时提问而非盲读）
+    // Hub 级执行记录块：近期终态任务入列（断言块头，避免与纪律块中的交叉引用混淆）
+    expect(prompt).toContain('【项目近期执行记录');
+    expect(prompt).toContain(done.public_id);
+    expect(prompt).toContain('看板式布局改造完成');
+    expect(prompt).toContain('abc1234');
+    // 两块并存且顺序：纪律块在可视化验收块之前
+    expect(prompt).toContain('可视化验收');
+    expect(prompt.indexOf('探索纪律')).toBeLessThan(prompt.indexOf('可视化验收'));
+  });
+
+  it('接续任务：执行记录排除源任务（避免与源摘要重复），保留其它记录', () => {
+    const { u, p } = stack();
+    const src = doneTask(u.id, p.id, 'src', '源任务专属总结XYZ');
+    doneTask(u.id, p.id, 'other-done', '其它任务总结QWE');
+    const child = mk(u.id, p.id, 'child', { followup_of: src.id }); // followup_of 列为内部 id（FK）
+    const prompt = buildAssignPrompt(db, child);
+    expect(prompt).toContain('源任务摘要');
+    expect(prompt).toContain('【本次要做】');
+    // 源总结只出现 1 次（源摘要块），执行记录块不重复烘入源任务
+    expect((prompt.match(/源任务专属总结XYZ/g) ?? []).length).toBe(1);
+    // 其它终态任务照常入执行记录块
+    expect((prompt.match(/其它任务总结QWE/g) ?? []).length).toBe(1);
+    expect(prompt).toContain('探索纪律');
+    expect(prompt).toContain('可视化验收');
+  });
+
+  it('项目无终态历史时不烘入执行记录块', () => {
+    const { u, p } = stack();
+    const fresh = mk(u.id, p.id, 'first-ever');
+    const prompt = buildAssignPrompt(db, fresh);
+    expect(prompt).not.toContain('【项目近期执行记录'); // 纪律块含「项目近期执行记录」字样交叉引用，断言块头
+    expect(prompt).toContain('探索纪律'); // 纪律块无条件追加
+  });
+});

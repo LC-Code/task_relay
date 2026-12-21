@@ -17,6 +17,7 @@ import { generateAgentToken, hashAgentToken, encryptAgentToken, decryptAgentToke
 import * as repo from '../db/repositories.js';
 import type { ArtifactRow, CreateScheduleInput, ScheduleRow } from '../db/types.js';
 import * as taskService from '../services/task-service.js';
+import { EXEC_REST_DEFAULT, EXEC_REST_MAX, listProjectExecutions } from '../services/execution-history.js';
 import { detectMime, downloadMeta, sanitizeFilename, uploadArtifact } from '../services/artifact-service.js';
 import { isTerminal } from '@taskrelay/shared';
 import type { TaskStatus } from '@taskrelay/shared';
@@ -149,6 +150,15 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     db.prepare('DELETE FROM projects WHERE id = ?').run(id);
     repo.insertAuditLog(db, { actor_id: req.user!.id, actor_type: 'user', action: 'project_delete', target: String(id), ip: req.ip });
     return reply.code(204).send();
+  });
+
+  /** 项目执行记录（T-8 Hub 级）：近期终态任务（done/failed/cancelled），同项目路由 IDOR 语义（非属主 404） */
+  app.get<{ Params: { id: string }; Querystring: { limit?: string } }>('/api/projects/:id/executions', { preHandler: pre }, (req, reply) => {
+    const id = Number(req.params.id);
+    if (!repo.getProject(req.server.db, id, req.user!.id)) return notFound(reply);
+    const raw = Number(req.query.limit);
+    const limit = Number.isInteger(raw) && raw > 0 ? Math.min(raw, EXEC_REST_MAX) : EXEC_REST_DEFAULT;
+    return { executions: listProjectExecutions(req.server.db, id, req.user!.id, limit) };
   });
 
   /* ---------- agents ---------- */

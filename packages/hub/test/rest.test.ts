@@ -424,3 +424,40 @@ describe('REST：schedules + wechat 桩', () => {
     expect((await app.inject({ method: 'POST', url: '/api/auth/wechat', payload: { code: 'x' } })).statusCode).toBe(501);
   });
 });
+describe('REST：GET /api/projects/:id/executions（Hub 级执行记录）', () => {
+  it('本人项目返回终态执行记录；limit 生效；他项目 404；未认证 401；空历史 200[]', async () => {
+    const a = await login('rex@b.co');
+    const b = await login('rey@b.co');
+    const proj = (await app.inject({ method: 'POST', url: '/api/projects', headers: auth(a), payload: { name: 'pexec', repo_path: '/wexec', base_branch: 'm' } })).json().project;
+    const uid = (hub.db.prepare("SELECT id FROM users WHERE email='rex@b.co'").get() as { id: number }).id;
+    const mkTask = (title: string) => createTask(hub.db, { user_id: uid, project_id: proj.id, title, description: null, priority: 'medium', permission_mode: null, timeout_s: null, max_budget_usd: null, auto_commit_push: 1, followup_of: null, parent_source: null });
+    const t1 = mkTask('done-task');
+    updateTaskStatus(hub.db, t1.id, uid, ['pending'], 'done');
+    hub.db.prepare('UPDATE tasks SET result_summary = ?, commits_json = ? WHERE id = ?')
+      .run('总结文本', JSON.stringify([{ sha: 'deadbeef1234', message: 'feat: y' }]), t1.id);
+    mkTask('pending-task'); // 非终态不入列
+
+    const ok = await app.inject({ method: 'GET', url: `/api/projects/${proj.id}/executions`, headers: auth(a) });
+    expect(ok.statusCode).toBe(200);
+    const execs = ok.json().executions as Array<Record<string, unknown>>;
+    expect(execs).toHaveLength(1);
+    expect(execs[0].public_id).toBe(t1.public_id);
+    expect(execs[0].status).toBe('done');
+    expect(execs[0].result_summary).toBe('总结文本');
+    expect(execs[0].commits).toEqual([{ sha: 'deadbeef1234', message: 'feat: y' }]);
+
+    // limit 查询参数生效（非法值回落默认）
+    expect((await app.inject({ method: 'GET', url: `/api/projects/${proj.id}/executions?limit=1`, headers: auth(a) })).json().executions).toHaveLength(1);
+    expect((await app.inject({ method: 'GET', url: `/api/projects/${proj.id}/executions?limit=abc`, headers: auth(a) })).json().executions).toHaveLength(1);
+
+    // IDOR：他人项目 → 404（not_found 语义）；未认证 → 401
+    expect((await app.inject({ method: 'GET', url: `/api/projects/${proj.id}/executions`, headers: auth(b) })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'GET', url: `/api/projects/${proj.id}/executions` })).statusCode).toBe(401);
+
+    // 本人项目但无终态历史 → 200 空数组
+    const projB = (await app.inject({ method: 'POST', url: '/api/projects', headers: auth(b), payload: { name: 'pexec-b', repo_path: '/wexec-b', base_branch: 'm' } })).json().project;
+    const empty = await app.inject({ method: 'GET', url: `/api/projects/${projB.id}/executions`, headers: auth(b) });
+    expect(empty.statusCode).toBe(200);
+    expect(empty.json().executions).toEqual([]);
+  });
+});

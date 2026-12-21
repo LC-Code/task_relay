@@ -154,6 +154,10 @@ task.created|task.status|task.message|task.event|task.artifact|agent.status|sche
 - **query 封装**：cwd=workdir（段感知白名单）；显式 pathToClaudeCodeExecutable（启动 resolve 一次，
   规避 #391）；includePartialMessages（增量=实时进度+UI 预警；与完整消息两层去重）；
   maxBudgetUsd/maxTurns 熔断；persistSession 保持 true。
+- **prompt 烘入（T-8）**：assign.prompt = 源任务摘要（接续时）+ 项目近期执行记录（Hub 级终态任务聚合，
+  `services/execution-history.ts`，接续任务排除源任务防重复）+ 探索纪律块 + 可视化验收块；执行记录另经
+  REST `GET /api/projects/:id/executions` 暴露（IDOR 同项目路由）。新会话开局即有地图，不再通读全项目
+  （机制与可选的目标仓库/机器级 CLAUDE.md 部署详见 `docs/agent-discipline.md`）。
 - **started**：system/init 即报 {task_id,session_id}→assigned→running。
 - **取消/超时**：abortController.abort()（timeout 自 started 起算；waiting_confirm 期间暂停计时）；
   **abort 后无 result→以 abort 定态**；catch 区分 AbortError；迭代器无 result 结束兜底。

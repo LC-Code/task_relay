@@ -2,7 +2,7 @@
 
 多机 Claude Code 任务中继系统：Web/小程序下发任务 → Hub 调度 → 各机器 Agent 用 Claude Code CLI 无头执行（stream-json；executor_backend 配置 cli/sdk，默认 cli）→ 线程消息/进度流/产物/diff/自动提交推送回传。支持接续链、提问-答复环、定时调度、多用户隔离。
 
-规划与评审文档：`docs/`（PRD / architecture / client-connection / task_list / reference-platform-analysis / review-findings-v1/v2）。
+规划与评审文档：`docs/`（PRD / architecture / client-connection / task_list / reference-platform-analysis / review-findings-v1/v2 / agent-discipline）。
 
 ## 架构一览
 
@@ -14,6 +14,7 @@ Web/小程序 ──HTTPS+WSS──► Hub（云服务器/WSL2 Docker）──WS
 - **Hub**：Fastify REST + WS 网关 + 调度器；SQLite(WAL)；多用户 JWT（token_version 吊销）
 - **Agent**：零第三方 CLI 依赖（原生 CLI 随 SDK 平台包内置，linux-x64 ~400MB；cli 后端直接 spawn）；断线缓冲+重连对账；per-workdir 文件锁
 - **协议**：`packages/shared` 为单一事实源（状态机主表/WS 帧/DTO/标记行解析）
+- **新会话上下文（T-8）**：assign prompt 统一烘入源任务摘要 + 项目近期执行记录（Hub 级）+ 探索纪律 + 可视化验收指令，新会话免通读全项目；详见 `docs/agent-discipline.md`
 
 ## 访问方式（交付产物如何打开）
 

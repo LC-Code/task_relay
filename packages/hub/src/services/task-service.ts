@@ -13,6 +13,7 @@ import {
   updateTaskStatus,
 } from '../db/repositories.js';
 import type { TaskRow, UploadRow } from '../db/types.js';
+import { buildExecutionHistoryBlock } from './execution-history.js';
 
 /**
  * 任务服务层：状态机唯一执行点（主表=shared TASK_TRANSITIONS）、终止态守卫、
@@ -137,16 +138,32 @@ export const VISUAL_ACCEPTANCE_BLOCK = [
   '4. 若任务完全不涉及界面，无需截图，但摘要须说明验证方式与结论。',
 ].join('\n');
 
-/** 上下文烘入（接续主机制）：源摘要≤800 + 源线程最近 10 条≤300/条 + 上层链路；末尾统一追加可视化验收块 */
+/**
+ * 探索纪律块（T-8）：新任务 session_id 为 NULL → runner 不 resume，执行方以全新会话零先验启动；
+ * 无护栏时每个任务都重新通读全项目建立理解（探索成本重复支付）。与 VISUAL_ACCEPTANCE_BLOCK
+ * 一样统一追加到所有 assign prompt；机器级部署选项（~/.claude/CLAUDE.md / 目标仓库 CLAUDE.md）
+ * 见 docs/agent-discipline.md。
+ */
+export const DISCIPLINE_BLOCK = [
+  '【探索纪律 · 平台自动追加】',
+  '本任务由中继平台派发、无头执行器运行（新任务为全新会话，无先前记忆）。为控制探索成本、避免重复通读项目，遵守以下纪律：',
+  '1. 先利用既有信息：上方「项目近期执行记录」、源任务摘要（如有）与项目根 CLAUDE.md（若有，会话启动已自动加载）即你的项目地图——不要重复验证其中已说明的内容；',
+  '2. 用定向搜索（Glob/Grep 按关键词与路径）定位任务相关文件，严禁通读全项目目录或逐文件全量阅读；',
+  '3. 只读与任务直接相关的文件及其直接调用链；用 git log --oneline -20 与 git show <提交号> 了解近期变更，不通读历史代码；',
+  '4. 若搜索后仍无法定位相关入口，停止扩大探索，用 TASK_RELAY_ASK 标记行向任务发起方提问（可附 TASK_RELAY_OPTION 行给出候选项），不要靠通读全库猜测。',
+].join('\n');
+
+/** 上下文烘入（接续主机制）：源摘要≤800 + 源线程最近 10 条≤300/条 + Hub 级执行记录（排除源任务）；
+ *  末尾统一追加探索纪律块 + 可视化验收块（T-8：新会话免通读全项目） */
 export function buildAssignPrompt(db: Database.Database, task: TaskRow): string {
   const body = task.description ?? '';
   const refPublicId = task.followup_of ?? task.parent_source;
-  let base = body;
+  const parts: string[] = [];
   if (refPublicId !== null) {
     const refRow = db.prepare('SELECT id FROM tasks WHERE id = ?').get(refPublicId) as { id: number } | undefined;
     const source = refRow ? getTask(db, refRow.id, task.user_id) : null;
     if (source) {
-      const parts: string[] = [`【源任务摘要 · 自动生成】#${source.public_id} · ${source.title} · ${source.status}`];
+      parts.push(`【源任务摘要 · 自动生成】#${source.public_id} · ${source.title} · ${source.status}`);
       const summary = (source.result_summary ?? source.description ?? '').slice(0, SUMMARY_MAX);
       if (summary) parts.push(summary);
       const { messages } = listMessages(db, source.id, -1, MSG_RECENT_MAX);
@@ -156,10 +173,13 @@ export function buildAssignPrompt(db: Database.Database, task: TaskRow): string 
           parts.push(`- [${m.author_type} ${m.kind}] ${m.content.slice(0, MSG_CONTENT_MAX)}`);
         }
       }
-      base = `${parts.join('\n')}\n\n【本次要做】\n${body}`;
     }
   }
-  return `${base}\n\n${VISUAL_ACCEPTANCE_BLOCK}`;
+  // Hub 级执行记录：本项目近期终态任务；接续任务排除源任务（源摘要块已覆盖，避免重复烘入）
+  const history = buildExecutionHistoryBlock(db, task, refPublicId !== null ? [refPublicId] : []);
+  if (history) parts.push(history);
+  const base = parts.length > 0 ? `${parts.join('\n')}\n\n【本次要做】\n${body}` : body;
+  return `${base}\n\n${DISCIPLINE_BLOCK}\n\n${VISUAL_ACCEPTANCE_BLOCK}`;
 }
 
 /** 并发派发：agent 的 assigned+running 计数 < max_concurrency 时派最旧 pending（同项目）；
