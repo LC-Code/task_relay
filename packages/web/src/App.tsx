@@ -10,6 +10,7 @@ import { ProjectsPage } from './pages/ProjectsPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { SchedulesPage } from './pages/SchedulesPage';
 import { TaskDetailPage } from './pages/TaskDetailPage';
+import { NotificationToasts } from './components/NotificationToasts';
 import { SideNav, type SideNavProps } from './components/SideNav';
 import { AuthProvider, useAuth } from './state/auth';
 import { useNotificationCenter } from './state/notifications';
@@ -120,6 +121,8 @@ function Shell(): ReactElement {
           {route.name === 'admin' ? (user?.role === 'admin' ? <AdminPage /> : <p role="alert">无权访问管理员工具</p>) : null}
           {route.name === 'notfound' ? <p>页面不存在</p> : null}
         </main>
+        {/* 悬浮通知 toast（与通知中心同源；未认证 items=null → 不渲染） */}
+        <NotificationToasts center={notifications} />
       </div>
     </SocketProvider>
   );
