@@ -161,7 +161,8 @@ describe('TaskDetailPage 附件画廊', () => {
     await user.click(img);
     const lightbox = screen.getByTestId('lightbox');
     expect(within(lightbox).getByRole('img')).toBeInTheDocument();
-    await user.click(within(lightbox).getByRole('button', { name: '关闭' }));
+    // 关闭按钮已移除（遮罩点击/Esc 关闭）：Esc 关闭灯箱
+    await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByTestId('lightbox')).toBeNull());
   });
 

@@ -1043,6 +1043,10 @@ input[type='radio'] {
   align-items: center;
   justify-content: center;
   z-index: 200;
+  /* 灯箱内手势自管（滚轮翻页/左右滑动翻页）：禁浏览器默认滚动与选中 */
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .lightbox img {
   /* 预留双侧箭头空间（约 160px），避免窄视口下 stage 横向溢出 */
@@ -1076,6 +1080,32 @@ input[type='radio'] {
   color: #fff;
   font-size: 14px;
   font-variant-numeric: tabular-nums;
+}
+
+/* 移动端（≤720px）：灯箱全屏沉浸——图片铺满视口、箭头隐藏（左右滑动翻页）、页码悬浮底部 */
+@media (max-width: 720px) {
+  .lightbox {
+    gap: 0;
+  }
+  .lightbox-stage {
+    width: 100%;
+    height: 100%;
+    gap: 0;
+  }
+  .lightbox-arrow {
+    display: none;
+  }
+  .lightbox img {
+    max-width: 100vw;
+    max-height: 100vh;
+    max-height: 100dvh;
+  }
+  .lightbox-bar {
+    position: absolute;
+    bottom: max(16px, env(safe-area-inset-bottom));
+    left: 50%;
+    transform: translateX(-50%);
+  }
 }
 
 .diff-panel pre {

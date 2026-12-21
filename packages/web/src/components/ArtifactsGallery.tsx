@@ -1,8 +1,21 @@
 import { INLINE_PREVIEW_MIMES } from '@taskrelay/shared';
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactElement } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactElement,
+  type TouchEvent as ReactTouchEvent,
+} from 'react';
 import type { ApiClient } from '../api/client';
 import { formatBytes } from '../format';
 import type { Artifact } from '../api/types';
+
+/** 灯箱交互阈值：滚轮累计翻页距离(px) / 触摸横向翻页距离(px) / 触摸位移抑制 click 的斜率(px) / 抑制时间窗(ms) */
+const WHEEL_STEP_PX = 100;
+const SWIPE_STEP_PX = 50;
+const TOUCH_SLOP_PX = 10;
+const CLICK_SUPPRESS_WINDOW_MS = 700;
 
 export interface ArtifactsGalleryProps {
   artifacts: Artifact[];
@@ -76,6 +89,50 @@ export function ArtifactsGallery({ artifacts, client, title = '附件', testId =
     }
   };
 
+  // PC 滚轮翻页：React 合成 wheel 是被动监听（preventDefault 无效）→ 原生 non-passive 监听；
+  // 累计位移达阈值翻一页（横向滚轮 deltaX 主导同样支持），并阻止滚动穿透到灯箱背后页面
+  const stepRef = useRef<(delta: number) => void>(() => undefined);
+  useEffect(() => {
+    stepRef.current = step;
+  });
+  useEffect(() => {
+    if (lightboxId === null) return undefined;
+    const el = lightboxRef.current;
+    if (!el) return undefined;
+    let accum = 0;
+    const onWheel = (e: WheelEvent): void => {
+      e.preventDefault();
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      accum += delta;
+      if (Math.abs(accum) >= WHEEL_STEP_PX) {
+        stepRef.current(accum > 0 ? 1 : -1);
+        accum = 0;
+      }
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [lightboxId]);
+
+  // 移动端触摸滑动翻页：横向位移 ≥ 阈值且横向主导 → 翻页；
+  // 有位移的 touchend 后短暂时间窗内抑制一次 click（滑动后浏览器可能补发 click → 防误触遮罩关闭；
+  // 时间窗过期自动失效，不会吞掉之后的正常点击）
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const swipeEndRef = useRef<{ at: number; moved: boolean }>({ at: 0, moved: false });
+  const onTouchStart = (e: ReactTouchEvent<HTMLDivElement>): void => {
+    const t = e.touches[0];
+    touchStartRef.current = t ? { x: t.clientX, y: t.clientY } : null;
+  };
+  const onTouchEnd = (e: ReactTouchEvent<HTMLDivElement>): void => {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    const t = e.changedTouches[0];
+    if (!start || !t) return;
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    swipeEndRef.current = { at: Date.now(), moved: Math.abs(dx) > TOUCH_SLOP_PX || Math.abs(dy) > TOUCH_SLOP_PX };
+    if (Math.abs(dx) >= SWIPE_STEP_PX && Math.abs(dx) > Math.abs(dy)) step(dx < 0 ? 1 : -1);
+  };
+
   const download = async (a: Artifact): Promise<void> => {
     try {
       const blob = await client.fetchArtifact(a.id);
@@ -135,8 +192,18 @@ export function ArtifactsGallery({ artifacts, client, title = '附件', testId =
           aria-label="附件预览"
           tabIndex={-1}
           onKeyDown={onLightboxKey}
+          onTouchStart={onTouchStart}
+          onTouchEnd={onTouchEnd}
           onClick={(e) => {
-            if (e.target === e.currentTarget) setLightboxId(null);
+            const swipe = swipeEndRef.current;
+            if (swipe.moved && Date.now() - swipe.at < CLICK_SUPPRESS_WINDOW_MS) {
+              swipe.moved = false;
+              return;
+            }
+            // 遮罩/stage 空白处点击关闭（移动端沉浸式下 stage 占满全屏，图片上下 letterbox 区域可点关闭）；
+            // 点击图片本身与翻页按钮不关闭
+            const target = e.target as HTMLElement;
+            if (target.classList.contains('lightbox') || target.classList.contains('lightbox-stage')) setLightboxId(null);
           }}
         >
           <div className="lightbox-stage">
@@ -164,16 +231,13 @@ export function ArtifactsGallery({ artifacts, client, title = '附件', testId =
               </button>
             ) : null}
           </div>
-          <div className="lightbox-bar">
-            {navigable.length > 1 ? (
+          {navigable.length > 1 ? (
+            <div className="lightbox-bar">
               <span className="lightbox-counter" data-testid="lightbox-counter" aria-live="polite">
                 {currentIndex + 1} / {navigable.length}
               </span>
-            ) : null}
-            <button type="button" onClick={() => setLightboxId(null)}>
-              关闭
-            </button>
-          </div>
+            </div>
+          ) : null}
         </div>
       ) : null}
     </section>
