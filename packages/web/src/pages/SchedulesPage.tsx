@@ -5,6 +5,7 @@ import { timezoneOptions } from '../constants';
 import { formatDateTime } from '../format';
 import { useAuth } from '../state/auth';
 import { Modal } from '../components/Modal';
+import { Select } from '../components/Select';
 import type { Agent, Project, Schedule } from '../api/types';
 
 function scheduleErrorText(code: string): string {
@@ -165,37 +166,37 @@ export function SchedulesPage(): ReactElement {
         <input id="sc-cron" data-testid="schedule-cron" value={form.cron} onChange={(e) => set({ cron: e.target.value })} placeholder="0 2 * * *" maxLength={200} />
         <span className="field-hint">触发时刻表，5 段 cron（分 时 日 月 星期），如 0 2 * * * 即每天 02:00</span>
         <label htmlFor="sc-timezone">时区</label>
-        <select id="sc-timezone" data-testid="schedule-timezone" value={form.timezone} onChange={(e) => set({ timezone: e.target.value })}>
-          <option value="">选择时区…</option>
-          {timezones.map((tz) => (
-            <option key={tz} value={tz}>
-              {tz}
-            </option>
-          ))}
-        </select>
+        <Select
+          selectId="sc-timezone"
+          testId="schedule-timezone"
+          value={form.timezone}
+          placeholder="选择时区…"
+          options={timezones.map((tz) => ({ value: tz, label: tz }))}
+          onChange={(v) => set({ timezone: v })}
+        />
         <span className="field-hint">cron 表达式按此时区解释（机器跨时区时注意核对）</span>
         <label htmlFor="sc-prompt">prompt 模板</label>
         <textarea id="sc-prompt" data-testid="schedule-prompt" value={form.prompt} onChange={(e) => set({ prompt: e.target.value })} rows={3} />
         <span className="field-hint">触发时自动生成的任务内容，写入新任务描述交给 Agent 执行</span>
         <label htmlFor="sc-project">项目</label>
-        <select id="sc-project" data-testid="schedule-project" value={form.projectId} onChange={(e) => set({ projectId: e.target.value })}>
-          <option value="">选择项目…</option>
-          {projects.map((p) => (
-            <option key={p.id} value={String(p.id)}>
-              {p.name}
-            </option>
-          ))}
-        </select>
+        <Select
+          selectId="sc-project"
+          testId="schedule-project"
+          value={form.projectId}
+          placeholder="选择项目…"
+          options={projects.map((p) => ({ value: String(p.id), label: p.name }))}
+          onChange={(v) => set({ projectId: v })}
+        />
         <span className="field-hint">自动创建的任务归属的项目</span>
         <label htmlFor="sc-agent">Agent（可选）</label>
-        <select id="sc-agent" data-testid="schedule-agent" value={form.agentId} onChange={(e) => set({ agentId: e.target.value })}>
-          <option value="">不指定（等待认领）</option>
-          {agents.map((a) => (
-            <option key={a.id} value={String(a.id)}>
-              {a.name}
-            </option>
-          ))}
-        </select>
+        <Select
+          selectId="sc-agent"
+          testId="schedule-agent"
+          value={form.agentId}
+          placeholder="不指定（等待认领）"
+          options={agents.map((a) => ({ value: String(a.id), label: a.name }))}
+          onChange={(v) => set({ agentId: v })}
+        />
         <span className="field-hint">指定执行该任务的 Agent；不指定则任务进入待认领泳道等待本项目 Agent 认领</span>
         <div className="form-actions">
           <button type="button" onClick={closeForm}>

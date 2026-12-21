@@ -6,6 +6,7 @@ import { useAuth } from '../state/auth';
 import { useWsStore } from '../ws/context';
 import type { UserPushFrame } from '../api/types';
 import { Modal } from '../components/Modal';
+import { Select } from '../components/Select';
 import { TokenReveal } from '../components/TokenReveal';
 import { AgentConnectModal } from '../components/AgentConnectModal';
 import { AgentEditModal } from '../components/AgentEditModal';
@@ -179,14 +180,14 @@ export function AgentsPage(): ReactElement {
             <input id="ag-name" data-testid="agent-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={200} />
             <span className="field-hint">Agent 展示名称，用于区分多台执行机器</span>
             <label htmlFor="ag-project">项目</label>
-            <select id="ag-project" data-testid="agent-project" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
-              <option value="">选择项目…</option>
-              {projects.map((p) => (
-                <option key={p.id} value={String(p.id)}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
+            <Select
+              selectId="ag-project"
+              testId="agent-project"
+              value={projectId}
+              placeholder="选择项目…"
+              options={projects.map((p) => ({ value: String(p.id), label: p.name }))}
+              onChange={setProjectId}
+            />
             <span className="field-hint">Agent 所属项目：任务按项目匹配派发给它</span>
             {selectedProject ? (
               <p className="hint" data-testid="agent-project-path">

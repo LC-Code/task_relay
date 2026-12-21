@@ -5,6 +5,7 @@ import { ApiClient, ApiError, getDefaultClient } from '../api/client';
 import { PRIORITY_LABELS } from '../constants';
 import type { Project, Task } from '../api/types';
 import { Modal } from './Modal';
+import { Select } from './Select';
 
 export interface EditTaskDialogProps {
   /** 被编辑任务（仅 pending 待认领任务可编辑；Hub 侧强制守卫） */
@@ -84,14 +85,14 @@ export function EditTaskDialog({ task, projects, onClose, onSaved, client }: Edi
     <Modal testId="edit-task-dialog" title="编辑任务" onClose={onClose}>
       <form onSubmit={(e) => void submit(e)} className="task-form" data-testid="edit-task-form" noValidate>
         <label htmlFor="et-project">项目</label>
-        <select id="et-project" data-testid="edit-project" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
-          <option value="">选择项目…</option>
-          {projects.map((p) => (
-            <option key={p.id} value={String(p.id)}>
-              {p.name}
-            </option>
-          ))}
-        </select>
+        <Select
+          selectId="et-project"
+          testId="edit-project"
+          value={projectId}
+          placeholder="选择项目…"
+          options={projects.map((p) => ({ value: String(p.id), label: p.name }))}
+          onChange={setProjectId}
+        />
         <span className="field-hint">任务归属的项目：任务将在该项目的仓库目录内执行</span>
 
         <label htmlFor="et-title">标题</label>

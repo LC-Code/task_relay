@@ -133,6 +133,114 @@ textarea:focus {
   outline: 1px solid var(--accent);
 }
 
+/* ---------- 主题化下拉选择（T-43：原生 select 展开弹层由系统绘制、白底选项与暗色主题冲突） ---------- */
+
+/* 组件根：弹层相对 trigger 定位 */
+.select {
+  position: relative;
+  width: 100%;
+}
+
+/* 隐藏原生 shim select：仅承载 label(htmlFor)/testid/表单语义（第三方 conform 测试经
+   user.selectOptions 焦点路径驱动），人机 UI 为下方 trigger + listbox 弹层 */
+.select-native {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+  pointer-events: none;
+}
+
+/* trigger：与 input/select 同观感（同底色/边框/圆角/内距），右侧 chevron 提示可展开 */
+.select-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 8px;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.select-trigger:focus {
+  outline: 1px solid var(--accent);
+}
+.select-trigger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.select-value {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+/* 占位（未选择）：浅色弱化，与 field-hint 同层级观感 */
+.select-value--placeholder {
+  color: var(--muted);
+}
+.select-trigger .ic {
+  flex: none;
+  color: var(--muted);
+}
+
+/* 展开弹层：面板色 + 边框 + 投影，暗色主题内自绘（替代系统原生菜单） */
+.select-popup {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 60;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 45%);
+  max-height: 240px;
+  overflow-y: auto;
+}
+.select-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  color: var(--text);
+  cursor: pointer;
+}
+/* 悬停/键盘活动行：比弹层底色亮一级（模态 panel → 弹层 panel-2 → 活动行 border 色阶），读作「浮起」 */
+.select-option.is-active {
+  background: var(--border);
+}
+/* 当前选中项：accent 色 + 勾选图标 */
+.select-option.is-selected {
+  color: var(--accent);
+}
+.select-option.is-disabled {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+.select-option-label {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.select-option .ic {
+  flex: none;
+}
+
 label {
   color: var(--muted);
   font-size: 13px;

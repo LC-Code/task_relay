@@ -5,6 +5,7 @@ import { ApiClient, ApiError, getDefaultClient } from '../api/client';
 import { chatErrorText, PRIORITY_LABELS } from '../constants';
 import type { ChatSession, Project } from '../api/types';
 import { Modal } from './Modal';
+import { Select } from './Select';
 import { AgentChatPanel, type ChatSummarySettled } from './AgentChatPanel';
 
 export interface NewTaskDialogProps {
@@ -290,20 +291,15 @@ export function NewTaskDialog({ projects, onClose, onCreated, client, followupSo
     >
       <form onSubmit={(e) => void submit(e)} onPaste={onPaste} className="task-form" data-testid="task-form" noValidate>
         <label htmlFor="nt-project">项目</label>
-        <select
-          id="nt-project"
-          data-testid="task-project"
+        <Select
+          selectId="nt-project"
+          testId="task-project"
           value={projectId}
           disabled={isFollowup || chatSession !== null}
-          onChange={(e) => setProjectId(e.target.value)}
-        >
-          <option value="">选择项目…</option>
-          {projects.map((p) => (
-            <option key={p.id} value={String(p.id)}>
-              {p.name}
-            </option>
-          ))}
-        </select>
+          placeholder="选择项目…"
+          options={projects.map((p) => ({ value: String(p.id), label: p.name }))}
+          onChange={setProjectId}
+        />
         <span className="field-hint">
           {chatSession ? '已发起 Agent 沟通，项目锁定（沟通内容在项目仓库内进行）' : '任务归属的项目：任务将在该项目的仓库目录内执行，看板按项目分组展示'}
         </span>

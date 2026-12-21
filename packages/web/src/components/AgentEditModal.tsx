@@ -1,5 +1,6 @@
 import { useState, type FormEvent, type ReactElement } from 'react';
 import { Modal } from './Modal';
+import { Select } from './Select';
 import { ApiError } from '../api/client';
 import { useAuth } from '../state/auth';
 import type { Agent, Project } from '../api/types';
@@ -97,13 +98,13 @@ export function AgentEditModal({ agent, projects, onDone, onClose }: AgentEditMo
         <input id="ag-edit-name" data-testid="agent-edit-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={200} />
         <span className="field-hint">Agent 展示名称，用于区分多台执行机器</span>
         <label htmlFor="ag-edit-project">项目</label>
-        <select id="ag-edit-project" data-testid="agent-edit-project" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
-          {projects.map((p) => (
-            <option key={p.id} value={String(p.id)}>
-              {p.name}
-            </option>
-          ))}
-        </select>
+        <Select
+          selectId="ag-edit-project"
+          testId="agent-edit-project"
+          value={projectId}
+          options={projects.map((p) => ({ value: String(p.id), label: p.name }))}
+          onChange={setProjectId}
+        />
         <span className="field-hint">Agent 所属项目：任务按项目匹配派发给它</span>
         <label htmlFor="ag-edit-description">描述（可选）</label>
         <input
@@ -139,16 +140,17 @@ export function AgentEditModal({ agent, projects, onDone, onClose }: AgentEditMo
         />
         <span className="field-hint">目标机上的仓库工作目录，即任务执行的白名单根目录</span>
         <label htmlFor="ag-edit-permission">权限模式</label>
-        <select
-          id="ag-edit-permission"
-          data-testid="agent-edit-permission"
+        <Select
+          selectId="ag-edit-permission"
+          testId="agent-edit-permission"
           value={permissionMode}
-          onChange={(e) => setPermissionMode(e.target.value as 'bypass' | 'dontAsk' | 'acceptEdits')}
-        >
-          <option value="bypass">bypass</option>
-          <option value="dontAsk">dontAsk</option>
-          <option value="acceptEdits">acceptEdits</option>
-        </select>
+          options={[
+            { value: 'bypass', label: 'bypass' },
+            { value: 'dontAsk', label: 'dontAsk' },
+            { value: 'acceptEdits', label: 'acceptEdits' },
+          ]}
+          onChange={(v) => setPermissionMode(v as 'bypass' | 'dontAsk' | 'acceptEdits')}
+        />
         <span className="field-hint">
           Claude Code 权限模式：bypass=自动批准全部操作（非沙箱，谨慎使用）；acceptEdits=自动批准文件编辑；dontAsk=默认模式；任务帧可临时覆盖
         </span>
