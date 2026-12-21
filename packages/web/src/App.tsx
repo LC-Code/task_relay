@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactElement } from 'react';
 import type { ApiClient } from './api/client';
 import { AdminPage } from './pages/AdminPage';
 import { AgentsPage } from './pages/AgentsPage';
+import { ArchivePage } from './pages/ArchivePage';
 import { BoardPage } from './pages/BoardPage';
 import { LoginPage } from './pages/LoginPage';
 import { ProjectsPage } from './pages/ProjectsPage';
@@ -25,6 +26,7 @@ function activeNavOf(route: Route): SideNavProps['active'] {
     case 'agents':
     case 'projects':
     case 'schedules':
+    case 'archive':
     case 'admin':
       return route.name;
     default:
@@ -96,6 +98,7 @@ function Shell(): ReactElement {
         <main className="app-main">
           {route.name === 'board' ? <BoardPage /> : null}
           {route.name === 'task' ? <TaskDetailPage publicId={route.params.publicId} /> : null}
+          {route.name === 'archive' ? <ArchivePage /> : null}
           {route.name === 'agents' ? <AgentsPage /> : null}
           {route.name === 'projects' ? <ProjectsPage /> : null}
           {route.name === 'schedules' ? <SchedulesPage /> : null}

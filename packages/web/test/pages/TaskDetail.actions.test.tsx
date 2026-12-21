@@ -209,3 +209,52 @@ describe('TaskDetailPage 附件画廊', () => {
     expect(screen.getByTestId('artifacts-gallery')).toBeInTheDocument();
   });
 });
+describe('TaskDetailPage 归档操作', () => {
+  const ARCHIVED_AT = '2026-12-20T08:00:00.000Z';
+
+  it('done 任务显示归档按钮；点击 → POST archive，刷新后显示「已归档」徽标与取消归档按钮', async () => {
+    const user = userEvent.setup();
+    let archived = false;
+    const routes = baseRoutes({
+      task: { status: 'done' },
+      extra: (c) => {
+        if (c.method === 'POST' && c.path === '/api/tasks/T-1/archive') {
+          archived = true;
+          return { body: { task: task({ public_id: 'T-1', status: 'done', archived_at: ARCHIVED_AT }) } };
+        }
+        if (c.method === 'GET' && c.path === '/api/tasks/T-1' && archived) {
+          return { body: { task: task({ public_id: 'T-1', status: 'done', archived_at: ARCHIVED_AT }), messages: [], artifacts: [] } };
+        }
+        return undefined;
+      },
+    });
+    const { calls } = renderDetail(routes);
+    const btn = await screen.findByTestId('archive-task');
+    await user.click(btn);
+    await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.path === '/api/tasks/T-1/archive')).toBe(true));
+    expect(await screen.findByTestId('archived-badge')).toBeInTheDocument();
+    expect(screen.getByTestId('unarchive-task')).toBeInTheDocument();
+  });
+
+  it('已归档任务：显示「已归档」徽标 + 取消归档按钮（无归档按钮）；点击 → POST unarchive', async () => {
+    const user = userEvent.setup();
+    const routes = baseRoutes({
+      task: { status: 'done', archived_at: ARCHIVED_AT },
+      extra: (c) =>
+        c.method === 'POST' && c.path === '/api/tasks/T-1/unarchive'
+          ? { body: { task: task({ public_id: 'T-1', status: 'done', archived_at: null }) } }
+          : undefined,
+    });
+    const { calls } = renderDetail(routes);
+    expect(await screen.findByTestId('archived-badge')).toBeInTheDocument();
+    expect(screen.queryByTestId('archive-task')).toBeNull();
+    await user.click(screen.getByTestId('unarchive-task'));
+    await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.path === '/api/tasks/T-1/unarchive')).toBe(true));
+  });
+
+  it('非终态任务不显示归档按钮', async () => {
+    renderDetail(baseRoutes({ task: { status: 'running' } }));
+    await screen.findByTestId('task-status');
+    expect(screen.queryByTestId('archive-task')).toBeNull();
+  });
+});

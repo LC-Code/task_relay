@@ -23,10 +23,12 @@ describe('parseRoute', () => {
     expect(parseRoute('#/projects')).toEqual({ name: 'projects' });
     expect(parseRoute('#/schedules')).toEqual({ name: 'schedules' });
     expect(parseRoute('#/admin')).toEqual({ name: 'admin' });
+    expect(parseRoute('#/archive')).toEqual({ name: 'archive' });
   });
 
   it('未知路由 → notfound', () => {
     expect(parseRoute('#/nope')).toEqual({ name: 'notfound' });
     expect(parseRoute('#/task/')).toEqual({ name: 'notfound' });
+    expect(parseRoute('#/archive/x')).toEqual({ name: 'notfound' });
   });
 });

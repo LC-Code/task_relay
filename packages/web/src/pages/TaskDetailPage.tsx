@@ -32,6 +32,12 @@ function actionErrorText(code: string): string {
       return '当前状态不允许该操作';
     case 'not_found':
       return '任务不存在';
+    case 'not_terminal':
+      return '仅已完成/失败/已取消的任务可归档';
+    case 'already_archived':
+      return '任务已在归档区';
+    case 'not_archived':
+      return '任务不在归档区';
     default:
       return code;
   }
@@ -153,6 +159,28 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
     }
   };
 
+  const handleArchive = async (): Promise<void> => {
+    try {
+      await client.archiveTask(publicId);
+      load();
+    } catch (err) {
+      // 幂等容忍：重复点击/他端已归档（409 already_archived）= 目标状态已达成 → 刷新而非报错
+      if (errText(err) === 'already_archived') load();
+      else setError(actionErrorText(errText(err)));
+    }
+  };
+
+  const handleUnarchive = async (): Promise<void> => {
+    try {
+      await client.unarchiveTask(publicId);
+      load();
+    } catch (err) {
+      // 幂等容忍：他端已解档（409 not_archived）= 已在看板 → 刷新而非报错
+      if (errText(err) === 'not_archived') load();
+      else setError(actionErrorText(errText(err)));
+    }
+  };
+
   if (!detail || !task) {
     return (
       <div className="task-detail" data-testid="task-detail">
@@ -181,6 +209,11 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
           <span className={`status-badge status-${task.status}`} data-testid="task-status">
             {STATUS_LABELS[task.status]}
           </span>
+          {task.archived_at ? (
+            <span className="archived-badge" data-testid="archived-badge" title={`归档于 ${formatDateTime(task.archived_at)}`}>
+              已归档
+            </span>
+          ) : null}
           <span>项目：{projectName}</span>
           {agentName ? <span>Agent：{agentName}</span> : null}
           <span>优先级：{PRIORITY_LABELS[task.priority]}</span>
@@ -196,6 +229,16 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
           {canRequeue ? (
             <button type="button" data-testid="requeue-task" onClick={() => void handleRequeue()}>
               重新排队
+            </button>
+          ) : null}
+          {terminal && !task.archived_at ? (
+            <button type="button" data-testid="archive-task" onClick={() => void handleArchive()}>
+              归档任务
+            </button>
+          ) : null}
+          {task.archived_at ? (
+            <button type="button" data-testid="unarchive-task" onClick={() => void handleUnarchive()}>
+              取消归档
             </button>
           ) : null}
           <button type="button" data-testid="followup-task" onClick={() => setFollowupOpen(true)}>

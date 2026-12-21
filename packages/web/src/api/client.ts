@@ -224,8 +224,13 @@ export class ApiClient {
 
   /* ---------- tasks ---------- */
 
-  async listTasks(): Promise<Task[]> {
-    const res = await this.request<{ tasks: Task[] }>('GET', '/api/tasks');
+  /** 任务列表；缺省不发参数=排除归档（看板语义）。archived=true → 仅归档任务（归档区）。
+   *  hub 侧已显式映射 'true'/'false' 字符串；false 与缺省同义（排除归档），故仅在 true 时发参数 */
+  async listTasks(opts: { archived?: boolean } = {}): Promise<Task[]> {
+    const query = new URLSearchParams();
+    if (opts.archived === true) query.set('archived', 'true');
+    const qs = query.toString();
+    const res = await this.request<{ tasks: Task[] }>('GET', `/api/tasks${qs ? `?${qs}` : ''}`);
     return res.tasks;
   }
 
@@ -270,6 +275,18 @@ export class ApiClient {
 
   async requeueTask(publicId: string): Promise<{ ok: boolean }> {
     return this.request<{ ok: boolean }>('POST', `/api/tasks/${encodeURIComponent(publicId)}/requeue`, {});
+  }
+
+  /** 归档（仅终止态任务；409 not_terminal / already_archived） */
+  async archiveTask(publicId: string): Promise<Task> {
+    const res = await this.request<{ task: Task }>('POST', `/api/tasks/${encodeURIComponent(publicId)}/archive`, {});
+    return res.task;
+  }
+
+  /** 解档（重新放入看板；409 not_archived） */
+  async unarchiveTask(publicId: string): Promise<Task> {
+    const res = await this.request<{ task: Task }>('POST', `/api/tasks/${encodeURIComponent(publicId)}/unarchive`, {});
+    return res.task;
   }
 
   async followupTask(publicId: string, input: { title?: string; description?: string } = {}): Promise<Task> {

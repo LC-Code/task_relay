@@ -1,0 +1,98 @@
+import { useCallback, useEffect, useState, type ReactElement } from 'react';
+import { ApiError } from '../api/client';
+import { STATUS_LABELS } from '../constants';
+import { formatDateTime } from '../format';
+import { useAuth } from '../state/auth';
+import { useWsStore } from '../ws/context';
+import type { Project, Task } from '../api/types';
+
+/**
+ * 归档管理（看板治理）：已归档终态任务列表（GET /api/tasks?archived=true）。
+ * 「重新放入看板」= 解档（unarchive 清 archived_at，状态保持原样）——回板后可接续/复核；
+ * 详情链接进任务页（接续任务/取消归档同样可用）。
+ */
+export function ArchivePage(): ReactElement {
+  const { client } = useAuth();
+  const store = useWsStore();
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [tasks, setTasks] = useState<Task[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    Promise.all([client.listProjects(), client.listTasks({ archived: true })])
+      .then(([p, t]) => {
+        setProjects(p);
+        setTasks(t);
+        setError(null);
+      })
+      .catch((err: unknown) => {
+        setError(err instanceof ApiError ? err.code : 'load_failed');
+      });
+  }, [client]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  // 重连校准：归档状态可能在其他客户端变更（无归档专用 WS 帧，用户推送事件固定 7 个）
+  useEffect(() => {
+    if (!store) return;
+    const offReconnect = store.onReconnect(load);
+    return () => {
+      offReconnect();
+    };
+  }, [store, load]);
+
+  const handleUnarchive = async (publicId: string): Promise<void> => {
+    try {
+      await client.unarchiveTask(publicId);
+      load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.code : 'request_failed');
+    }
+  };
+
+  const projectName = (projectId: number): string => projects.find((p) => p.id === projectId)?.name ?? `project#${projectId}`;
+
+  return (
+    <div className="archive-page" data-testid="archive-page">
+      <header className="board-header">
+        <h1>归档</h1>
+        {tasks !== null ? (
+          <span className="hint" data-testid="archive-count">
+            {tasks.length} 个任务
+          </span>
+        ) : null}
+      </header>
+      {error ? (
+        <p role="alert" data-testid="archive-error" className="form-error">
+          操作失败：{error}
+        </p>
+      ) : null}
+      {tasks === null ? (
+        <p className="hint">加载中…</p>
+      ) : tasks.length === 0 ? (
+        <p className="empty">暂无归档任务</p>
+      ) : (
+        <ul className="archive-list" data-testid="archive-list">
+          {tasks.map((t) => (
+            <li key={t.public_id} className="archive-row" data-testid={`archive-row-${t.public_id}`}>
+              <a className="task-pid" href={`#/task/${t.public_id}`}>
+                {t.public_id}
+              </a>
+              <span className="archive-title" title={t.title}>
+                {t.title}
+              </span>
+              <span className={`status-badge status-${t.status}`}>{STATUS_LABELS[t.status]}</span>
+              <span className="archive-project">{projectName(t.project_id)}</span>
+              <span className="archive-time hint">归档于 {t.archived_at ? formatDateTime(t.archived_at) : '—'}</span>
+              <button type="button" data-testid="unarchive-button" onClick={() => void handleUnarchive(t.public_id)}>
+                重新放入看板
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}

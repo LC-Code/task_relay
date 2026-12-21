@@ -7,7 +7,7 @@ export interface SideNavProps {
   user: AuthUser;
   wsStatus: SocketStatus;
   /** 当前路由名（task 详情归看板高亮，由调用方折算） */
-  active: 'board' | 'agents' | 'projects' | 'schedules' | 'admin';
+  active: 'board' | 'archive' | 'agents' | 'projects' | 'schedules' | 'admin';
   onLogout: () => void;
 }
 
@@ -21,6 +21,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { key: 'board', href: '#/board', label: '看板', testid: 'nav-board', icon: BoardIcon },
+  { key: 'archive', href: '#/archive', label: '归档', testid: 'nav-archive', icon: ArchiveIcon },
   { key: 'agents', href: '#/agents', label: 'Agents', testid: 'nav-agents', icon: AgentsIcon },
   { key: 'projects', href: '#/projects', label: '项目', testid: 'nav-projects', icon: ProjectsIcon },
   { key: 'schedules', href: '#/schedules', label: '调度', testid: 'nav-schedules', icon: SchedulesIcon },
@@ -96,6 +97,16 @@ function BoardIcon(): ReactElement {
       <rect x="4" y="4" width="4.5" height="16" rx="1.5" />
       <rect x="10" y="4" width="4.5" height="11" rx="1.5" />
       <rect x="16" y="4" width="4.5" height="7" rx="1.5" />
+    </svg>
+  );
+}
+
+function ArchiveIcon(): ReactElement {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3.5" y="4.5" width="17" height="4.5" rx="1" />
+      <path d="M5.5 9v9.5a1.5 1.5 0 0 0 1.5 1.5h10a1.5 1.5 0 0 0 1.5-1.5V9" />
+      <path d="M10 13h4" />
     </svg>
   );
 }

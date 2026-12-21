@@ -273,3 +273,24 @@ describe('ApiClient 错误路径', () => {
     expect(calls[0]?.headers['Content-Type']).toBeUndefined();
   });
 });
+describe('ApiClient 任务归档', () => {
+  it('listTasks({archived:true}) → GET /api/tasks?archived=true', async () => {
+    const { calls } = fakeApi(() => ({ body: { tasks: [] } }));
+    await makeClient().listTasks({ archived: true });
+    expect(calls[0]?.path).toBe('/api/tasks?archived=true');
+  });
+
+  it('listTasks() 缺省不带查询参数（看板默认排除归档任务）', async () => {
+    const { calls } = fakeApi(() => ({ body: { tasks: [] } }));
+    await makeClient().listTasks();
+    expect(calls[0]?.path).toBe('/api/tasks');
+  });
+
+  it('archiveTask/unarchiveTask → POST /archive|/unarchive 并解包 {task}', async () => {
+    const t = task({ public_id: 'T-9', status: 'done' });
+    const { calls } = fakeApi(() => ({ body: { task: t } }));
+    await expect(makeClient().archiveTask('T-9')).resolves.toEqual(t);
+    await expect(makeClient().unarchiveTask('T-9')).resolves.toEqual(t);
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(['POST /api/tasks/T-9/archive', 'POST /api/tasks/T-9/unarchive']);
+  });
+});

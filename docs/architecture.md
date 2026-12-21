@@ -121,7 +121,8 @@ audit_logs   (id, actor_id, actor_type, action, target, ip, ts)
 ### 4.1 REST（用户，JWT Bearer；**全部资源路由(:id/:pubId)** 与 body/查询引用 ID 一律 user 归属校验，违者 404）
 auth(login/register/logout/wechat/wechat-bind/password) · **POST /api/ws/ticket（独立全路径）** · users(admin+audit) ·
 agents(CRUD+reset-key；**无查看明文端点**) · projects(CRUD) ·
-tasks(列表过滤/创建[来源任务参数/timeout/priority/auto_commit_push/max_budget_usd]/详情/取消/重派) ·
+tasks(列表过滤[含 archived]/创建[来源任务参数/timeout/priority/auto_commit_push/max_budget_usd]/详情/取消/重派/
+归档·解档[仅终止态可归档；解档=重新放入看板，状态不变]) ·
 tasks/:pubId/messages(列表/答复/参考图) · tasks/:pubId/artifacts · artifacts/:id(attachment 白名单) ·
 schedules(CRUD) · ws(ticket)
 

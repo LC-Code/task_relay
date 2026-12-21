@@ -90,7 +90,11 @@ const TaskListQuery = z
     status: z.string().max(32).optional(),
     project_id: z.coerce.number().int().min(0).optional(),
     agent_id: z.coerce.number().int().min(0).optional(),
-    archived: z.coerce.boolean().optional(),
+    // 查询参数恒为字符串：z.coerce.boolean() 会把 'false' 判真（语义反转）→ 显式映射 true/false
+    archived: z
+      .union([z.boolean(), z.enum(['true', 'false'])])
+      .optional()
+      .transform((v) => (v === true || v === 'true' ? true : v === false || v === 'false' ? false : undefined)),
     limit: z.coerce.number().int().min(1).max(200).optional(),
   })
   .strict();
@@ -347,6 +351,20 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     const row = repo.getTaskByPublicId(req.server.db, req.params.publicId);
     if (row) wsHub.dispatchProject(row.project_id);
     return { ok: true };
+  });
+
+  /** 归档（看板治理）：仅终止态任务可归档；409 not_terminal / already_archived */
+  app.post<{ Params: { publicId: string } }>('/api/tasks/:publicId/archive', { preHandler: pre }, (req, reply) => {
+    const res = taskService.archiveTask(req.server.db, req.params.publicId, req.user!.id);
+    if (!res.ok) return reply.code(res.code === 'not_found' ? 404 : 409).send({ error: res.code });
+    return { task: res.task };
+  });
+
+  /** 解档（重新放入看板）：清 archived_at，状态保持；409 not_archived */
+  app.post<{ Params: { publicId: string } }>('/api/tasks/:publicId/unarchive', { preHandler: pre }, (req, reply) => {
+    const res = taskService.unarchiveTask(req.server.db, req.params.publicId, req.user!.id);
+    if (!res.ok) return reply.code(res.code === 'not_found' ? 404 : 409).send({ error: res.code });
+    return { task: res.task };
   });
 
   app.post<{ Params: { publicId: string }; Body: unknown }>('/api/tasks/:publicId/followup', { preHandler: pre }, async (req, reply) => {

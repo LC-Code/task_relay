@@ -18,6 +18,7 @@ describe('SideNav 侧边导航', () => {
     renderNav();
     const nav = screen.getByTestId('sidenav');
     expect(within(nav).getByTestId('nav-board')).toBeInTheDocument();
+    expect(within(nav).getByTestId('nav-archive')).toBeInTheDocument();
     expect(within(nav).getByTestId('nav-agents')).toBeInTheDocument();
     expect(within(nav).getByTestId('nav-projects')).toBeInTheDocument();
     expect(within(nav).getByTestId('nav-schedules')).toBeInTheDocument();

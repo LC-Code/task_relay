@@ -319,6 +319,37 @@ export function requeueTask(db: Database.Database, publicId: string, userId: num
   return { ok: true };
 }
 
+/**
+ * 归档（看板治理）：终止态任务（done/failed/cancelled）→ 归档区（archived_at 时间戳）。
+ * 归档与执行状态正交——状态机零改动（TASK_TRANSITIONS 不动）；interrupted 非终止态不可归档。
+ * 已归档再归档 → already_archived（幂等拒绝，避免覆盖首次归档时间）。
+ */
+export function archiveTask(db: Database.Database, publicId: string, userId: number): ServiceResult<{ task: TaskRow }> {
+  const task = byPublicId(db, publicId, userId);
+  if (!task) return { ok: false, code: 'not_found' };
+  if (!isTerminal(task.status as TaskStatus)) return { ok: false, code: 'not_terminal' };
+  if (task.archived_at !== null) return { ok: false, code: 'already_archived' };
+  db.prepare('UPDATE tasks SET archived_at = ? WHERE id = ? AND user_id = ? AND archived_at IS NULL').run(
+    new Date().toISOString(),
+    task.id,
+    userId,
+  );
+  const updated = getTask(db, task.id, userId);
+  if (!updated) return { ok: false, code: 'not_found' };
+  return { ok: true, task: updated };
+}
+
+/** 解档（重新放入看板）：清 archived_at，状态保持原样（终态任务回板后可接续/复核）。 */
+export function unarchiveTask(db: Database.Database, publicId: string, userId: number): ServiceResult<{ task: TaskRow }> {
+  const task = byPublicId(db, publicId, userId);
+  if (!task) return { ok: false, code: 'not_found' };
+  if (task.archived_at === null) return { ok: false, code: 'not_archived' };
+  db.prepare('UPDATE tasks SET archived_at = NULL WHERE id = ? AND user_id = ?').run(task.id, userId);
+  const updated = getTask(db, task.id, userId);
+  if (!updated) return { ok: false, code: 'not_found' };
+  return { ok: true, task: updated };
+}
+
 /** 事件补传游标（Web after_seq / Agent 重放共用） */
 export function listEventsAfter(db: Database.Database, publicId: string, afterSeq: number) {
   const task = getTaskByPublicId(db, publicId);
