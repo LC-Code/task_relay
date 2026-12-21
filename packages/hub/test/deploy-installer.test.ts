@@ -16,6 +16,8 @@ import {
   materializeEnvFile,
   writeEnvFile,
   writeSettingsObject,
+  installRootFor,
+  parseSha256Line,
 } from '../../../deploy/agent-install.mjs';
 
 describe('agent-install.mjs', () => {
@@ -131,5 +133,42 @@ describe('agent-install.mjs', () => {
     expect(c).toContain('schtasks /create /tn TaskRelayAgent');
     expect(c).toContain('/sc onlogon');
     expect(c).toContain('C:\\tr\\dist\\cli.js');
+  });
+});
+
+describe('agent-install.mjs --upgrade（幂等升级模式，docs/agent-upgrade.md §10 入口 A）', () => {
+  it('--upgrade 布尔旗标：仅需 --src + --token（hub/project/workdir 不适用——配置保留）', () => {
+    const a = parseArgs(['--upgrade', '--src', 'http://h:8081', '--token', 'tr_x']);
+    expect(a.upgrade).toBe(true);
+    expect(a.src).toBe('http://h:8081');
+    expect(a.token).toBe('tr_x');
+    // 缺 --src → UsageError（tarball 下载源必需）
+    expect(() => parseArgs(['--upgrade', '--token', 'tr_x'])).toThrow(UsageError);
+    // 旗标可叠加（project-id 数值化不受影响）
+    const d = parseArgs(['--upgrade', '--src', 'http://h', '--token', 'tr_x', '--project-id', '2']);
+    expect(d.upgrade).toBe(true);
+    expect(d.projectId).toBe(2);
+  });
+
+  it('缺省安装模式 upgrade=false（向后兼容）', () => {
+    const a = parseArgs(['--hub', 'ws://h', '--token', 'tr_x', '--project-id', '1', '--workdir', '/w']);
+    expect(a.upgrade).toBe(false);
+  });
+
+  it('installRootFor：Linux+root → /opt/taskrelay-agent；其余 → <home>/.taskrelay-agent（与安装模式同构）', () => {
+    expect(installRootFor({ platform: 'linux', isRoot: true, home: '/root' })).toBe('/opt/taskrelay-agent');
+    expect(installRootFor({ platform: 'linux', isRoot: false, home: '/home/u' })).toBe('/home/u/.taskrelay-agent');
+    expect(installRootFor({ platform: 'darwin', isRoot: false, home: '/Users/u' })).toBe('/Users/u/.taskrelay-agent');
+    expect(installRootFor({ platform: 'win32', isRoot: false, home: '/Users/u' })).toBe('/Users/u/.taskrelay-agent');
+  });
+
+  it('parseSha256Line：sha256sum 输出行取首字段（大小写归一；畸形 → 空串拒校验）', () => {
+    const hex = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+    expect(parseSha256Line(`${hex}  /opt/installer/agent-src.tgz\n`)).toBe(hex);
+    expect(parseSha256Line(` ${hex.toUpperCase()}\n`)).toBe(hex);
+    expect(parseSha256Line(hex)).toBe(hex);
+    expect(parseSha256Line('garbage')).toBe('');
+    expect(parseSha256Line('')).toBe('');
+    expect(parseSha256Line(undefined)).toBe('');
   });
 });

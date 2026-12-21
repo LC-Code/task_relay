@@ -576,12 +576,16 @@ describe('AgentsPage', () => {
       socketFactory: (url) => new MockWebSocket(url) as unknown as WebSocket,
       backoffBaseMs: 5,
     });
-    fakeApi(
-      routeTable({
-        'GET /api/projects': { body: { projects: [project({ id: 1 })] } },
-        'GET /api/agents': { body: { agents: [agent({ id: 10, status: 'offline' })] } },
-      }),
-    );
+    // 上线帧会触发列表重取校准（升级重连后版本/徽章随之刷新）——重取按生产语义返回已落库的 online
+    let listCalls = 0;
+    fakeApi((call) => {
+      if (call.path === '/api/agents') {
+        listCalls += 1;
+        return { body: { agents: [agent({ id: 10, status: listCalls === 1 ? 'offline' : 'online' })] } };
+      }
+      if (call.path === '/api/projects') return { body: { projects: [project({ id: 1 })] } };
+      return { body: {} };
+    });
     render(
       <SocketProvider store={store}>
         <AuthProvider client={new ApiClient()}>
@@ -602,7 +606,141 @@ describe('AgentsPage', () => {
     renderAgents(agentsRoutes());
     const row = await screen.findByTestId('agent-row-10');
     const labels = Array.from(row.querySelectorAll('td'), (td) => td.getAttribute('data-label'));
-    expect(labels).toEqual(['名称', 'Key 掩码', '状态', '最近在线', '完成数', '项目', null]);
+    expect(labels).toEqual(['名称', 'Key 掩码', '状态', '版本', '最近在线', '完成数', '项目', null]);
   });
 
+});
+
+describe('Agents 页升级可见性（docs/agent-upgrade.md §4，一期）', () => {
+  function upgRoutes(agents: Array<Parameters<typeof agent>[0]>): FakeHandler {
+    return routeTable({
+      'GET /api/projects': { body: { projects: [project({ id: 1, name: 'proj-a' })] } },
+      'GET /api/agents': { body: { agents: agents.map((a) => agent(a)) } },
+      'GET /api/agents/10/token': { body: { token: 'tr_owner_key_9' } },
+    });
+  }
+
+  it('latest：版本列展示版本串 + 「最新」徽章；无升级按钮', async () => {
+    renderAgents(upgRoutes([{ id: 10, version: '0.2.0+a0ff2ca', upgrade_status: 'latest', needs_upgrade: false }]));
+    const row = await screen.findByTestId('agent-row-10');
+    expect(within(row).getByTestId('agent-version-10')).toHaveTextContent('0.2.0+a0ff2ca');
+    expect(within(row).getByTestId('agent-upgrade-badge-10')).toHaveTextContent('最新');
+    expect(screen.queryByTestId('agent-upgrade-10')).toBeNull();
+  });
+
+  it('behind + 在线 → 「落后待升级」徽章 + 升级按钮', async () => {
+    renderAgents(upgRoutes([{ id: 10, version: '0.1.0', status: 'online', upgrade_status: 'behind', needs_upgrade: true }]));
+    const row = await screen.findByTestId('agent-row-10');
+    expect(within(row).getByTestId('agent-upgrade-badge-10')).toHaveTextContent('落后待升级');
+    expect(screen.getByTestId('agent-upgrade-10')).toBeInTheDocument();
+  });
+
+  it('behind + 离线 → 「需手动升级」徽章 + 升级按钮', async () => {
+    renderAgents(upgRoutes([{ id: 10, version: '0.1.0', status: 'offline', upgrade_status: 'behind', needs_upgrade: true }]));
+    const row = await screen.findByTestId('agent-row-10');
+    expect(within(row).getByTestId('agent-upgrade-badge-10')).toHaveTextContent('需手动升级');
+    expect(screen.getByTestId('agent-upgrade-10')).toBeInTheDocument();
+  });
+
+  it('ahead（本地开发版）/ unknown（从未连接）→ 一期不点亮徽章；version 缺失显示 —', async () => {
+    renderAgents(
+      upgRoutes([
+        { id: 10, version: '0.3.0+x1', upgrade_status: 'ahead', needs_upgrade: false },
+        { id: 11, version: null, upgrade_status: 'unknown', needs_upgrade: false },
+      ]),
+    );
+    await screen.findByTestId('agent-row-10');
+    expect(screen.queryByTestId('agent-upgrade-badge-10')).toBeNull();
+    expect(screen.queryByTestId('agent-upgrade-badge-11')).toBeNull();
+    expect(screen.queryByTestId('agent-upgrade-10')).toBeNull();
+    expect(screen.queryByTestId('agent-upgrade-11')).toBeNull();
+    expect(within(screen.getByTestId('agent-row-11')).getByTestId('agent-version-11')).toHaveTextContent('—');
+  });
+
+  it('升级弹窗：组装 --upgrade 幂等升级命令（Key 自动取回带入），复制按钮写入剪贴板', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn(async (_t: string) => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    renderAgents(upgRoutes([{ id: 10, version: '0.1.0', upgrade_status: 'behind', needs_upgrade: true }]));
+    await screen.findByTestId('agent-row-10');
+    await user.click(screen.getByTestId('agent-upgrade-10'));
+    const modal = await screen.findByTestId('agent-upgrade-modal');
+    const pre = within(modal).getByTestId('agent-upgrade-command');
+    await waitFor(() => expect(pre).toHaveTextContent('--token tr_owner_key_9'));
+    expect(pre).toHaveTextContent('--upgrade --src http://localhost:3000');
+    expect(pre).toHaveTextContent('Bearer tr_owner_key_9');
+    await user.click(within(modal).getByTestId('agent-upgrade-copy'));
+    await waitFor(() => expect(writeText).toHaveBeenCalled());
+    expect(writeText.mock.calls[0]?.[0]).toContain('--upgrade');
+    expect(writeText.mock.calls[0]?.[0]).toContain('--token tr_owner_key_9');
+  });
+
+  it('升级弹窗 Key 不可取回（旧行 409）→ 提示手动粘贴，复制按钮禁用直至填入', async () => {
+    const user = userEvent.setup();
+    fakeApi(
+      routeTable({
+        'GET /api/projects': { body: { projects: [project({ id: 1 })] } },
+        'GET /api/agents': { body: { agents: [agent({ id: 10, upgrade_status: 'behind', needs_upgrade: true })] } },
+        'GET /api/agents/10/token': { status: 409, body: { error: 'token_not_recoverable' } },
+      }),
+    );
+    render(
+      <SocketProvider store={null}>
+        <AuthProvider client={new ApiClient()}>
+          <AgentsPage />
+        </AuthProvider>
+      </SocketProvider>,
+    );
+    await screen.findByTestId('agent-row-10');
+    await user.click(screen.getByTestId('agent-upgrade-10'));
+    const modal = await screen.findByTestId('agent-upgrade-modal');
+    expect(modal).toHaveTextContent('无法取回');
+    expect(within(modal).getByTestId('agent-upgrade-copy')).toBeDisabled();
+    await user.type(within(modal).getByTestId('agent-upgrade-key'), 'tr_paste_1');
+    expect(within(modal).getByTestId('agent-upgrade-copy')).toBeEnabled();
+  });
+
+  it('agent 升级重连上线（WS agent.status online 帧）→ 列表重取校准版本/徽章', async () => {
+    const store = new UserSocketStore({
+      fetchTicket: async () => 'tk',
+      socketFactory: (url) => new MockWebSocket(url) as unknown as WebSocket,
+      backoffBaseMs: 5,
+    });
+    let listCalls = 0;
+    fakeApi((call) => {
+      if (call.path === '/api/agents') {
+        listCalls += 1;
+        const first = listCalls === 1;
+        return {
+          body: {
+            agents: [
+              agent({
+                id: 10,
+                version: first ? '0.1.0' : '0.2.0+abc1234',
+                upgrade_status: first ? 'behind' : 'latest',
+                needs_upgrade: first,
+              }),
+            ],
+          },
+        };
+      }
+      if (call.path === '/api/projects') return { body: { projects: [project({ id: 1 })] } };
+      return { body: {} };
+    });
+    render(
+      <SocketProvider store={store}>
+        <AuthProvider client={new ApiClient()}>
+          <AgentsPage />
+        </AuthProvider>
+      </SocketProvider>,
+    );
+    const row = await screen.findByTestId('agent-row-10');
+    expect(within(row).getByTestId('agent-upgrade-badge-10')).toHaveTextContent('落后待升级');
+    store.connect();
+    await vi.waitFor(() => expect(lastSocket()).toBeTruthy());
+    lastSocket().simulateOpen();
+    lastSocket().simulateMessage({ type: 'agent.status', agent_id: '10', status: 'online', last_seen_at: '2026-12-21T00:00:00.000Z' });
+    await waitFor(() => expect(screen.getByTestId('agent-upgrade-badge-10')).toHaveTextContent('最新'));
+    await waitFor(() => expect(screen.getByTestId('agent-version-10')).toHaveTextContent('0.2.0+abc1234'));
+  });
 });

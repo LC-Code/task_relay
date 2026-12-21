@@ -29,6 +29,8 @@ export async function installRoutes(app: FastifyInstance): Promise<void> {
 
   app.get('/install.mjs', { preHandler: preAgent }, serve('agent-install.mjs', 'text/javascript'));
   app.get('/install/agent-src.tgz', { preHandler: preAgent }, serve('agent-src.tgz', 'application/gzip'));
+  // 校验和分发（docs/agent-upgrade.md §10）：安装器 --upgrade 下载 tarball 后 sha256 校验
+  app.get('/install/agent-src.sha256', { preHandler: preAgent }, serve('agent-src.tgz.sha256', 'text/plain'));
 
   // 安装器 src 模式拉取中枢侧 agent 配置（安装即生成 config/env/settings；env/settings 解密下发）
   app.get('/api/agent/install-config', { preHandler: preAgent }, async (req, reply) => {

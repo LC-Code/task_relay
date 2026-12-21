@@ -1,13 +1,13 @@
 {
   "name": "@taskrelay/agent",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "main": "./dist/index.js",
   "bin": {
     "taskrelay-agent": "./dist/cli.js"
   },
   "scripts": {
-    "build": "tsc -b",
+    "build": "tsc -b && node scripts/gen-version.mjs",
     "dev": "tsx watch src/cli.ts",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",

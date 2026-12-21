@@ -47,6 +47,10 @@ export interface Agent {
   status: 'online' | 'offline';
   last_seen_at: string | null;
   version: string | null;
+  /** 升级可见性（docs/agent-upgrade.md §4 一期）：hub 基线比对结果；ahead=本地开发版，unknown=从未连接/基线缺失 */
+  upgrade_status?: 'latest' | 'behind' | 'ahead' | 'unknown';
+  /** needs_upgrade = upgrade_status === 'behind'（落后待升级） */
+  needs_upgrade?: boolean;
   done_count: number;
   created_at: string;
 }

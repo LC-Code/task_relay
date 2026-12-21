@@ -1345,6 +1345,19 @@ input[type='radio'] {
   border: 1px solid var(--border);
   color: var(--text);
 }
+/* Agent 升级状态徽章（docs/agent-upgrade.md §4 一期）：最新/落后待升级/需手动升级 */
+.upgrade-latest {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+.upgrade-behind {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+.upgrade-manual {
+  border-color: var(--danger);
+  color: var(--danger);
+}
 .status-running,
 .status-waiting_confirm {
   border-color: var(--warn);

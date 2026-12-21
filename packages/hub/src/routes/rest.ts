@@ -21,10 +21,11 @@ import type { ArtifactRow, CreateScheduleInput, ScheduleRow } from '../db/types.
 import * as taskService from '../services/task-service.js';
 import { EXEC_REST_DEFAULT, EXEC_REST_MAX, listProjectExecutions } from '../services/execution-history.js';
 import { detectMime, downloadMeta, sanitizeFilename, uploadArtifact } from '../services/artifact-service.js';
-import { isTerminal } from '@taskrelay/shared';
+import { isTerminal, agentUpgradeStatus } from '@taskrelay/shared';
 import type { TaskStatus } from '@taskrelay/shared';
 import { wsHub } from '../ws/gateway.js';
 import { cronMinIntervalOk, cronValid } from '../scheduler/index.js';
+import { loadBaselineVersion } from '../install/version.js';
 
 const SCHEDULE_PER_USER_CAP = 20;
 const ACTIVE_TASK_CAP = 200;
@@ -186,9 +187,17 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
   });
 
   /* ---------- agents ---------- */
-  app.get('/api/agents', { preHandler: pre }, (req) => ({
-    agents: repo.listAgents(req.server.db, req.user!.id).map((a) => ({ ...a, token_hash: undefined, token_enc: undefined })),
-  }));
+  // 升级可见性一期（docs/agent-upgrade.md §3/§4）：基线 = 自己下发 tarball 的 VERSION；
+  // 每行输出 upgrade_status（latest/behind/ahead/unknown）+ needs_upgrade 标记（behind 即 true）。
+  app.get('/api/agents', { preHandler: pre }, (req) => {
+    const baseline = loadBaselineVersion();
+    return {
+      agents: repo.listAgents(req.server.db, req.user!.id).map((a) => {
+        const upgrade_status = agentUpgradeStatus(a.version, baseline);
+        return { ...a, token_hash: undefined, token_enc: undefined, upgrade_status, needs_upgrade: upgrade_status === 'behind' };
+      }),
+    };
+  });
 
   app.post('/api/agents', { preHandler: pre }, async (req, reply) => {
     const parsed = AgentCreateSchema.safeParse(req.body);

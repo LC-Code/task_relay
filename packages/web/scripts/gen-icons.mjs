@@ -21,6 +21,7 @@ const ICONS = [
   'check',
   'check-check',
   'chevron-down',
+  'circle-arrow-up',
   'circle-check',
   'circle-x',
   'clock',

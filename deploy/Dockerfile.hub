@@ -1,6 +1,9 @@
 # TaskRelay Hub 镜像（多阶段：builder 编译 TS + 原生模块，runtime 精简）
 FROM node:24-bookworm-slim AS builder
 WORKDIR /app
+# 构建期版本注入（docs/agent-upgrade.md §3）：git 短 SHA → agent dist/version.json；发布命令传 --build-arg BUILD_SHA
+ARG BUILD_SHA
+ENV BUILD_SHA=${BUILD_SHA}
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json ./
 COPY packages/shared/package.json packages/shared/
@@ -22,6 +25,8 @@ COPY --from=builder /app/packages/shared/dist ./packages/shared/dist
 COPY --from=builder /app/packages/shared/package.json ./packages/shared/
 COPY --from=builder /app/packages/hub/dist ./packages/hub/dist
 COPY --from=builder /app/packages/hub/package.json ./packages/hub/
+# 构建期版本信息（gen-version.mjs 产物）：VERSION 文件同源生成（tarball 内 + /opt/installer 基线）
+COPY --from=builder /app/packages/agent/dist/version.json /tmp/version.json
 # ---- 安装产物分发（Agent 接入下发链路）：/install.sh 与 /install/agent-src.tgz，agent token 鉴权 ----
 # tarball 含四 workspace package.json（npm ci 一致性）+ agent/shared 构建产物（目标机免编译）+ systemd 模板
 COPY package.json package-lock.json /tmp/stage/
@@ -33,7 +38,14 @@ COPY --from=builder /app/packages/agent/dist /tmp/stage/packages/agent/dist/
 COPY --from=builder /app/packages/hub/package.json /tmp/stage/packages/hub/
 COPY --from=builder /app/packages/shared/package.json /tmp/stage/packages/shared/
 COPY --from=builder /app/packages/shared/dist /tmp/stage/packages/shared/dist/
-RUN mkdir -p /opt/installer && tar -czf /opt/installer/agent-src.tgz -C /tmp/stage . && rm -rf /tmp/stage
+# VERSION 文件（= agent 包版本 [+BUILD_SHA]）：tarball 内置 + /opt/installer/VERSION（hub 升级基线）；
+# sha256 供安装器 --upgrade 校验（docs/agent-upgrade.md §3/§10）
+RUN node -p "const v=require('/tmp/version.json'); process.stdout.write(v.sha ? v.version+'+'+v.sha : v.version)" > /tmp/stage/VERSION \
+ && mkdir -p /opt/installer \
+ && tar -czf /opt/installer/agent-src.tgz -C /tmp/stage . \
+ && cp /tmp/stage/VERSION /opt/installer/VERSION \
+ && sha256sum /opt/installer/agent-src.tgz > /opt/installer/agent-src.tgz.sha256 \
+ && rm -rf /tmp/stage /tmp/version.json
 
 RUN mkdir -p /data && chown -R node:node /data
 USER node

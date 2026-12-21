@@ -98,10 +98,12 @@
       HttpOnly Cookie+SameSite/Secure+CSRF；Postgres/S3；多租户
 
 ## Agent 升级通道与取消回滚（设计定稿 2026-12-22，详见 docs/agent-upgrade.md）
-- [ ] 一期 — 版本可见性 + 手动升级：版本构建注入（x.y.z+SHA，弃硬编码 0.1.0）+ tarball/镜像 VERSION +
-      AgentsPage 版本列与状态徽章（最新/落后/升级中/等待任务/失败/本地开发版/需手动）+
-      幂等安装器（--upgrade：保留 confDir/原子 dist 换/dist.old/lockfile 检测/三平台重启）+
-      手动升级指令 UI + 发布 runbook「agent 代码变更必 bump 版本」纪律（脚本自检警告）
+- [x] 一期 — 版本可见性 + 手动升级（2026-12-22 落地，T-49）：版本构建注入（x.y.z+SHA，弃硬编码 0.1.0；
+      BUILD_SHA → dist/version.json）+ tarball/镜像 VERSION（hub 基线 = 下发 tarball 的 VERSION）+
+      AgentsPage 版本列与状态徽章（一期点亮：最新/落后待升级/需手动升级；其余状态二期接入）+
+      幂等安装器 --upgrade（保留 confDir/原子 dist 换/dist.old/lockfile 检测/三平台重启；核心 = packages/agent/src/upgrade.ts 二期推送复用）+
+      手动升级指令 UI（复用 install-config 取回流程）+ 发布 runbook「agent 代码变更必 bump 版本」纪律
+      （deploy/release-check.mjs 脚本自检警告，agent 包版本 0.1.0 → 0.2.0）
 - [ ] 二期 — 回滚核心模块 + 看板取消并回滚 + 推送升级闭环：基线树恢复 + 已推送提交 revert（绝不改写历史）+
       线程事件上报；看板/详情取消确认框回滚复选框（仅 running/waiting_confirm，cancel 帧 rollback 标志
       shared 先行，无 caps 隐藏）；hello caps + upgrade/accepted/deferred/done/failed 帧（§6 穷举同步）+

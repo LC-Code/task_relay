@@ -10,9 +10,37 @@ import { Select } from '../components/Select';
 import { TokenReveal } from '../components/TokenReveal';
 import { AgentConnectModal } from '../components/AgentConnectModal';
 import { AgentEditModal } from '../components/AgentEditModal';
+import { AgentUpgradeModal } from '../components/AgentUpgradeModal';
 import { PROMPT_TEMPLATE } from '../connectPrompt';
 import { useCopyFeedback } from '../clipboard';
 import type { Agent, Project } from '../api/types';
+
+/**
+ * 升级状态徽章（docs/agent-upgrade.md §4，一期点亮三种）：
+ * latest → 最新；behind + 在线 → 落后待升级；behind + 离线 → 需手动升级（离线收不到任何下发，只能手动）。
+ * ahead（本地开发版）/ unknown（从未连接/基线缺失）一期不点亮（二期接入更多状态）。
+ */
+function UpgradeBadge({ agent }: { agent: Agent }): ReactElement | null {
+  if (agent.upgrade_status === 'behind') {
+    const manual = agent.status !== 'online';
+    return (
+      <span
+        className={`status-badge ${manual ? 'upgrade-manual' : 'upgrade-behind'}`}
+        data-testid={`agent-upgrade-badge-${agent.id}`}
+      >
+        {manual ? '需手动升级' : '落后待升级'}
+      </span>
+    );
+  }
+  if (agent.upgrade_status === 'latest') {
+    return (
+      <span className="status-badge upgrade-latest" data-testid={`agent-upgrade-badge-${agent.id}`}>
+        最新
+      </span>
+    );
+  }
+  return null;
+}
 
 /** 接入指导 Linux 列安装命令（跨平台 node 安装器；占位符需手填，按 agent 自动组装请用行内「接入」弹窗） */
 const GUIDE_COMMAND = [
@@ -52,6 +80,7 @@ export function AgentsPage(): ReactElement {
   const [resetTarget, setResetTarget] = useState<Agent | null>(null);
   const [connectTarget, setConnectTarget] = useState<Agent | null>(null);
   const [editTarget, setEditTarget] = useState<Agent | null>(null);
+  const [upgradeTarget, setUpgradeTarget] = useState<Agent | null>(null);
   const [lastRevealed, setLastRevealed] = useState<{ id: number; token: string } | null>(null);
   const { state: guideCopyState, run: runGuideCopy } = useCopyFeedback();
   const { state: macCopyState, run: runMacCopy } = useCopyFeedback();
@@ -74,7 +103,8 @@ export function AgentsPage(): ReactElement {
     load();
   }, [load]);
 
-  // 在线状态实时推送（agent.status 帧）+ 重连全量校准，免手动刷新
+  // 在线状态实时推送（agent.status 帧）+ 重连全量校准，免手动刷新；
+  // 上线帧同时触发列表重取——agent 升级重连后 hello 已落库新版本，徽章/版本列随之校准
   useEffect(() => {
     if (!store) return;
     const offFrame = store.onFrame((frame) => {
@@ -85,6 +115,7 @@ export function AgentsPage(): ReactElement {
           String(a.id) === String(f.agent_id) ? { ...a, status: f.status, last_seen_at: f.last_seen_at ?? a.last_seen_at } : a,
         ),
       );
+      if (f.status === 'online') load();
     });
     const offReconnect = store.onReconnect(load);
     return () => {
@@ -163,6 +194,8 @@ export function AgentsPage(): ReactElement {
       <p className="page-desc" data-testid="agents-page-desc">
         Agent = 目标机上的常驻执行进程（无头运行 Claude Code）。创建后按下方接入指导安装到目标机，状态变「在线」即可派发任务；
         Key 掩码为凭证掩码（明文仅创建/重置时展示一次），完成数为累计成功执行的任务数。
+        版本列 = Agent 上报的自身版本（x.y.z+构建SHA）与徽章：「最新」= 与 Hub 基线一致；「落后待升级」/「需手动升级」= 版本落后，
+        行内「升级」按钮可复制幂等升级命令到目标机执行（配置保留、旧代码可回滚、服务自动重启）。
       </p>
 
       {error ? (
@@ -225,6 +258,7 @@ export function AgentsPage(): ReactElement {
             <th>名称</th>
             <th>Key 掩码</th>
             <th>状态</th>
+            <th>版本</th>
             <th>最近在线</th>
             <th>完成数</th>
             <th>项目</th>
@@ -243,6 +277,9 @@ export function AgentsPage(): ReactElement {
                 </button>
               </td>
               <td data-label="状态">{a.status === 'online' ? '在线' : '离线'}</td>
+              <td data-label="版本">
+                <code data-testid={`agent-version-${a.id}`}>{a.version ?? '—'}</code> <UpgradeBadge agent={a} />
+              </td>
               <td data-label="最近在线">{formatDateTime(a.last_seen_at)}</td>
               <td data-label="完成数">{a.done_count}</td>
               <td data-label="项目">{projects.find((p) => p.id === a.project_id)?.name ?? `project#${a.project_id}`}</td>
@@ -255,6 +292,14 @@ export function AgentsPage(): ReactElement {
                   <Icon name="plug" />
                   接入
                 </button>{' '}
+                {a.upgrade_status === 'behind' ? (
+                  <>
+                    <button type="button" data-testid={`agent-upgrade-${a.id}`} onClick={() => setUpgradeTarget(a)}>
+                      <Icon name="circle-arrow-up" />
+                      升级
+                    </button>{' '}
+                  </>
+                ) : null}
                 <button type="button" data-testid={`agent-delete-${a.id}`} onClick={() => setDeleteTarget(a)}>
                   <Icon name="trash-2" />
                   删除
@@ -435,6 +480,8 @@ export function AgentsPage(): ReactElement {
           onClose={() => setConnectTarget(null)}
         />
       ) : null}
+
+      {upgradeTarget ? <AgentUpgradeModal agent={upgradeTarget} onClose={() => setUpgradeTarget(null)} /> : null}
 
       {deleteTarget ? (
         <Modal testId="agent-delete-confirm" title={`删除 Agent「${deleteTarget.name}」`} onClose={() => setDeleteTarget(null)}>

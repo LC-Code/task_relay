@@ -22,19 +22,33 @@
 
 前置：发布机 docker `daemon.json` 的 `insecure-registries` 含 `47.94.48.220:5000`（WSL 已配置）。
 
+**Agent 版本 bump 纪律（docs/agent-upgrade.md §3，发版必守）**：凡本次发版改动
+`packages/agent` 或 `packages/shared` 代码，必须 bump `packages/agent/package.json` 版本（semver，
+如 0.2.0 → 0.3.0）。版本在构建期注入（`BUILD_SHA` → agent `dist/version.json`，展示形态 `x.y.z+sha`），
+tarball 内置 VERSION 文件，**hub 升级基线 = 自己下发 tarball 的 VERSION**——不 bump 则无法判定哪些
+agent 落后（Agents 页徽章失准）。发布前跑自检脚本（一期仅警告不阻断）：
+
 ```bash
 cd /home/lc/workspace/taskRelay
-VER=$(node -p "require('./package.json').version")   # 当前 0.1.0
+node deploy/release-check.mjs        # diff 触及 agent/shared 且版本未 bump → WARN（可传基线 ref 参数）
+
+VER=$(node -p "require('./package.json').version")
+SHA=$(git rev-parse --short HEAD)     # 构建期版本注入：镜像内 agent VERSION = agent 包版本+此 SHA
 
 docker build -f deploy/Dockerfile.allinone \
+  --build-arg BUILD_SHA="$SHA" \
   -t 47.94.48.220:5000/taskrelay:latest \
   -t 47.94.48.220:5000/taskrelay:$VER .
 
 docker push 47.94.48.220:5000/taskrelay:latest
 docker push 47.94.48.220:5000/taskrelay:$VER
+
+# 发布后打 tag（下次 release-check 的基线；可选但建议）
+git tag release-$VER && git push origin release-$VER
 ```
 
-注：`.dockerignore` 已排除 node_modules/.git 等，构建上下文仅数 MB。
+注：`.dockerignore` 已排除 node_modules/.git 等，构建上下文仅数 MB——容器内无仓库历史，
+**不传 `--build-arg BUILD_SHA` 时 VERSION 退化为纯 `x.y.z`**（不影响比较语义，仅缺排查用 SHA）。
 镜像包含未提交改动时以工作区为准——发布前建议先提交（发布镜像应可溯源）。
 
 ## 3. 服务器端部署（47.94.48.220，已部署 2026-12-21）

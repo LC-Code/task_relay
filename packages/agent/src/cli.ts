@@ -22,6 +22,7 @@ import { normalizeHub } from './hub-url.js';
 import { materializeClaudeSettings } from './claude-settings.js';
 import { loadEnvFile } from './env-file.js';
 import { ActiveStateStore, type ActiveTaskState } from './active-state.js';
+import { readAgentVersion } from './version.js';
 
 async function main(): Promise<void> {
   const cfgPath = process.argv[2] ?? `${process.env.HOME ?? ''}/.taskrelay/config.json`;
@@ -154,7 +155,8 @@ async function main(): Promise<void> {
       getHello: () => ({
         protocol: 1,
         hostname: hostname(),
-        version: '0.1.0',
+        // 版本真实化（docs/agent-upgrade.md §3）：构建期注入 dist/version.json（x.y.z[+sha]），弃硬编码
+        version: readAgentVersion(),
         project_id: cfg.project_id,
         allowed_workdirs: cfg.allowed_workdirs,
         max_concurrency: cfg.max_concurrency,
