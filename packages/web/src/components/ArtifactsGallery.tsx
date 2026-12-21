@@ -17,6 +17,16 @@ const SWIPE_STEP_PX = 50;
 const TOUCH_SLOP_PX = 10;
 const CLICK_SUPPRESS_WINDOW_MS = 700;
 
+/**
+ * 灯箱滑动过渡状态：dir = 翻页方向（1 正向/下一张、-1 反向/上一张）；
+ * seq = 递增序号，强制 ghost 层换 key 重挂载以重播动画；0 = 本次打开尚未翻过页（首图无过渡）。
+ */
+interface SlideState {
+  dir: 1 | -1;
+  seq: number;
+}
+const INITIAL_SLIDE: SlideState = { dir: 1, seq: 0 };
+
 export interface ArtifactsGalleryProps {
   artifacts: Artifact[];
   client: ApiClient;
@@ -37,6 +47,9 @@ export function isInlineArtifact(a: Artifact): boolean {
 export function ArtifactsGallery({ artifacts, client, title = '附件', testId = 'artifacts-gallery' }: ArtifactsGalleryProps): ReactElement {
   const [urls, setUrls] = useState<Record<number, string>>({});
   const [lightboxId, setLightboxId] = useState<number | null>(null);
+  // 滑动过渡：slide = 方向+序号；ghost = 滑出中的上一张（animationend 后移除）
+  const [slide, setSlide] = useState<SlideState>(INITIAL_SLIDE);
+  const [ghost, setGhost] = useState<{ id: number; dir: 1 | -1; seq: number } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -63,6 +76,11 @@ export function ArtifactsGallery({ artifacts, client, title = '附件', testId =
 
   const step = (delta: number): void => {
     if (current === null || navigable.length < 2) return;
+    const dir: 1 | -1 = delta > 0 ? 1 : -1;
+    const seq = slide.seq + 1;
+    // 滑动过渡：上一张转为 ghost 层向反方向滑出淡出，新图同向滑入（方向随滚轮/滑动/按键）
+    setGhost({ id: current.id, dir, seq });
+    setSlide({ dir, seq });
     const next = (currentIndex + delta + navigable.length) % navigable.length;
     setLightboxId(navigable[next].id);
   };
@@ -71,6 +89,14 @@ export function ArtifactsGallery({ artifacts, client, title = '附件', testId =
   useEffect(() => {
     if (lightboxId !== null && current === null) setLightboxId(null);
   }, [lightboxId, current]);
+
+  // 灯箱关闭 → 滑动过渡状态复位（无残留 ghost；再次打开时首图不带滑入动画）
+  useEffect(() => {
+    if (lightboxId === null) {
+      setGhost(null);
+      setSlide(INITIAL_SLIDE);
+    }
+  }, [lightboxId]);
 
   // 打开时焦点移入 dialog：键盘翻页/关闭事件只作用于灯箱自身，不劫持背景输入
   const lightboxRef = useRef<HTMLDivElement>(null);
@@ -218,7 +244,27 @@ export function ArtifactsGallery({ artifacts, client, title = '附件', testId =
                 ‹
               </button>
             ) : null}
-            <img role="img" src={urls[current.id] as string} alt={current.filename} />
+            <div className="lightbox-frame">
+              {ghost !== null && urls[ghost.id] !== undefined ? (
+                <img
+                  key={`ghost-${ghost.seq}`}
+                  data-testid="lightbox-ghost"
+                  className={`lightbox-ghost lightbox-ghost-out-${ghost.dir === 1 ? 'next' : 'prev'}`}
+                  src={urls[ghost.id] as string}
+                  alt=""
+                  aria-hidden="true"
+                  onAnimationEnd={() => setGhost(null)}
+                />
+              ) : null}
+              <img
+                key={current.id}
+                data-testid="lightbox-current"
+                className={slide.seq === 0 ? undefined : `lightbox-enter-${slide.dir === 1 ? 'next' : 'prev'}`}
+                role="img"
+                src={urls[current.id] as string}
+                alt={current.filename}
+              />
+            </div>
             {navigable.length > 1 ? (
               <button
                 type="button"

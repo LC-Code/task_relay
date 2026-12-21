@@ -1047,6 +1047,8 @@ input[type='radio'] {
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
+  /* 滑动过渡期间图片位移可能超出视口 → 裁剪防横向滚动条 */
+  overflow: hidden;
 }
 .lightbox img {
   /* 预留双侧箭头空间（约 160px），避免窄视口下 stage 横向溢出 */
@@ -1057,6 +1059,89 @@ input[type='radio'] {
   display: flex;
   align-items: center;
   gap: 12px;
+}
+/* 图片容器：ghost 层绝对定位居中对齐当前图盒（尺寸同受 .lightbox img max-* 约束） */
+.lightbox-frame {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.lightbox-frame img {
+  display: block;
+}
+.lightbox-ghost {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  pointer-events: none;
+}
+
+/* 滑动过渡：上一张向翻页反方向滑出淡出、新图滑入淡入（~280ms 缓出，替代生硬瞬时切换） */
+@keyframes lightbox-slide-in-next {
+  from {
+    transform: translateX(40%);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+@keyframes lightbox-slide-in-prev {
+  from {
+    transform: translateX(-40%);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+@keyframes lightbox-slide-out-next {
+  from {
+    transform: translateX(0);
+    opacity: 1;
+  }
+  to {
+    transform: translateX(-40%);
+    opacity: 0;
+  }
+}
+@keyframes lightbox-slide-out-prev {
+  from {
+    transform: translateX(0);
+    opacity: 1;
+  }
+  to {
+    transform: translateX(40%);
+    opacity: 0;
+  }
+}
+.lightbox-enter-next {
+  animation: lightbox-slide-in-next 280ms cubic-bezier(0.25, 0.8, 0.35, 1) both;
+}
+.lightbox-enter-prev {
+  animation: lightbox-slide-in-prev 280ms cubic-bezier(0.25, 0.8, 0.35, 1) both;
+}
+.lightbox-ghost-out-next {
+  animation: lightbox-slide-out-next 280ms cubic-bezier(0.25, 0.8, 0.35, 1) both;
+}
+.lightbox-ghost-out-prev {
+  animation: lightbox-slide-out-prev 280ms cubic-bezier(0.25, 0.8, 0.35, 1) both;
+}
+
+/* 尊重系统「减弱动态效果」偏好：无滑动过渡（ghost 直接隐藏，等价瞬时切换） */
+@media (prefers-reduced-motion: reduce) {
+  .lightbox-enter-next,
+  .lightbox-enter-prev,
+  .lightbox-ghost-out-next,
+  .lightbox-ghost-out-prev {
+    animation: none;
+  }
+  .lightbox-ghost {
+    display: none;
+  }
 }
 .lightbox-arrow {
   font-size: 40px;

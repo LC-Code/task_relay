@@ -193,6 +193,81 @@ describe('ArtifactsGallery 灯箱翻页', () => {
     expect(screen.getByTestId('lightbox')).toBeTruthy();
   });
 
+  it('正向翻页滑动过渡：ghost 向左滑出、新图自右滑入，animation 结束后 ghost 移除', async () => {
+    const user = userEvent.setup();
+    renderGallery([
+      artifact({ id: 21, filename: 'a.png' }),
+      artifact({ id: 22, filename: 'b.png' }),
+      artifact({ id: 23, filename: 'c.png' }),
+    ]);
+    const lightbox = await openLightboxAt('a.png');
+    // 首次打开无过渡 ghost
+    expect(within(lightbox).queryByTestId('lightbox-ghost')).toBeNull();
+
+    await user.click(within(lightbox).getByTestId('lightbox-next'));
+    const ghost = within(lightbox).getByTestId('lightbox-ghost');
+    expect(ghost).toHaveClass('lightbox-ghost-out-next');
+    expect(ghost).toHaveAttribute('aria-hidden', 'true');
+    const current = within(lightbox).getByTestId('lightbox-current');
+    expect(current).toHaveClass('lightbox-enter-next');
+    expect(current).toHaveAttribute('alt', 'b.png');
+
+    // 滑出动画结束 → ghost 层移除（不残留遮挡）
+    fireEvent.animationEnd(ghost);
+    expect(within(lightbox).queryByTestId('lightbox-ghost')).toBeNull();
+  });
+
+  it('反向翻页滑动方向相反：ghost 向右滑出、新图自左滑入', async () => {
+    const user = userEvent.setup();
+    renderGallery([
+      artifact({ id: 24, filename: 'a.png' }),
+      artifact({ id: 25, filename: 'b.png' }),
+    ]);
+    const lightbox = await openLightboxAt('a.png');
+    await user.click(within(lightbox).getByTestId('lightbox-next'));
+    await user.click(within(lightbox).getByTestId('lightbox-prev'));
+    expect(within(lightbox).getByTestId('lightbox-ghost')).toHaveClass('lightbox-ghost-out-prev');
+    expect(within(lightbox).getByTestId('lightbox-current')).toHaveClass('lightbox-enter-prev');
+    expect(within(lightbox).getByTestId('lightbox-current')).toHaveAttribute('alt', 'a.png');
+  });
+
+  it('滚轮与触摸滑动翻页同样触发滑动过渡（方向随滚动/滑动方向）', async () => {
+    renderGallery([
+      artifact({ id: 26, filename: 'a.png' }),
+      artifact({ id: 27, filename: 'b.png' }),
+    ]);
+    const lightbox = await openLightboxAt('a.png');
+
+    // 滚轮下滑 → 下一张：正向过渡
+    fireEvent.wheel(lightbox, { deltaY: 120 });
+    expect(within(lightbox).getByTestId('lightbox-ghost')).toHaveClass('lightbox-ghost-out-next');
+    expect(within(lightbox).getByTestId('lightbox-current')).toHaveClass('lightbox-enter-next');
+
+    // 右滑（dx>0）→ 上一张：反向过渡
+    fireTouch(lightbox, 'touchstart', 100, 200);
+    fireTouch(lightbox, 'touchend', 320, 210);
+    expect(within(lightbox).getByTestId('lightbox-ghost')).toHaveClass('lightbox-ghost-out-prev');
+    expect(within(lightbox).getByTestId('lightbox-current')).toHaveClass('lightbox-enter-prev');
+  });
+
+  it('关闭再打开灯箱 → 滑动状态复位：无残留 ghost、首图不带滑入动画', async () => {
+    const user = userEvent.setup();
+    renderGallery([
+      artifact({ id: 28, filename: 'a.png' }),
+      artifact({ id: 29, filename: 'b.png' }),
+    ]);
+    const lightbox = await openLightboxAt('a.png');
+    await user.click(within(lightbox).getByTestId('lightbox-next'));
+    expect(within(lightbox).getByTestId('lightbox-ghost')).toBeTruthy();
+
+    await user.keyboard('{Escape}');
+    const reopened = await openLightboxAt('a.png');
+    expect(within(reopened).queryByTestId('lightbox-ghost')).toBeNull();
+    const current = within(reopened).getByTestId('lightbox-current');
+    expect(current).not.toHaveClass('lightbox-enter-next');
+    expect(current).not.toHaveClass('lightbox-enter-prev');
+  });
+
   it('非 inline 产物（pdf）不参与翻页', async () => {
     const user = userEvent.setup();
     renderGallery([
