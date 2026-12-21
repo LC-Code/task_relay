@@ -22,9 +22,11 @@ const NEW_PASSWORD_MAX = 128;
 
 /**
  * 用户面板（T-39 侧栏底部用户区点击展开）：基本信息 + 登录状态 + 修改密码。
+ * T-42：改密表单默认收起（仅留入口按钮），避免密码输入框在用户信息界面明晃晃常驻。
  * 改密成功即旧会话失效 → 成功态只留「重新登录」，不再回表单。
  */
 export function UserPanel({ user, wsStatus, client, onClose, onLogout }: UserPanelProps): ReactElement {
+  const [pwOpen, setPwOpen] = useState(false);
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -93,11 +95,20 @@ export function UserPanel({ user, wsStatus, client, onClose, onLogout }: UserPan
       </section>
 
       <section className="user-panel-section" aria-label="修改密码">
-        <h4>
+        <button
+          type="button"
+          className="pw-toggle"
+          data-testid="password-toggle"
+          aria-expanded={pwOpen}
+          onClick={() => setPwOpen((v) => !v)}
+        >
           <Icon name="key-round" />
           修改密码
-        </h4>
-        {done ? (
+          <span className={pwOpen ? 'pw-chevron open' : 'pw-chevron'}>
+            <Icon name="chevron-down" size={12} />
+          </span>
+        </button>
+        {pwOpen && (done ? (
           <div className="password-done" data-testid="password-success">
             <p className="hint">密码已修改，为安全起见全部旧会话已失效，请重新登录。</p>
             <button type="button" data-testid="password-relogin" onClick={onLogout}>
@@ -150,7 +161,7 @@ export function UserPanel({ user, wsStatus, client, onClose, onLogout }: UserPan
               修改密码
             </button>
           </form>
-        )}
+        ))}
       </section>
     </Modal>
   );

@@ -40,12 +40,18 @@ function renderWith(ui: ReactElement) {
   );
 }
 
+// T-42：Modal 门控到 document.body 后，模态内内容不在 render container 作用域内，
+// 说明文字检索统一以 ownerDocument.body 为根（每测试单组件渲染，作用域仍等价于单组件）。
+function searchRoot(container: HTMLElement): HTMLElement {
+  return container.ownerDocument.body;
+}
+
 function hintIncludes(container: HTMLElement, keyword: string, selector = '.field-hint'): boolean {
-  return Array.from(container.querySelectorAll(selector)).some((el) => (el.textContent ?? '').includes(keyword));
+  return Array.from(searchRoot(container).querySelectorAll(selector)).some((el) => (el.textContent ?? '').includes(keyword));
 }
 
 function countHints(container: HTMLElement, selector = '.field-hint'): number {
-  return container.querySelectorAll(selector).length;
+  return searchRoot(container).querySelectorAll(selector).length;
 }
 
 const NOT_FOUND = () => ({ status: 404, body: { error: 'not_found' } });
@@ -273,7 +279,8 @@ describe('登录/注册/用户面板字段说明', () => {
     expect(hintIncludes(container, '至少 10 位')).toBe(true);
   });
 
-  it('用户面板：修改密码三字段说明', () => {
+  it('用户面板：修改密码三字段说明', async () => {
+    const user = userEvent.setup();
     fakeApi(NOT_FOUND);
     const { container } = render(
       <UserPanel
@@ -284,6 +291,8 @@ describe('登录/注册/用户面板字段说明', () => {
         onLogout={() => undefined}
       />,
     );
+    // T-42：改密表单默认收起，说明文字随展开可见
+    await user.click(screen.getByTestId('password-toggle'));
     expect(countHints(container)).toBeGreaterThanOrEqual(3);
     expect(hintIncludes(container, '验证身份')).toBe(true);
     expect(hintIncludes(container, '一致')).toBe(true);

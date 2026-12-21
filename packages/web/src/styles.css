@@ -535,6 +535,55 @@ input[type='radio'] {
   align-self: flex-start;
 }
 
+/* T-42：改密表单默认收起——用户面板仅留入口按钮；管理页重置密码收进窄对话框 */
+.pw-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .pw-toggle:hover {
+    background: var(--panel-2);
+    color: var(--text);
+  }
+}
+.pw-toggle[aria-expanded='true'] {
+  color: var(--text);
+}
+.pw-chevron {
+  margin-left: auto;
+  display: inline-flex;
+  transition: transform 0.15s ease;
+}
+.pw-chevron.open {
+  transform: rotate(180deg);
+}
+.modal-backdrop [data-testid='reset-password'] .modal-panel {
+  max-width: 420px;
+}
+.reset-password-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+}
+.reset-password-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+
 /* 响应式：900px 收起态只留项目色点；640px 顶栏模式项目区横排滚动 */
 @media (max-width: 900px) {
   .sidenav-section-label,

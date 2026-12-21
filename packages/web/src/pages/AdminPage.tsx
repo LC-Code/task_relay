@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type ReactElement } from 'react';
 import { Icon } from '../components/Icon';
+import { Modal } from '../components/Modal';
 import { ApiError } from '../api/client';
 import { formatDateTime } from '../format';
 import { useAuth } from '../state/auth';
@@ -17,6 +18,7 @@ const STATUS_LABELS: Record<AdminUser['status'], string> = {
  * 管理员工具（仅 role=admin 入口，App 层守卫）：用户审批 + 审计日志。
  * 用户列表走 GET /api/users（hub 已挂载，仅暴露审批所需字段）；
  * 加载失败时仍优雅降级提示，审批/角色/重置密码动作按已发布契约对接。
+ * T-42：重置密码输入不再常驻用户行，收进行内按钮打开的对话框。
  */
 export function AdminPage(): ReactElement {
   const { client } = useAuth();
@@ -25,7 +27,8 @@ export function AdminPage(): ReactElement {
   const [logs, setLogs] = useState<AuditLog[]>([]);
   const [logsError, setLogsError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [resetPw, setResetPw] = useState<Record<number, string>>({});
+  const [resetTarget, setResetTarget] = useState<AdminUser | null>(null);
+  const [resetPw, setResetPw] = useState('');
 
   const loadUsers = useCallback(() => {
     client
@@ -68,15 +71,21 @@ export function AdminPage(): ReactElement {
     }
   };
 
-  const resetPassword = (u: AdminUser): void => {
-    const password = resetPw[u.id] ?? '';
-    if (password.length < 10) {
+  const openResetDialog = (u: AdminUser): void => {
+    setResetPw('');
+    setResetTarget(u);
+  };
+
+  const resetPassword = (): void => {
+    if (resetTarget === null) return;
+    if (resetPw.length < 10) {
       setActionError('新密码至少 10 位');
       return;
     }
     void runAction(async () => {
-      await client.resetUserPassword(u.id, password);
-      setResetPw((prev) => ({ ...prev, [u.id]: '' }));
+      await client.resetUserPassword(resetTarget.id, resetPw);
+      setResetTarget(null);
+      setResetPw('');
     });
   };
 
@@ -141,15 +150,7 @@ export function AdminPage(): ReactElement {
                       {u.role === 'user' ? <Icon name="shield-check" /> : <Icon name="user" />}
                       {u.role === 'user' ? '设为管理员' : '降为普通用户'}
                     </button>
-                    <input
-                      type="password"
-                      aria-label={`用户 ${u.id} 新密码`}
-                      data-testid={`user-resetpw-input-${u.id}`}
-                      value={resetPw[u.id] ?? ''}
-                      onChange={(e) => setResetPw((prev) => ({ ...prev, [u.id]: e.target.value }))}
-                      placeholder="新密码（≥10 位）"
-                    />
-                    <button type="button" data-testid={`user-resetpw-${u.id}`} onClick={() => resetPassword(u)}>
+                    <button type="button" data-testid={`user-resetpw-${u.id}`} onClick={() => openResetDialog(u)}>
                       <Icon name="key-round" />
                       重置密码
                     </button>
@@ -196,6 +197,41 @@ export function AdminPage(): ReactElement {
           </table>
         )}
       </section>
+
+      {resetTarget !== null ? (
+        <Modal testId="reset-password" title="重置密码" onClose={() => setResetTarget(null)}>
+          <form
+            className="reset-password-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              resetPassword();
+            }}
+            noValidate
+          >
+            <p className="field-hint">为用户 {resetTarget.email} 设置新密码（至少 10 位）；重置成功后该用户须用新密码登录。</p>
+            <label htmlFor="resetpw">新密码</label>
+            <input
+              id="resetpw"
+              type="password"
+              autoComplete="new-password"
+              data-testid="resetpw-input"
+              value={resetPw}
+              onChange={(e) => setResetPw(e.target.value)}
+              placeholder="新密码（≥10 位）"
+              required
+            />
+            <div className="reset-password-actions">
+              <button type="button" data-testid="resetpw-cancel" onClick={() => setResetTarget(null)}>
+                取消
+              </button>
+              <button type="submit" data-testid="resetpw-submit">
+                <Icon name="key-round" />
+                确认重置
+              </button>
+            </div>
+          </form>
+        </Modal>
+      ) : null}
     </div>
   );
 }

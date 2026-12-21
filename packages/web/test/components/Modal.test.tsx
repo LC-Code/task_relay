@@ -48,4 +48,13 @@ describe('Modal 严格模态', () => {
     );
     expect(screen.queryByTestId('m4-close')).toBeNull();
   });
+
+  it('门控到 document.body：避开挂载点层叠上下文（sticky 侧栏内渲染曾被主内容便签盖住，T-42）', () => {
+    render(
+      <Modal testId="m5" title="t">
+        <span>x</span>
+      </Modal>,
+    );
+    expect(screen.getByTestId('m5').parentElement).toBe(document.body);
+  });
 });

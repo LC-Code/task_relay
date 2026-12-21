@@ -1,4 +1,5 @@
 import type { ReactElement, ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Icon } from './Icon';
 
 export interface ModalProps {
@@ -12,7 +13,11 @@ export interface ModalProps {
   aside?: ReactNode;
 }
 
-/** 轻量模态框（无 UI 库依赖）：backdrop 点击关闭 */
+/**
+ * 轻量模态框（无 UI 库依赖）：backdrop 点击关闭。
+ * 门控到 document.body（T-42）：挂载点可能处于层叠上下文（如 position:sticky 的侧栏），
+ * 内联渲染时模态会被 DOM 更后的主内容（看板便签等）盖住。
+ */
 export function Modal({ testId, title, onClose, children, dismissOnBackdrop = false, aside }: ModalProps): ReactElement {
   const panel = (
     <div className="modal-panel">
@@ -33,7 +38,7 @@ export function Modal({ testId, title, onClose, children, dismissOnBackdrop = fa
       {children}
     </div>
   );
-  return (
+  return createPortal(
     <div
       className="modal-backdrop"
       data-testid={testId}
@@ -54,6 +59,7 @@ export function Modal({ testId, title, onClose, children, dismissOnBackdrop = fa
       ) : (
         panel
       )}
-    </div>
+    </div>,
+    document.body,
   );
 }

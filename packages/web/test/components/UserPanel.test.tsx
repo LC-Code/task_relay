@@ -22,6 +22,8 @@ function renderPanel(
 }
 
 async function fillForm(user: ReturnType<typeof userEvent.setup>, oldPwd: string, newPwd: string, confirmPwd: string): Promise<void> {
+  // 改密表单默认收起（T-42）：先展开入口再填写
+  await user.click(screen.getByTestId('password-toggle'));
   await user.type(screen.getByLabelText('当前密码'), oldPwd);
   await user.type(screen.getByLabelText('新密码'), newPwd);
   await user.type(screen.getByLabelText('确认新密码'), confirmPwd);
@@ -35,6 +37,21 @@ describe('UserPanel 用户面板', () => {
     expect(within(dialog).getByText('a@b.co')).toBeInTheDocument();
     expect(within(dialog).getByText('管理员')).toBeInTheDocument();
     expect(within(dialog).getByText('已登录')).toBeInTheDocument();
+  });
+
+  it('改密表单默认收起：面板打开仅见入口按钮，点击展开、再点收起（T-42 不再明晃晃常驻）', async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    expect(screen.queryByTestId('pwd-old')).toBeNull();
+    expect(screen.queryByTestId('password-submit')).toBeNull();
+    const toggle = screen.getByTestId('password-toggle');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await user.click(toggle);
+    expect(screen.getByTestId('pwd-old')).toBeInTheDocument();
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await user.click(toggle);
+    expect(screen.queryByTestId('pwd-old')).toBeNull();
+    expect(screen.queryByTestId('password-submit')).toBeNull();
   });
 
   it('修改密码成功 → POST /api/auth/password（old/new 明文键）→ 成功后引导重新登录', async () => {

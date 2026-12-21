@@ -20,6 +20,7 @@ const ICONS = [
   'ban',
   'check',
   'check-check',
+  'chevron-down',
   'circle-check',
   'circle-x',
   'copy',

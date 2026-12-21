@@ -71,12 +71,36 @@ describe('AdminPage', () => {
       expect(c?.body).toEqual({ role: 'admin' });
     });
 
-    await user.type(within(row).getByTestId('user-resetpw-input-2'), 'newpassword1');
+    // T-42：重置密码收进对话框——行内按钮打开，对话框内填写并提交
     await user.click(within(row).getByTestId('user-resetpw-2'));
+    const dialog = await screen.findByRole('dialog', { name: '重置密码' });
+    await user.type(within(dialog).getByTestId('resetpw-input'), 'newpassword1');
+    await user.click(within(dialog).getByTestId('resetpw-submit'));
     await waitFor(() => {
       const c = calls.find((x) => x.path === '/api/users/2/reset-password');
       expect(c?.body).toEqual({ password: 'newpassword1' });
     });
+    // 成功后对话框关闭，输入不残留
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '重置密码' })).toBeNull());
+  });
+
+  it('重置密码输入默认隐藏：行内无密码框，点击按钮弹出对话框，取消可关闭（T-42）', async () => {
+    const user = userEvent.setup();
+    fakeApi(adminRoutes());
+    render(
+      <SocketProvider store={null}>
+        <AuthProvider client={new ApiClient()}>
+          <AdminPage />
+        </AuthProvider>
+      </SocketProvider>,
+    );
+    const row = await screen.findByTestId('user-row-2');
+    expect(row.querySelector('input[type="password"]')).toBeNull();
+    await user.click(within(row).getByTestId('user-resetpw-2'));
+    const dialog = await screen.findByRole('dialog', { name: '重置密码' });
+    expect(within(dialog).getByTestId('resetpw-input')).toBeInTheDocument();
+    await user.click(within(dialog).getByTestId('resetpw-cancel'));
+    expect(screen.queryByRole('dialog', { name: '重置密码' })).toBeNull();
   });
 
   it('GET /api/users 404（后端接口缺失）→ 优雅降级提示，不崩溃；审计日志仍渲染', async () => {
@@ -105,10 +129,14 @@ describe('AdminPage', () => {
       </SocketProvider>,
     );
     const row = await screen.findByTestId('user-row-2');
-    await user.type(within(row).getByTestId('user-resetpw-input-2'), 'short');
     await user.click(within(row).getByTestId('user-resetpw-2'));
+    const dialog = await screen.findByRole('dialog', { name: '重置密码' });
+    await user.type(within(dialog).getByTestId('resetpw-input'), 'short');
+    await user.click(within(dialog).getByTestId('resetpw-submit'));
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('10'));
     expect(calls.some((c) => c.path.includes('reset-password'))).toBe(false);
+    // 校验失败对话框保持打开，便于修正
+    expect(screen.getByRole('dialog', { name: '重置密码' })).toBeInTheDocument();
   });
 
   it('审批动作失败（403）→ actionError 横幅', async () => {
