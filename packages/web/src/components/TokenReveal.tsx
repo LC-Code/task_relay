@@ -1,4 +1,5 @@
 import type { ReactElement } from 'react';
+import { Icon } from './Icon';
 import { useCopyFeedback } from '../clipboard';
 
 export interface TokenRevealProps {
@@ -18,9 +19,11 @@ export function TokenReveal({ token, onDismiss }: TokenRevealProps): ReactElemen
       </code>
       <div className="token-actions">
         <button type="button" data-testid="agent-token-copy" onClick={() => void run(token)}>
+          {state === 'ok' ? <Icon name="check" /> : state === 'fail' ? <Icon name="copy-x" /> : <Icon name="copy" />}
           {state === 'ok' ? '已复制' : state === 'fail' ? '复制失败' : '复制'}
         </button>
         <button type="button" onClick={onDismiss}>
+          <Icon name="check" />
           我已保存，关闭
         </button>
       </div>

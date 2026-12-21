@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactElement } from 'react';
+import { Icon } from '../components/Icon';
 import { ApiError } from '../api/client';
 import { formatDateTime } from '../format';
 import { useAuth } from '../state/auth';
@@ -153,6 +154,7 @@ export function AgentsPage(): ReactElement {
       <div className="board-header">
         <h1>Agents</h1>
         <button type="button" data-testid="agent-create-open" onClick={() => setCreateOpen(true)}>
+          <Icon name="plus" />
           创建 Agent
         </button>
       </div>
@@ -195,9 +197,11 @@ export function AgentsPage(): ReactElement {
             ) : null}
             <div className="form-actions">
               <button type="button" onClick={() => setCreateOpen(false)}>
+                <Icon name="x" />
                 取消
               </button>
               <button type="submit" data-testid="agent-create-submit">
+                <Icon name="plus" />
                 创建
               </button>
             </div>
@@ -224,6 +228,7 @@ export function AgentsPage(): ReactElement {
               <td data-label="Key 掩码">
                 <code>{a.key_mask}</code>{' '}
                 <button type="button" data-testid={`agent-reset-${a.id}`} onClick={() => setResetTarget(a)}>
+                  <Icon name="key-round" />
                   重置
                 </button>
               </td>
@@ -233,12 +238,15 @@ export function AgentsPage(): ReactElement {
               <td data-label="项目">{projects.find((p) => p.id === a.project_id)?.name ?? `project#${a.project_id}`}</td>
               <td>
                 <button type="button" data-testid={`agent-edit-${a.id}`} onClick={() => setEditTarget(a)}>
+                  <Icon name="square-pen" />
                   编辑
                 </button>{' '}
                 <button type="button" data-testid={`agent-connect-${a.id}`} onClick={() => setConnectTarget(a)}>
+                  <Icon name="plug" />
                   接入
                 </button>{' '}
                 <button type="button" data-testid={`agent-delete-${a.id}`} onClick={() => setDeleteTarget(a)}>
+                  <Icon name="trash-2" />
                   删除
                 </button>
               </td>

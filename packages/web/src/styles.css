@@ -101,6 +101,20 @@ button:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
+/* 图标按钮统一：含 svg 的按钮 inline-flex 居中对齐 + 统一图标-文字间距（图标 lucide-react，aria-hidden 装饰性） */
+button:has(svg) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+button svg {
+  flex: none;
+  vertical-align: -0.125em; /* 不支持 :has 的老浏览器回退：图标基线垂直居中 */
+}
+.task-note-actions button:has(svg) {
+  gap: 4px;
+}
 
 input,
 select,

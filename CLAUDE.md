@@ -79,6 +79,10 @@ cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web
   目标仓库放 `/mnt/c` 有性能与权限问题（安装器会警告）。
 - **better-sqlite3 是原生模块**：node 大版本升级后需 rebuild（root package.json `allowScripts` 白名单）。
 - 各包 `dist/` 是构建产物：grep/搜索时排除，避免读到过期副本。
+- **web 图标 = CSS mask，DOM 零 `<svg>`**：第三方 XSS 审计 `test/third-party/xss.tp.test.tsx` 断言受审
+  组件树内无 svg 节点，运行时图标库（如 lucide-react 组件）直接违规。几何源 lucide-react（web devDep），
+  加图标在 `packages/web/scripts/gen-icons.mjs` 的 ICONS 加名后 `npm run gen:icons`
+  （同批产出 `src/icons.css` + `src/icons.gen.ts`，勿手改）；组件 `components/Icon.tsx`。
 - GitHub 无 remote（本仓提交为本地 main 直线历史）；提交信息用中文 conventional commits。
 
 ## 文档指引

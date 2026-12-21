@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type ReactElement } from 'react';
+import { Icon } from '../components/Icon';
 import { ApiError } from '../api/client';
 import { STATUS_LABELS } from '../constants';
 import { formatDateTime } from '../format';
@@ -87,6 +88,7 @@ export function ArchivePage(): ReactElement {
               <span className="archive-project">{projectName(t.project_id)}</span>
               <span className="archive-time hint">归档于 {t.archived_at ? formatDateTime(t.archived_at) : '—'}</span>
               <button type="button" data-testid="unarchive-button" onClick={() => void handleUnarchive(t.public_id)}>
+                <Icon name="archive-restore" />
                 重新放入看板
               </button>
             </li>

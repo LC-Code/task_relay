@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactElement } from 'react';
+import { Icon } from '../components/Icon';
 import { ApiError } from '../api/client';
 import { useAuth } from '../state/auth';
 import { Modal } from '../components/Modal';
@@ -114,6 +115,7 @@ export function ProjectsPage(): ReactElement {
       <div className="board-header">
         <h1>项目</h1>
         <button type="button" data-testid="project-create-open" onClick={openCreate}>
+          <Icon name="plus" />
           创建项目
         </button>
       </div>
@@ -144,9 +146,11 @@ export function ProjectsPage(): ReactElement {
             ) : null}
             <div className="form-actions">
               <button type="button" onClick={() => setFormOpen(false)}>
+                <Icon name="x" />
                 取消
               </button>
               <button type="submit" data-testid="project-create-submit">
+                {editing ? <Icon name="check" /> : <Icon name="plus" />}
                 {editing ? '保存' : '创建'}
               </button>
             </div>
@@ -178,9 +182,11 @@ export function ProjectsPage(): ReactElement {
               <td data-label="描述">{p.description ?? ''}</td>
               <td>
                 <button type="button" data-testid={`project-edit-${p.id}`} onClick={() => openEdit(p)}>
+                  <Icon name="square-pen" />
                   编辑
                 </button>{' '}
                 <button type="button" data-testid={`project-delete-${p.id}`} onClick={() => setDeleteTarget(p)}>
+                  <Icon name="trash-2" />
                   删除
                 </button>
               </td>
@@ -194,9 +200,11 @@ export function ProjectsPage(): ReactElement {
           <p>被 Agent/任务/调度引用的项目将被拒绝删除（409）。确认删除？</p>
           <div className="form-actions">
             <button type="button" onClick={() => setDeleteTarget(null)}>
+              <Icon name="x" />
               取消
             </button>
             <button type="button" data-testid="project-delete-confirm-yes" onClick={() => void confirmDelete()}>
+              <Icon name="trash-2" />
               确认删除
             </button>
           </div>

@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "typecheck": "tsc -b"
+    "typecheck": "tsc -b",
+    "gen:icons": "node scripts/gen-icons.mjs"
   },
   "dependencies": {
     "@taskrelay/shared": "*",
@@ -26,6 +27,7 @@
     "@vitejs/plugin-react": "^5.0.0",
     "@vitest/coverage-v8": "^5.1.2",
     "jsdom": "^27.0.0",
+    "lucide-react": "^1.94.0",
     "typescript": "^5.9.3",
     "vite": "^8.4.4",
     "vitest": "^5.1.2"

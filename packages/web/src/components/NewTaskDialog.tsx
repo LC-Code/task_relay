@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent, type ReactElement } from 'react';
+import { Icon } from './Icon';
 import { PRIORITIES, type Priority } from '@taskrelay/shared';
 import { ApiClient, ApiError, getDefaultClient } from '../api/client';
 import { PRIORITY_LABELS } from '../constants';
@@ -233,6 +234,7 @@ export function NewTaskDialog({ projects, onClose, onCreated, client, followupSo
         <span className="field-label">图片附件</span>
         <div className="img-upload-row">
           <button type="button" data-testid="task-image-pick" disabled={uploading} onClick={() => fileInputRef.current?.click()}>
+            <Icon name="image-plus" />
             {uploading ? '上传中…' : '上传图片'}
           </button>
           <span className="hint">或直接 Ctrl+V 粘贴截图</span>
@@ -256,7 +258,7 @@ export function NewTaskDialog({ projects, onClose, onCreated, client, followupSo
               <span className="img-item" key={`${im.id}-${idx}`} data-testid="task-image-item">
                 {im.previewUrl ? <img src={im.previewUrl} alt={im.filename} /> : <span className="img-fallback">{im.filename}</span>}
                 <button type="button" aria-label={`移除 ${im.filename}`} data-testid="task-image-remove" onClick={() => removeImage(idx)}>
-                  ×
+                  <Icon name="x" />
                 </button>
               </span>
             ))}
@@ -287,9 +289,11 @@ export function NewTaskDialog({ projects, onClose, onCreated, client, followupSo
 
         <div className="form-actions">
           <button type="button" onClick={onClose}>
+            <Icon name="x" />
             取消
           </button>
           <button type="submit" data-testid="task-create-submit" disabled={busy}>
+            {isFollowup ? <Icon name="git-branch" /> : <Icon name="plus" />}
             {isFollowup ? '创建接续' : '创建'}
           </button>
         </div>

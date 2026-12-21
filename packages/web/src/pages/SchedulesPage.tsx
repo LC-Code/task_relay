@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactElement } from 'react';
+import { Icon } from '../components/Icon';
 import { ApiError } from '../api/client';
 import { timezoneOptions } from '../constants';
 import { formatDateTime } from '../format';
@@ -140,6 +141,7 @@ export function SchedulesPage(): ReactElement {
       <div className="board-header">
         <h1>调度</h1>
         <button type="button" data-testid="schedule-create-open" onClick={openCreate}>
+          <Icon name="plus" />
           新建调度
         </button>
       </div>
@@ -187,9 +189,11 @@ export function SchedulesPage(): ReactElement {
         </select>
         <div className="form-actions">
           <button type="button" onClick={closeForm}>
+            <Icon name="x" />
             取消
           </button>
           <button type="submit" data-testid="schedule-submit" disabled={busy}>
+            {editing ? <Icon name="check" /> : <Icon name="plus" />}
             {editing ? '保存' : '创建'}
           </button>
         </div>
@@ -226,12 +230,15 @@ export function SchedulesPage(): ReactElement {
               <td data-label="下次运行">{formatDateTime(s.next_run_at)}</td>
               <td>
                 <button type="button" data-testid={`schedule-toggle-${s.id}`} onClick={() => void toggle(s)}>
+                  {s.enabled ? <Icon name="circle-x" /> : <Icon name="circle-check" />}
                   {s.enabled ? '停用' : '启用'}
                 </button>
                 <button type="button" data-testid={`schedule-edit-${s.id}`} onClick={() => startEdit(s)}>
+                  <Icon name="square-pen" />
                   编辑
                 </button>
                 <button type="button" data-testid={`schedule-delete-${s.id}`} onClick={() => void remove(s)}>
+                  <Icon name="trash-2" />
                   删除
                 </button>
               </td>

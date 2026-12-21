@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactElement } from 'react';
+import { Icon } from './Icon';
 import { Modal } from './Modal';
 import { useCopyFeedback } from '../clipboard';
 import { useAuth } from '../state/auth';
@@ -84,6 +85,7 @@ export function AgentConnectModal({ agent, initialToken = '', defaultWorkdir, on
       </pre>
       <div className="form-actions">
         <button type="button" data-testid="agent-connect-copy" onClick={() => void runCopy(command)}>
+          {copyState === 'ok' ? <Icon name="check" /> : copyState === 'fail' ? <Icon name="copy-x" /> : <Icon name="copy" />}
           {copyState === 'ok' ? '已复制' : copyState === 'fail' ? '复制失败' : '复制命令'}
         </button>
         <button
@@ -92,6 +94,7 @@ export function AgentConnectModal({ agent, initialToken = '', defaultWorkdir, on
           disabled={!key}
           onClick={() => void runPromptCopy(promptText)}
         >
+          {promptState === 'ok' ? <Icon name="check" /> : promptState === 'fail' ? <Icon name="copy-x" /> : <Icon name="copy" />}
           {promptState === 'ok' ? '已复制提示词' : promptState === 'fail' ? '复制失败' : '复制接入提示词'}
         </button>
       </div>

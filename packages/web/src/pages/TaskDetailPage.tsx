@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type ReactElement } from 'react';
+import { Icon } from '../components/Icon';
 import { canCancel, isTerminal, nextStatuses, type TaskStatus } from '@taskrelay/shared';
 import { ApiError } from '../api/client';
 import { PRIORITY_LABELS, STATUS_LABELS } from '../constants';
@@ -226,30 +227,36 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
         <div className="detail-actions">
           {task.status === 'pending' ? (
             <button type="button" data-testid="edit-task" onClick={() => setEditOpen(true)}>
+              <Icon name="square-pen" />
               编辑任务
             </button>
           ) : null}
           {canCancel(task.status) ? (
             <button type="button" data-testid="cancel-task" onClick={() => void handleCancel()}>
+              <Icon name="ban" />
               取消任务
             </button>
           ) : null}
           {canRequeue ? (
             <button type="button" data-testid="requeue-task" onClick={() => void handleRequeue()}>
+              <Icon name="rotate-ccw" />
               重新排队
             </button>
           ) : null}
           {terminal && !task.archived_at ? (
             <button type="button" data-testid="archive-task" onClick={() => void handleArchive()}>
+              <Icon name="archive" />
               归档任务
             </button>
           ) : null}
           {task.archived_at ? (
             <button type="button" data-testid="unarchive-task" onClick={() => void handleUnarchive()}>
+              <Icon name="archive-restore" />
               取消归档
             </button>
           ) : null}
           <button type="button" data-testid="followup-task" onClick={() => setFollowupOpen(true)}>
+            <Icon name="git-branch" />
             接续任务
           </button>
         </div>

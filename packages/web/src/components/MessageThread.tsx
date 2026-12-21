@@ -1,4 +1,5 @@
 import { useState, type ReactElement } from 'react';
+import { Icon } from './Icon';
 import { formatDateTime, parseJsonSafe } from '../format';
 import type { Message } from '../api/types';
 
@@ -96,6 +97,7 @@ export function MessageThread({ messages, terminal, onAnswer, onSend }: MessageT
             rows={2}
           />
           <button type="button" data-testid="message-send" disabled={busy || draft.trim() === ''} onClick={() => void send()}>
+            <Icon name="send" />
             发送
           </button>
         </div>

@@ -1,4 +1,5 @@
 import type { ReactElement } from 'react';
+import { Icon } from '../components/Icon';
 import { NOTIFICATION_LABELS } from '../constants';
 import { formatDateTime } from '../format';
 import type { NotificationCenter } from '../state/notifications';
@@ -27,6 +28,7 @@ export function NotificationsPage({ center }: NotificationsPageProps): ReactElem
           </span>
         ) : null}
         <button type="button" data-testid="mark-all-read" disabled={unreadCount === 0} onClick={() => void center.markAllRead()}>
+          <Icon name="check-check" />
           全部已读
         </button>
       </header>

@@ -1,4 +1,5 @@
 import type { CSSProperties, ReactElement } from 'react';
+import { Icon } from './Icon';
 import { isTerminal } from '@taskrelay/shared';
 import { formatTaskElapsed } from '../format';
 import { PRIORITY_LABELS } from '../constants';
@@ -88,11 +89,13 @@ export function TaskCard({ task, agentName, now, parentPublicId, childTasks, onE
         <div className="task-note-actions">
           {canEdit ? (
             <button type="button" data-testid={`edit-${task.public_id}`} title="编辑任务" onClick={() => onEdit?.(task)}>
+              <Icon name="square-pen" size={12} />
               编辑
             </button>
           ) : null}
           {canArchive ? (
             <button type="button" data-testid={`archive-${task.public_id}`} title="归档（移入归档区）" onClick={() => onArchive?.(task)}>
+              <Icon name="archive" size={12} />
               归档
             </button>
           ) : null}

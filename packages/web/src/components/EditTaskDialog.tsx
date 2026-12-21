@@ -1,4 +1,5 @@
 import { useState, type FormEvent, type ReactElement } from 'react';
+import { Icon } from './Icon';
 import { PRIORITIES, type Priority } from '@taskrelay/shared';
 import { ApiClient, ApiError, getDefaultClient } from '../api/client';
 import { PRIORITY_LABELS } from '../constants';
@@ -147,9 +148,11 @@ export function EditTaskDialog({ task, projects, onClose, onSaved, client }: Edi
 
         <div className="form-actions">
           <button type="button" onClick={onClose}>
+            <Icon name="x" />
             取消
           </button>
           <button type="submit" data-testid="task-edit-submit" disabled={busy}>
+            <Icon name="check" />
             保存
           </button>
         </div>

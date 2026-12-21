@@ -1,4 +1,5 @@
 import type { ReactElement } from 'react';
+import { Icon } from './Icon';
 import { WsStatusIndicator } from './WsStatusIndicator';
 import type { SocketStatus } from '../ws/socket';
 import type { AuthUser } from '../api/types';
@@ -79,6 +80,7 @@ export function SideNav({ user, wsStatus, active, unreadCount, onLogout }: SideN
           </span>
         </div>
         <button type="button" data-testid="logout-button" onClick={onLogout}>
+          <Icon name="log-out" />
           登出
         </button>
       </div>

@@ -1,4 +1,5 @@
 import type { ReactElement, ReactNode } from 'react';
+import { Icon } from './Icon';
 
 export interface ModalProps {
   testId: string;
@@ -33,7 +34,7 @@ export function Modal({ testId, title, onClose, children, dismissOnBackdrop = fa
               aria-label="关闭"
               onClick={onClose}
             >
-              ×
+              <Icon name="x" size={16} />
             </button>
           ) : null}
         </div>

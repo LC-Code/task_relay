@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react';
+import { Icon } from '../components/Icon';
 import { laneOf } from '@taskrelay/shared';
 import { ApiError } from '../api/client';
 import { LANE_LABELS, LANE_ORDER } from '../constants';
@@ -134,6 +135,7 @@ export function BoardPage(): ReactElement {
       <header className="board-header">
         <h1>看板</h1>
         <button type="button" data-testid="new-task-button" onClick={() => setDialogOpen(true)}>
+          <Icon name="plus" />
           新建任务
         </button>
       </header>

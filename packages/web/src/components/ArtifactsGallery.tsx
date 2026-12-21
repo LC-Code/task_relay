@@ -1,4 +1,5 @@
 import { INLINE_PREVIEW_MIMES } from '@taskrelay/shared';
+import { Icon } from './Icon';
 import {
   useEffect,
   useRef,
@@ -199,6 +200,7 @@ export function ArtifactsGallery({ artifacts, client, title = '附件', testId =
               )
             ) : (
               <button type="button" data-testid={`artifact-download-${a.id}`} onClick={() => void download(a)}>
+                <Icon name="download" />
                 {a.filename}（{formatBytes(a.size)}，下载）
               </button>
             )}

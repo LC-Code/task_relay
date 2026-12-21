@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type ReactElement } from 'react';
+import { Icon } from '../components/Icon';
 import { ApiError } from '../api/client';
 import { formatDateTime } from '../format';
 import { useAuth } from '../state/auth';
@@ -118,9 +119,11 @@ export function AdminPage(): ReactElement {
                   <td data-label="状态">{STATUS_LABELS[u.status]}</td>
                   <td className="user-actions">
                     <button type="button" data-testid={`user-approve-${u.id}`} onClick={() => void runAction(() => client.approveUser(u.id, 'active'))}>
+                      <Icon name="circle-check" />
                       启用
                     </button>
                     <button type="button" data-testid={`user-disable-${u.id}`} onClick={() => void runAction(() => client.approveUser(u.id, 'disabled'))}>
+                      <Icon name="circle-x" />
                       禁用
                     </button>
                     <button
@@ -128,6 +131,7 @@ export function AdminPage(): ReactElement {
                       data-testid={`user-role-${u.id}`}
                       onClick={() => void runAction(() => client.setUserRole(u.id, u.role === 'user' ? 'admin' : 'user'))}
                     >
+                      {u.role === 'user' ? <Icon name="shield-check" /> : <Icon name="user" />}
                       {u.role === 'user' ? '设为管理员' : '降为普通用户'}
                     </button>
                     <input
@@ -139,6 +143,7 @@ export function AdminPage(): ReactElement {
                       placeholder="新密码（≥10 位）"
                     />
                     <button type="button" data-testid={`user-resetpw-${u.id}`} onClick={() => resetPassword(u)}>
+                      <Icon name="key-round" />
                       重置密码
                     </button>
                   </td>
