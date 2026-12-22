@@ -12,6 +12,20 @@ export function formatDuration(ms: number): string {
   return `${s}s`;
 }
 
+/**
+ * 数据库时间戳解析（修正 +8h 虚高 bug）：Hub SQLite `datetime('now')` 落库为
+ * UTC 空格分隔串（如 "2026-12-21 16:28:52"，**无时区标记**），浏览器 `Date.parse`
+ * 会误作本地时区 → 时刻提前一个时区偏移（东八区 +8h），时长类展示全部虚高。
+ * 本函数将无时区标记（无 Z / ±hh:mm）的串按 UTC 解析；带标记（toISOString 产物）原样解析。
+ * null/空/不可解析 → NaN。
+ */
+export function parseDbTimestamp(value: string | null | undefined): number {
+  if (!value) return Number.NaN;
+  const trimmed = value.trim();
+  if (/(?:Z|[+-]\d{2}(?::?\d{2}))$/i.test(trimmed)) return Date.parse(trimmed);
+  return Date.parse(trimmed.includes('T') ? `${trimmed}Z` : `${trimmed.replace(' ', 'T')}Z`);
+}
+
 export interface TaskTimeInfo {
   /** 口径标签前缀：未认领 / 耗时 / 已进行 */
   label: string;
@@ -25,15 +39,17 @@ export interface TaskTimeInfo {
  * 便签时间口径（T-46）：待认领 = 未认领时长（created_at → now）；
  * 终态 = 创建→完成耗时（created_at → finished_at，缺失回退 now）；
  * 其余进行中状态 = 已进行时长（created_at → now）。
+ * 时间戳经 parseDbTimestamp 解析（SQLite 无时区标记串按 UTC，修正 +8h 虚高）。
  */
 export function taskTimeInfo(task: Task, nowMs: number): TaskTimeInfo {
-  const created = Date.parse(task.created_at);
+  const created = parseDbTimestamp(task.created_at);
   if (Number.isNaN(created)) return { label: '', value: '—', title: '任务时间缺失' };
   if (task.status === 'pending') {
     return { label: '未认领', value: formatDuration(nowMs - created), title: '创建至今未被认领的时长' };
   }
   if (isTerminal(task.status)) {
-    const finished = task.finished_at ? Date.parse(task.finished_at) : nowMs;
+    const finishedParsed = task.finished_at ? parseDbTimestamp(task.finished_at) : Number.NaN;
+    const finished = Number.isNaN(finishedParsed) ? nowMs : finishedParsed;
     return { label: '耗时', value: formatDuration(finished - created), title: '创建 → 完成的耗时' };
   }
   return { label: '已进行', value: formatDuration(nowMs - created), title: '创建至今（执行中）的时长' };
@@ -47,7 +63,7 @@ export function formatBytes(size: number): string {
 
 export function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return '—';
-  const t = Date.parse(iso);
+  const t = parseDbTimestamp(iso);
   if (Number.isNaN(t)) return '—';
   return new Date(t).toLocaleString();
 }

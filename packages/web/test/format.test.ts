@@ -1,6 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { formatBytes, formatDateTime, formatDuration, parseJsonSafe, taskTimeInfo } from '../src/format';
+import { formatBytes, formatDateTime, formatDuration, parseDbTimestamp, parseJsonSafe, taskTimeInfo } from '../src/format';
 import { task } from './helpers/fixtures';
+
+describe('parseDbTimestamp', () => {
+  it('SQLite 空格分隔 UTC（无时区标记）→ 按 UTC 解析而非本地时区', () => {
+    expect(parseDbTimestamp('2026-12-18 01:02:03')).toBe(Date.parse('2026-12-18T01:02:03.000Z'));
+  });
+  it('带 Z 的 ISO 字符串 → 原样解析（行为不变）', () => {
+    expect(parseDbTimestamp('2026-12-18T01:02:03.000Z')).toBe(Date.parse('2026-12-18T01:02:03.000Z'));
+  });
+  it('带时区偏移的 ISO 字符串 → 原样解析', () => {
+    expect(parseDbTimestamp('2026-12-18T09:02:03+08:00')).toBe(Date.parse('2026-12-18T09:02:03+08:00'));
+  });
+  it('null / 空串 / 非法日期 → NaN', () => {
+    expect(parseDbTimestamp(null)).toBeNaN();
+    expect(parseDbTimestamp(undefined)).toBeNaN();
+    expect(parseDbTimestamp('')).toBeNaN();
+    expect(parseDbTimestamp('not-a-date')).toBeNaN();
+  });
+});
 
 describe('formatDuration', () => {
   it('0 → "0s"', () => {
@@ -40,6 +58,10 @@ describe('taskTimeInfo', () => {
     const t = task({ status: 'failed', created_at: '2026-12-18T01:50:00.000Z' });
     expect(taskTimeInfo(t, now)).toMatchObject({ label: '耗时', value: '10m 0s' });
   });
+  it('终态 finished_at 不可解析 → 回退 now（不产出 NaN 时长）', () => {
+    const t = task({ status: 'failed', created_at: '2026-12-18T01:50:00.000Z', finished_at: 'not-a-date' });
+    expect(taskTimeInfo(t, now)).toMatchObject({ label: '耗时', value: '10m 0s' });
+  });
   it('进行中：created_at → now = 已进行时长', () => {
     const t = task({ status: 'running', created_at: '2026-12-18T01:50:00.000Z', started_at: '2026-12-18T01:58:00.000Z' });
     expect(taskTimeInfo(t, now)).toMatchObject({ label: '已进行', value: '10m 0s' });
@@ -47,6 +69,16 @@ describe('taskTimeInfo', () => {
   it('created_at 缺失 → 值回退 "—"', () => {
     const t = task({ status: 'pending', created_at: 'not-a-date' });
     expect(taskTimeInfo(t, now).value).toBe('—');
+  });
+  it('回归（+8h 虚高 bug）：created_at 为 SQLite 空格分隔 UTC → 时长不被时区偏移虚高', () => {
+    // Hub 落库 datetime('now') = "2026-12-18 01:59:00"（UTC、无时区标记）；
+    // 旧实现 Date.parse 误作本地时区（东八区）→ 未认领时长虚高 8h（"8h 1m"）。
+    const t = task({ status: 'pending', created_at: '2026-12-18 01:59:00' });
+    expect(taskTimeInfo(t, now)).toMatchObject({ label: '未认领', value: '1m 0s' });
+  });
+  it('回归：终态 finished_at 空格分隔 UTC → 耗时正确（创建→完成）', () => {
+    const t = task({ status: 'done', created_at: '2026-12-18 01:00:00', finished_at: '2026-12-18 01:10:00' });
+    expect(taskTimeInfo(t, now)).toMatchObject({ label: '耗时', value: '10m 0s' });
   });
 });
 
@@ -65,6 +97,9 @@ describe('formatDateTime', () => {
   });
   it('非法日期 → "—"', () => {
     expect(formatDateTime('not-a-date')).toBe('—');
+  });
+  it('空格分隔 UTC → 按 UTC 时刻本地化（不再把 UTC 墙钟当本地时间显示）', () => {
+    expect(formatDateTime('2026-12-18 01:02:03')).toBe(new Date(Date.parse('2026-12-18T01:02:03Z')).toLocaleString());
   });
 });
 

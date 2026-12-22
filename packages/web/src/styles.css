@@ -881,7 +881,9 @@ input[type='radio'] {
    投影柔化贴合暗色主题（重黑晕在深色面板上显脏旧） */
 .task-note {
   position: relative;
-  display: block;
+  /* 纵向 flex：正文层撑满整卡（grid 拉伸同行等高），时间行 margin-top:auto 钉住左下角 */
+  display: flex;
+  flex-direction: column;
   margin-top: 12px;
   padding: 12px 10px 9px;
   border-radius: 2px;
@@ -923,14 +925,20 @@ input[type='radio'] {
 }
 .task-note .task-meta {
   color: #334155;
+  /* 钉住便签左下角（T-46 补充）：正文与时间行之间自动留白，不再紧贴正文 */
+  margin-top: auto;
+  padding-top: 8px;
 }
 .task-note .mark {
   background: #0f172a1a;
   color: #0f172a;
 }
-/* 便签链接层：整卡可点进详情（按钮动作行是其兄弟节点，避免嵌套交互元素） */
+/* 便签链接层：整卡可点进详情（按钮动作行是其兄弟节点，避免嵌套交互元素）；
+   flex:1 撑满便签高度 → 内部时间行可钉底（T-46 补充：时间不再紧贴正文） */
 .task-note-body {
-  display: block;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
   color: inherit;
   text-decoration: none;
 }
@@ -1001,13 +1009,16 @@ input[type='radio'] {
 .task-note .task-time:hover::after {
   opacity: 1;
 }
-/* 便签动作行（编辑=待认领 / 归档=终止态）：右排小按钮，半透明贴纸质感；
-   默认隐藏（占位不跳版），悬停/键盘聚焦便签时浮现（T-46）；触屏无悬停则常显 */
+/* 便签动作行（编辑=待认领 / 取消=可取消态 / 归档=终止态，互斥至多一枚）：
+   浮于便签右下角（绝对定位不占位——时间行独占底部左侧，T-46 补充）；半透明贴纸质感；
+   默认隐藏，悬停/键盘聚焦便签时浮现；触屏无悬停则常显 */
 .task-note-actions {
+  position: absolute;
+  right: 10px;
+  bottom: 9px;
   display: flex;
   justify-content: flex-end;
   gap: 6px;
-  margin-top: 8px;
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.12s ease;
