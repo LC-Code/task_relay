@@ -15,6 +15,24 @@ export interface ChatAssignFrame {
   timeout_s?: number;
 }
 
+/**
+ * 聊天只读硬约束工具清单（T-54 方案 A）：聊天线程与任务线程解耦后不再取 workdir 文件锁，
+ * 「不改仓库」由执行层强制而非 prompt 口头承诺——写类/委派类工具从模型上下文移除
+ * （SDK `disallowedTools` 语义：即便权限模式允许也不可用，故 bypass 下同样生效；
+ * CLI 后端拼 `--disallowedTools`）。读类工具（Read/Grep/Glob）保留：聊天仍可阅读项目代码
+ * 辅助需求判断。残余：机器级 MCP 工具名不受本清单约束（docs/client-connection.md §1.8）。
+ */
+export const CHAT_DISALLOWED_TOOLS: readonly string[] = [
+  'Bash',
+  'PowerShell',
+  'Edit',
+  'Write',
+  'NotebookEdit',
+  // 委派类：子代理/工作流内部可再取写类工具，绕过主会话 deny → 一并禁
+  'Agent',
+  'Workflow',
+];
+
 export interface ChatRunnerDeps {
   /** 执行器 query 注入点（测试替身；与 cli.ts makeQuery 同构） */
   query: (options: Record<string, unknown>) => AsyncGenerator<unknown>;
@@ -24,6 +42,77 @@ export interface ChatRunnerDeps {
   allowDangerouslySkipPermissions?: boolean;
   /** 机器级 SDK 选项透传（并入 query options，与 runTask 同语义） */
   sdkOptions?: Record<string, unknown>;
+  /** 只读硬约束 deny 清单（聊天通道注入 CHAT_DISALLOWED_TOOLS；任务通道不传） */
+  disallowedTools?: readonly string[];
+}
+
+/**
+ * chat_assign 派发依赖（cli.ts 接线注入）：门禁 + 在跑登记 + query 工厂。
+ * handleChatAssign 从 cli.ts 抽出为本模块可测单元——「任务持锁时聊天仍执行」
+ * 与「deny 清单注入」在此断言（cli.ts 在覆盖率排除清单，接线不可测）。
+ */
+export interface ChatAssignHandlerDeps {
+  /** 升级 drain 门禁（§10）：待升级期间聊天回 busy（唯一合法 busy 来源） */
+  isDraining: () => boolean;
+  /** workdir 白名单校验：抛错 → chat_fail{workdir_not_allowed} */
+  assertWorkdirAllowed: (dir: string) => void;
+  /** query 工厂（key=`chat-<chat_id>`，与 cli.ts makeQuery 同构：abort 登记 + 后端选择） */
+  makeQuery: (key: string) => (options: Record<string, unknown>) => AsyncGenerator<unknown>;
+  /** 在跑登记开始（drain 门禁查询源） */
+  onRunStart: (key: string) => void;
+  /** 在跑登记结束（含 abort 控制器清理；成功/失败路径均达） */
+  onRunEnd: (key: string) => void;
+  /** SDK 权限模式名（PERMISSION_MAP 映射结果） */
+  permissionMode?: string;
+  allowDangerouslySkipPermissions?: boolean;
+  sdkOptions?: Record<string, unknown>;
+  /** 帧未带 timeout_s 时的缺省超时（机器级 task_timeout_s） */
+  defaultTimeoutS: number;
+}
+
+/**
+ * chat_assign 帧派发（独立聊天线程，T-54 方案 A）：drain 门禁 → workdir 白名单 → 起跑。
+ * **不取 per-workdir 文件锁**——聊天与同仓库任务执行并发（串行语义收敛为「每会话串行」，
+ * Hub chatTurnGuard 已保证）；安全兜底 = CHAT_DISALLOWED_TOOLS 只读硬约束。
+ */
+export function handleChatAssign(conn: ChatConn, frame: ChatAssignFrame, deps: ChatAssignHandlerDeps): void {
+  const chatId = Number(frame.chat_id);
+  const messageId = Number(frame.message_id);
+  const failChat = (reason: string, detail?: string): void => {
+    conn.send({ type: 'chat_fail', chat_id: chatId, message_id: messageId, reason, ...(detail ? { detail } : {}) });
+  };
+  if (deps.isDraining()) {
+    failChat('busy');
+    return;
+  }
+  const chatWorkdir = String(frame.workdir ?? '');
+  try {
+    deps.assertWorkdirAllowed(chatWorkdir);
+  } catch {
+    failChat('workdir_not_allowed');
+    return;
+  }
+  const key = `chat-${chatId}`;
+  deps.onRunStart(key); // drain 门禁：在跑聊天轮次登记
+  void runChat(
+    conn,
+    {
+      ...frame,
+      prompt: String(frame.prompt ?? ''),
+      workdir: chatWorkdir,
+      session_id: typeof frame.session_id === 'string' ? frame.session_id : undefined,
+      timeout_s: typeof frame.timeout_s === 'number' ? frame.timeout_s : deps.defaultTimeoutS,
+    },
+    {
+      query: deps.makeQuery(key),
+      permissionMode: deps.permissionMode,
+      allowDangerouslySkipPermissions: deps.allowDangerouslySkipPermissions,
+      sdkOptions: deps.sdkOptions,
+      disallowedTools: CHAT_DISALLOWED_TOOLS,
+    },
+  ).finally(() => {
+    deps.onRunEnd(key);
+  });
 }
 
 export interface ChatConn {
@@ -73,6 +162,8 @@ export async function runChat(conn: ChatConn, frame: ChatAssignFrame, deps: Chat
       // 纯对话只需最终文本：不订阅增量 partial 消息（少一半 NDJSON 行）
       includePartialMessages: false,
       abortController: controller,
+      // 只读硬约束（副本透传：SDK 原生 disallowedTools / CLI 后端 --disallowedTools）
+      ...(deps.disallowedTools && deps.disallowedTools.length > 0 ? { disallowedTools: [...deps.disallowedTools] } : {}),
       ...(deps.sdkOptions ?? {}),
     });
     let text = '';

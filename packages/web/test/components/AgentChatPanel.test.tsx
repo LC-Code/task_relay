@@ -179,7 +179,7 @@ describe('AgentChatPanel 总结终态监测', () => {
     expect(arg.error).toContain('总结解析失败');
   });
 
-  it('请求行 failed（busy 原因）→ 中文指引（同仓库串行语义）', async () => {
+  it('请求行 failed（busy 原因）→ 中文指引（升级维护窗口语义，非任务串行）', async () => {
     const onSummarySettled = vi.fn();
     const state = {
       messages: [msg({ id: 99, role: 'system', kind: 'summarize_request', content: '', status: 'failed', error: 'busy' })],
@@ -188,7 +188,8 @@ describe('AgentChatPanel 总结终态监测', () => {
     await waitFor(() => expect(onSummarySettled).toHaveBeenCalledTimes(1));
     const arg = onSummarySettled.mock.calls[0][0] as ChatSummarySettled;
     if (arg.ok) throw new Error('expected failed settlement');
-    expect(arg.error).toContain('正在执行其他任务');
+    expect(arg.error).toContain('升级维护窗口');
+    expect(arg.error).not.toContain('同仓库串行');
   });
 
   it('executor_error 带细节 → 中文前缀 + 细节回落', async () => {

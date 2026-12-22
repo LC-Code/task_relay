@@ -85,6 +85,55 @@ describe('cliQuery（直接 CLI 执行器）', () => {
     expect(argv).not.toContain('--max-budget-usd');
   });
 
+  it('disallowedTools → --disallowedTools 逐个工具名进入 argv', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tr-cli-'));
+    const argsFile = join(dir, 'argv.txt');
+    const bin = fakeBinary(
+      dir,
+      `require('node:fs').writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify(process.argv.slice(2))); console.log(${JSON.stringify(NDJSON)});`,
+    );
+    await collect(
+      cliQuery({ prompt: 'p', cwd: dir, binary: bin, disallowedTools: ['Bash', 'Edit', 'Write'] }),
+    );
+    const argv = JSON.parse(readFileSync(argsFile, 'utf8')) as string[];
+    const at = argv.indexOf('--disallowedTools');
+    expect(at).toBeGreaterThanOrEqual(0);
+    expect(argv.slice(at + 1, at + 4)).toEqual(['Bash', 'Edit', 'Write']);
+  });
+
+  it('bypass 旗标与 disallowedTools 并存（deny 优先于权限模式）', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tr-cli-'));
+    const argsFile = join(dir, 'argv.txt');
+    const bin = fakeBinary(
+      dir,
+      `require('node:fs').writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify(process.argv.slice(2))); console.log(${JSON.stringify(NDJSON)});`,
+    );
+    await collect(
+      cliQuery({
+        prompt: 'p',
+        cwd: dir,
+        binary: bin,
+        allowDangerouslySkipPermissions: true,
+        disallowedTools: ['Bash'],
+      }),
+    );
+    const argv = JSON.parse(readFileSync(argsFile, 'utf8')) as string[];
+    expect(argv).toContain('--dangerously-skip-permissions');
+    expect(argv).toContain('--disallowedTools');
+  });
+
+  it('disallowedTools 缺省/空数组 → 不传旗标（任务通道零影响）', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tr-cli-'));
+    const argsFile = join(dir, 'argv.txt');
+    const bin = fakeBinary(
+      dir,
+      `require('node:fs').writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify(process.argv.slice(2))); console.log(${JSON.stringify(NDJSON)});`,
+    );
+    await collect(cliQuery({ prompt: 'p', cwd: dir, binary: bin, disallowedTools: [] }));
+    const argv = JSON.parse(readFileSync(argsFile, 'utf8')) as string[];
+    expect(argv).not.toContain('--disallowedTools');
+  });
+
   it('非零退出且无 result → 抛错带 stderr 尾部（可诊断）', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'tr-cli-'));
     const bin = fakeBinary(dir, `console.error('boom-auth'); process.exit(1);`);

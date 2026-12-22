@@ -114,10 +114,18 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
   （不建任务行、不进状态机/看板/通知/执行记录），Agent 侧纯对话执行——**无标记行解析、无产物上传、
   无成果裁定、无 git 提交**（chat-runner 与 runTask 分离）
 - 派发：Hub `chat_assign {chat_id, message_id, prompt, workdir, session_id?, timeout_s?}` →
-  Agent 校验 workdir（不允许→chat_fail{workdir_not_allowed}）+ per-workdir 文件锁（占用→chat_fail{busy}，
-  与任务互斥）→ CLI/SDK 执行（`--resume session_id` 多轮接续）→
+  Agent 校验 workdir（不允许→chat_fail{workdir_not_allowed}）+ 升级 drain 门禁（待升级→chat_fail{busy}，
+  §1.9）→ CLI/SDK 执行（`--resume session_id` 多轮接续）→
   `chat_reply {chat_id, message_id, session_id, result, cost_usd?, num_turns?}` /
   `chat_fail {chat_id, message_id, reason(timeout/executor_error/workdir_not_allowed/busy), detail?}`
+- **独立聊天线程（T-54）**：聊天回合**不取 per-workdir 文件锁**——与同仓库任务执行并发（T-53 之前
+  二者共锁，任务执行期内所有沟通消息 chat_fail{busy} 红字失败）。串行语义收敛为**每会话串行**
+  （Hub `turn_in_progress` 守卫已保证，跨会话天然独立），不新增任何锁。安全兜底从锁改为
+  **只读硬约束**：聊天执行器注入 `disallowedTools`（`CHAT_DISALLOWED_TOOLS` = Bash/PowerShell/Edit/
+  Write/NotebookEdit/Agent/Workflow——写类与委派类；读类 Read/Grep/Glob 保留，聊天仍可阅读项目代码
+  辅助判断）。SDK 后端为原生选项（工具从模型上下文移除，**即便权限模式允许也不可用**——bypass 下
+  同样生效）；CLI 后端拼 `--disallowedTools` 旗标。残余风险：机器级 MCP 工具（`claude_mcp`）不受
+  deny 清单约束；聊天并发读可能读到任务写中间态（讨论场景可接受）
 - 会话接续：Hub 存 chat_sessions.session_id（chat_reply 回传值）；常规回合 executor_error 失败→
   清空 session_id（resume 死会话自愈启发式）；「从对话生成」总结回合为独立新会话（对话转写直入
   prompt，不依赖 resume，不更新 session_id）

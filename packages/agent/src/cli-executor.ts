@@ -16,6 +16,12 @@ export interface CliExecOptions {
   plugins?: string[];
   /** MCP 配置 JSON 文件路径（--mcp-config） */
   mcpConfigPath?: string;
+  /**
+   * deny 工具清单（--disallowedTools 逐个透传；聊天通道只读硬约束）。
+   * CLI 旗标为 variadic：必须紧跟工具名且后接其他旗标（工具名不以 - 开头，
+   * 故置于 extraArgs 之前不会被吞参）。
+   */
+  disallowedTools?: string[];
   /** 追加 CLI 参数原样透传 */
   extraArgs?: string[];
   abortController?: AbortController;
@@ -53,6 +59,10 @@ export async function* cliQuery(options: CliExecOptions): AsyncGenerator<unknown
   if (options.settingsPath) args.push('--settings', options.settingsPath);
   for (const p of options.plugins ?? []) args.push('--plugin-dir', p);
   if (options.mcpConfigPath) args.push('--mcp-config', options.mcpConfigPath);
+  // variadic 旗标：置于 extraArgs 之前，工具名后的其他旗标（- 开头）自然终止收集
+  if (options.disallowedTools && options.disallowedTools.length > 0) {
+    args.push('--disallowedTools', ...options.disallowedTools);
+  }
   if (options.extraArgs && options.extraArgs.length > 0) args.push(...options.extraArgs);
 
   const child = spawn(binary, args, { cwd: options.cwd, stdio: ['pipe', 'pipe', 'pipe'] });

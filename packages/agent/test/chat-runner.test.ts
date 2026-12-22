@@ -1,10 +1,22 @@
 import { describe, expect, it } from 'vitest';
-import { runChat, type ChatAssignFrame, type ChatRunnerDeps } from '../src/chat-runner.js';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  runChat,
+  handleChatAssign,
+  CHAT_DISALLOWED_TOOLS,
+  type ChatAssignFrame,
+  type ChatRunnerDeps,
+  type ChatAssignHandlerDeps,
+} from '../src/chat-runner.js';
+import { WorkdirLock } from '../src/queue.js';
 import type { SentFrame } from '../src/runner.js';
 
 /**
  * 聊天回合执行器测试（chat-runner）：query 替身注入，断言 chat_reply/chat_fail 帧与
  * query options（resume/权限/选项合并）。纯对话通道：无标记行解析/产物/成果裁定副作用。
+ * 独立聊天线程（T-54 方案 A）：不取 workdir 锁（与任务并发）+ 只读硬约束 disallowedTools。
  */
 
 const baseFrame: ChatAssignFrame = {
@@ -202,5 +214,184 @@ describe('runChat 失败路径', () => {
     const { frames, conn } = collector();
     await runChat(conn, baseFrame, { query: () => gen([initMsg, textMsg('答'), resultMsg()]) });
     expect(frames[0].type).toBe('chat_reply');
+  });
+});
+/** handleChatAssign 测试替身：门禁/注册回调可观察，query 工厂记录 options */
+function handlerHarness(over: Partial<ChatAssignHandlerDeps> = {}): {
+  frames: SentFrame[];
+  seen: Record<string, unknown>[];
+  keys: string[];
+  started: string[];
+  ended: string[];
+  deps: ChatAssignHandlerDeps;
+} {
+  const { frames, conn } = collector();
+  const seen: Record<string, unknown>[] = [];
+  const keys: string[] = [];
+  const started: string[] = [];
+  const ended: string[] = [];
+  const deps: ChatAssignHandlerDeps = {
+    isDraining: () => false,
+    assertWorkdirAllowed: () => {},
+    makeQuery: (key) => (options) => {
+      keys.push(key);
+      seen.push(options);
+      return gen([initMsg, textMsg('答'), resultMsg()]);
+    },
+    onRunStart: (key) => started.push(key),
+    onRunEnd: (key) => ended.push(key),
+    defaultTimeoutS: 900,
+    ...over,
+  };
+  return { frames, conn, seen, keys, started, ended, deps };
+}
+
+/** handleChatAssign 为 fire-and-forget：等微任务/宏任务排空断言帧 */
+const drain = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+
+describe('聊天只读硬约束（CHAT_DISALLOWED_TOOLS）', () => {
+  it('deny 清单覆盖写类/委派类工具，保留读类工具', () => {
+    for (const t of ['Bash', 'PowerShell', 'Edit', 'Write', 'NotebookEdit', 'Agent', 'Workflow']) {
+      expect(CHAT_DISALLOWED_TOOLS).toContain(t);
+    }
+    for (const t of ['Read', 'Grep', 'Glob']) {
+      expect(CHAT_DISALLOWED_TOOLS).not.toContain(t);
+    }
+  });
+
+  it('runChat 透传 disallowedTools 到 query options（副本，防外部变更）', async () => {
+    const { frames, conn } = collector();
+    let seen: Record<string, unknown> = {};
+    const src = ['Bash', 'Edit'];
+    const deps: ChatRunnerDeps = {
+      query: (options) => {
+        seen = options;
+        return gen([initMsg, textMsg('答'), resultMsg()]);
+      },
+      disallowedTools: src,
+    };
+    await runChat(conn, baseFrame, deps);
+    expect(frames[0].type).toBe('chat_reply');
+    expect(seen.disallowedTools).toEqual(src);
+    expect(seen.disallowedTools).not.toBe(src);
+  });
+
+  it('无 disallowedTools → options 不带该键（任务通道零影响）', async () => {
+    const { conn } = collector();
+    let seen: Record<string, unknown> = {};
+    await runChat(conn, baseFrame, {
+      query: (options) => {
+        seen = options;
+        return gen([initMsg, textMsg('答'), resultMsg()]);
+      },
+    });
+    expect('disallowedTools' in seen).toBe(false);
+  });
+});
+
+describe('handleChatAssign（独立聊天线程派发）', () => {
+  it('任务持同 workdir 文件锁 → 聊天回合仍执行并回 chat_reply（不互斥）', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tr-chat-lock-'));
+    const workdir = join(dir, 'repo');
+    // 模拟任务执行：外部持有同 workdir 锁（聊天路径不得因它拒绝）
+    const lock = new WorkdirLock(workdir, join(dir, 'locks'));
+    expect(lock.tryAcquire()).toBe(true);
+
+    const h = handlerHarness();
+    handleChatAssign(h.conn, { ...baseFrame, workdir }, h.deps);
+    await drain();
+
+    expect(h.frames).toHaveLength(1);
+    expect(h.frames[0]).toMatchObject({ type: 'chat_reply', chat_id: 7, message_id: 42, result: '答' });
+    expect(h.keys).toEqual(['chat-7']);
+    expect(h.started).toEqual(['chat-7']);
+    expect(h.ended).toEqual(['chat-7']);
+    expect(h.seen[0].cwd).toBe(workdir);
+    expect(h.seen[0].disallowedTools).toEqual([...CHAT_DISALLOWED_TOOLS]);
+    lock.release();
+  });
+
+  it('bypass 权限模式下仍注入只读 deny（deny 优先于权限模式）', async () => {
+    const h = handlerHarness({
+      permissionMode: 'bypassPermissions',
+      allowDangerouslySkipPermissions: true,
+      sdkOptions: { extraArgs: ['--foo'] },
+    });
+    handleChatAssign(h.conn, baseFrame, h.deps);
+    await drain();
+    expect(h.seen[0].permissionMode).toBe('bypassPermissions');
+    expect(h.seen[0].allowDangerouslySkipPermissions).toBe(true);
+    expect(h.seen[0].disallowedTools).toEqual([...CHAT_DISALLOWED_TOOLS]);
+    expect(h.seen[0].extraArgs).toEqual(['--foo']);
+  });
+
+  it('drain 门禁 → chat_fail{busy}，不起跑、不登记在跑', async () => {
+    const h = handlerHarness({ isDraining: () => true });
+    handleChatAssign(h.conn, baseFrame, h.deps);
+    await drain();
+    expect(h.frames).toEqual([{ type: 'chat_fail', chat_id: 7, message_id: 42, reason: 'busy' }]);
+    expect(h.keys).toEqual([]);
+    expect(h.started).toEqual([]);
+  });
+
+  it('workdir 未授权 → chat_fail{workdir_not_allowed}，不起跑', async () => {
+    const h = handlerHarness({
+      assertWorkdirAllowed: () => {
+        throw new Error('not allowed');
+      },
+    });
+    handleChatAssign(h.conn, baseFrame, h.deps);
+    await drain();
+    expect(h.frames).toEqual([{ type: 'chat_fail', chat_id: 7, message_id: 42, reason: 'workdir_not_allowed' }]);
+    expect(h.started).toEqual([]);
+  });
+
+  it('timeout_s 缺省取 defaultTimeoutS（runChat 定时器据此触发 timeout）', async () => {
+    const hang = (options: Record<string, unknown>): AsyncGenerator<unknown> =>
+      (async function* () {
+        const controller = options.abortController as AbortController;
+        await new Promise<void>((_resolve, reject) => {
+          controller.signal.addEventListener(
+            'abort',
+            () => setTimeout(() => reject(new Error('killed')), 0),
+            { once: true },
+          );
+        });
+      })();
+    const h = handlerHarness({ defaultTimeoutS: 0.05, makeQuery: () => hang });
+    handleChatAssign(h.conn, baseFrame, h.deps);
+    await new Promise((r) => setTimeout(r, 120));
+    expect(h.frames[0]).toMatchObject({ type: 'chat_fail', reason: 'timeout' });
+  });
+
+  it('帧显式 timeout_s 优先于 defaultTimeoutS', async () => {
+    const hang = (options: Record<string, unknown>): AsyncGenerator<unknown> =>
+      (async function* () {
+        const controller = options.abortController as AbortController;
+        await new Promise<void>((_resolve, reject) => {
+          controller.signal.addEventListener(
+            'abort',
+            () => setTimeout(() => reject(new Error('killed')), 0),
+            { once: true },
+          );
+        });
+      })();
+    // defaultTimeoutS 巨大：若帧值未被采用，测试会挂到 vitest 超时而非快速 timeout
+    const h = handlerHarness({ defaultTimeoutS: 3600, makeQuery: () => hang });
+    handleChatAssign(h.conn, { ...baseFrame, timeout_s: 0.05 }, h.deps);
+    await new Promise((r) => setTimeout(r, 120));
+    expect(h.frames[0]).toMatchObject({ type: 'chat_fail', reason: 'timeout' });
+  });
+
+  it('runChat 失败路径也走 onRunEnd（在跑登记不泄漏）', async () => {
+    const h = handlerHarness({
+      makeQuery: () => async function* (): AsyncGenerator<unknown> {
+        throw new Error('spawn boom');
+      },
+    });
+    handleChatAssign(h.conn, baseFrame, h.deps);
+    await drain();
+    expect(h.frames[0]).toMatchObject({ type: 'chat_fail', reason: 'executor_error', detail: 'spawn boom' });
+    expect(h.ended).toEqual(['chat-7']);
   });
 });

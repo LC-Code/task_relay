@@ -50,7 +50,7 @@ export const CHAT_ERROR_LABELS: Record<string, string> = {
   no_messages: '还没有对话内容，请先发送至少一条消息',
   parse_failed: '总结解析失败，请重试或手动填写',
   timeout: 'Agent 响应超时，请重试',
-  busy: '该机器正在执行其他任务（同仓库串行），请稍后重发',
+  busy: '该机器正在升级维护窗口，请稍后重发',
   workdir_not_allowed: 'Agent 未授权该项目的仓库目录，请检查 Agent 配置',
   missing_session_id: 'Agent 执行未返回会话标识，请重发',
 };

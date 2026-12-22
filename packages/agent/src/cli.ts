@@ -8,7 +8,7 @@ import { AGENT_CAPS } from '@taskrelay/shared';
 import { assertWorkdirAllowed, loadConfig } from './config.js';
 import { AgentConnection, type Transport } from './ws-client.js';
 import { runTask, PERMISSION_MAP, type AssignFrame, type RunnerDeps } from './runner.js';
-import { runChat } from './chat-runner.js';
+import { handleChatAssign, type ChatAssignFrame } from './chat-runner.js';
 import { captureBaseline, captureBaselineCommit, captureChanges, commitAndPush } from './git.js';
 import { rollbackTaskChanges } from './rollback.js';
 import { UpgradeChannel, type InterruptedRollbackResult } from './upgrade-push.js';
@@ -147,6 +147,8 @@ async function main(): Promise<void> {
         settingsPath: cfg.claude_settings_file,
         plugins: cfg.claude_plugins,
         mcpConfigPath,
+        // 聊天通道只读硬约束（SDK 分支同名选项原生透传；任务通道不带此键）
+        disallowedTools: Array.isArray(o.disallowedTools) ? (o.disallowedTools as string[]) : undefined,
         extraArgs: cfg.claude_extra_args,
         abortController: controller,
         binary: cliBinary,
@@ -426,53 +428,22 @@ async function main(): Promise<void> {
         });
         return;
       }
-      /* ---------- 需求沟通聊天回合（纯对话：无标记行解析/成果裁定/git 提交；与任务同 workdir 文件锁互斥） ---------- */
+      /* ---------- 需求沟通聊天回合（纯对话：无标记行解析/成果裁定/git 提交；独立聊天线程——
+         不取 workdir 文件锁，与同仓库任务执行并发，安全兜底 = 只读硬约束，见 handleChatAssign） ---------- */
       case 'chat_assign': {
-        const chatId = Number(frame.chat_id);
-        const messageId = Number(frame.message_id);
-        const chatWorkdir = String(frame.workdir ?? '');
-        const failChat = (reason: string, detail?: string): void => {
-          conn.send({ type: 'chat_fail', chat_id: chatId, message_id: messageId, reason, ...(detail ? { detail } : {}) });
-        };
-        // §10 drain 门禁：升级待执行期间聊天回合回 busy（复用 busy 语义；会话本体在 hub 侧零丢失，升级后可继续提问）
-        if (channel.isDraining()) {
-          failChat('busy');
-          return;
-        }
-        try {
-          assertWorkdirAllowed(chatWorkdir, cfg.allowed_workdirs);
-        } catch {
-          failChat('workdir_not_allowed');
-          return;
-        }
-        const lock = new WorkdirLock(chatWorkdir);
-        if (!lock.tryAcquire()) {
-          // 同 workdir 有任务/聊天在执行：拒本轮（用户稍后重发；Hub pending 回合由懒过期兜底）
-          failChat('busy');
-          return;
-        }
-        const key = `chat-${chatId}`;
-        runningExecutions.add(key); // drain 门禁：在跑聊天轮次登记
-        void runChat(
-          { send: (f) => conn.send(f) },
-          {
-            chat_id: chatId,
-            message_id: messageId,
-            prompt: String(frame.prompt ?? ''),
-            workdir: chatWorkdir,
-            session_id: typeof frame.session_id === 'string' ? frame.session_id : undefined,
-            timeout_s: typeof frame.timeout_s === 'number' ? frame.timeout_s : cfg.task_timeout_s,
+        handleChatAssign({ send: (f) => conn.send(f) }, frame as unknown as ChatAssignFrame, {
+          isDraining: () => channel.isDraining(),
+          assertWorkdirAllowed: (dir) => assertWorkdirAllowed(dir, cfg.allowed_workdirs),
+          makeQuery,
+          onRunStart: (key) => runningExecutions.add(key), // drain 门禁：在跑聊天轮次登记
+          onRunEnd: (key) => {
+            runningExecutions.delete(key);
+            aborts.delete(key);
           },
-          {
-            query: makeQuery(key),
-            permissionMode: PERMISSION_MAP[cfg.permission_mode] ?? 'dontAsk',
-            allowDangerouslySkipPermissions: cfg.permission_mode === 'bypass',
-            sdkOptions: machineSdkOptions(),
-          },
-        ).finally(() => {
-          runningExecutions.delete(key);
-          lock.release();
-          aborts.delete(key);
+          permissionMode: PERMISSION_MAP[cfg.permission_mode] ?? 'dontAsk',
+          allowDangerouslySkipPermissions: cfg.permission_mode === 'bypass',
+          sdkOptions: machineSdkOptions(),
+          defaultTimeoutS: cfg.task_timeout_s,
         });
         return;
       }

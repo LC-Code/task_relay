@@ -62,7 +62,9 @@ cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web
 - **需求沟通聊天**（建任务「聊一聊」侧栏）：`chat_sessions/chat_messages` 表 + Agent 帧
   `chat_assign/chat_reply/chat_fail`（纯对话通道：无标记行/产物/git）+ REST 轮询取更新
   （USER_PUSH 钉死 7 帧不新增）；`tasks.chat_session_id`（无 FK 同 schedule_id 先例）→ 沟通记录
-  烘入 assign prompt、建任务即关会话。机制详解见 `docs/client-connection.md` §1.8。
+  烘入 assign prompt、建任务即关会话。**独立聊天线程**（T-54）：聊天不取 per-workdir 锁、与任务
+  并发，安全兜底 = 只读硬约束 `CHAT_DISALLOWED_TOOLS`（deny 写类/委派类，bypass 下仍生效）。
+  机制详解见 `docs/client-connection.md` §1.8。
 - **升级通道与取消回滚**（二期）：`agents.caps_json/upgrade_state/upgrade_state_json` 列 + 帧
   `upgrade`（下行）/`upgrade_accepted/deferred/done/failed`（上行）+ `cancel.rollback?`/`hello.caps?`
   可选字段；hub 基线 = 下发 tarball 的 VERSION，推送状态机 pushed→accepted→draining→done/failed，
