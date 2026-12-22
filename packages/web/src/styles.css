@@ -1009,13 +1009,14 @@ input[type='radio'] {
 .task-note .task-time:hover::after {
   opacity: 1;
 }
-/* 便签动作行（编辑=待认领 / 取消=可取消态 / 归档=终止态，互斥至多一枚）：
-   浮于便签右下角（绝对定位不占位——时间行独占底部左侧，T-46 补充）；半透明贴纸质感；
+/* 便签动作行（编辑+取消=待认领可取消 / 取消=可取消态 / 归档=终止态未归档）：
+   浮于便签右上角（编号头右侧空白区，绝对定位不占位——底部左侧独占给时间行，
+   避免悬停按钮压住自动提交标记/时间，T-46 补充）；半透明贴纸质感；
    默认隐藏，悬停/键盘聚焦便签时浮现；触屏无悬停则常显 */
 .task-note-actions {
   position: absolute;
   right: 10px;
-  bottom: 9px;
+  top: 10px;
   display: flex;
   justify-content: flex-end;
   gap: 6px;
