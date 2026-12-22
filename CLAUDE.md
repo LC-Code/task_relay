@@ -80,8 +80,12 @@ cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web
 
 ## 部署速记
 
-- **任务完成即部署（强制约束）**：每一个任务完成之后，都必须在 WSL 的 Docker 中以 **all-in-one 单容器**
-  形态完成部署（禁用两容器 compose 栈代替）；未部署不得视为任务完成。步骤：
+- **任务完成标准（2026-12-22 放宽，原「任务完成即部署」强制约束废止）**：任务完成 = 单元/集成测试全绿
+  （覆盖率达标）+ 行为变更类任务经一次性 hub E2E 验证；**不再要求每任务构建 all-in-one 镜像部署**。
+  测试一律用轻量形态、不依赖 all-in-one：vitest（hub `app.inject` + 临时 SQLite / web jsdom）、一次性
+  hub 进程（随机端口 + 假 CLI + 真 git fixture，脚本在 `~/taskrelay-verify/`）、无头浏览器截图。
+- **all-in-one 部署时机 = 发版节点**：发版时批量部署（发版仍必须 all-in-one 单容器形态，禁用两容器
+  compose 栈代替；生产服务器同形态）；任务明确要求部署验证或发版类任务仍即时部署。步骤：
   `docker build -f deploy/Dockerfile.allinone --build-arg BUILD_SHA=$(git rev-parse --short HEAD) -t taskrelay-allinone:latest .`（仓库根目录）→
   `docker rm -f taskrelay`（如存在）→ `docker run -d --name taskrelay --restart unless-stopped
   -p 127.0.0.1:8082:8082 -e HUB_JWT_SECRET="$(grep '^HUB_JWT_SECRET=' deploy/.env | cut -d= -f2)"
