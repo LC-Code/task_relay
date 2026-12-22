@@ -40,6 +40,13 @@ CREATE TABLE IF NOT EXISTS agents (
   status TEXT NOT NULL DEFAULT 'offline',
   last_seen_at TEXT,
   version TEXT,
+  -- 升级通道（docs/agent-upgrade.md §5/§6）：caps_json=hello 能力声明（JSON 数组，如 ["upgrade"]；
+  -- 旧 agent NULL=仅手动路径）；upgrade_state=推送状态机（NULL/AGENT_UPGRADE_STATES：pushed/accepted/
+  -- draining/done/failed）；upgrade_state_json=状态详情（deferred 清单 {running,chat} / 失败 {stage,error} /
+  -- done {version}）。存量库经 PRAGMA 列迁移补列（db/index.ts）。
+  caps_json TEXT,
+  upgrade_state TEXT,
+  upgrade_state_json TEXT,
   done_count INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );

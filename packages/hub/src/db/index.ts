@@ -20,6 +20,10 @@ export function openDatabase(path: string): HubDb {
     ['workdir', 'workdir TEXT'],
     ['permission_mode', "permission_mode TEXT NOT NULL DEFAULT 'bypass'"],
     ['install_config_enc', 'install_config_enc TEXT'],
+    // 升级通道二期（docs/agent-upgrade.md §5/§6）：能力声明 + 推送状态机
+    ['caps_json', 'caps_json TEXT'],
+    ['upgrade_state', 'upgrade_state TEXT'],
+    ['upgrade_state_json', 'upgrade_state_json TEXT'],
   ];
   for (const [name, ddl] of agentAdds) {
     if (!agentCols.some((c) => c.name === name)) db.prepare(`ALTER TABLE agents ADD COLUMN ${ddl}`).run();

@@ -110,11 +110,19 @@ export function getAgentByTokenHash(db: Database.Database, tokenHash: string): A
 export function updateAgentHello(
   db: Database.Database,
   id: number,
-  u: { allowed_workdirs: string[]; max_concurrency: number; version?: string | null; location?: string | null },
+  u: { allowed_workdirs: string[]; max_concurrency: number; version?: string | null; location?: string | null; caps?: string[] | null },
 ): void {
+  // caps_json 逐次 hello 覆写（能力声明以最近一次 hello 为准；旧 agent 无字段 → NULL=仅手动路径）
   db.prepare(
-    `UPDATE agents SET allowed_workdirs = ?, max_concurrency = ?, version = COALESCE(?, version), location = COALESCE(?, location) WHERE id = ?`,
-  ).run(JSON.stringify(u.allowed_workdirs), u.max_concurrency, u.version ?? null, u.location ?? null, id);
+    `UPDATE agents SET allowed_workdirs = ?, max_concurrency = ?, version = COALESCE(?, version), location = COALESCE(?, location), caps_json = ? WHERE id = ?`,
+  ).run(
+    JSON.stringify(u.allowed_workdirs),
+    u.max_concurrency,
+    u.version ?? null,
+    u.location ?? null,
+    u.caps !== undefined && u.caps !== null ? JSON.stringify(u.caps) : null,
+    id,
+  );
 }
 
 export interface AgentHeartbeatUpdate {

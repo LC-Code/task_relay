@@ -12,6 +12,7 @@ import {
   TASK_STATUSES,
   TEXT_MAX,
   TITLE_MAX,
+  UPGRADE_FAILED_STAGES,
 } from './constants.js';
 
 /**
@@ -87,6 +88,30 @@ export type TaskChainNode = z.infer<typeof TaskChainNodeSchema>;
 export const MessageReplySchema = z
   .object({ content: z.string().min(1).max(TEXT_MAX), option: z.string().max(300).optional() })
   .strict();
+
+/**
+ * 取消任务请求体（POST /api/tasks/:publicId/cancel，docs/agent-upgrade.md §9）。
+ * rollback=true →「取消并回滚」：cancel 帧携带 rollback 标志，Agent 中断执行器后以执行前基线树
+ * 恢复工作区、已推送提交 revert（§7 模块）。仅 running/waiting_confirm 有回滚意义
+ * （pending/assigned 未执行无更改）；无 caps 旧 agent 由 hub 拒 rollback_unsupported（UI 隐藏入口）。
+ */
+export const CancelTaskRequestSchema = z.object({ rollback: z.boolean().optional() }).strict();
+
+/**
+ * Agent 升级状态详情（agents.upgrade_state_json 解析；GET /api/agents 行内 upgrade_info）。
+ * 按 upgrade_state 取值语义填充：draining → running/chat（等待清单，UI「等待任务 T-xx 完成中」）；
+ * failed → stage/error（升级失败浮出）；done → version（换入版本）。
+ */
+export const AgentUpgradeInfoSchema = z
+  .object({
+    running: z.array(z.string().min(1).max(20)).max(1000).optional(),
+    chat: z.number().int().min(0).max(1000).optional(),
+    stage: z.enum(UPGRADE_FAILED_STAGES).optional(),
+    error: z.string().max(TEXT_MAX).optional(),
+    version: z.string().min(1).max(50).optional(),
+  })
+  .strict();
+export type AgentUpgradeInfo = z.infer<typeof AgentUpgradeInfoSchema>;
 
 export const ScheduleRequestSchema = z
   .object({

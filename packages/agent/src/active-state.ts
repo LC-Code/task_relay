@@ -9,6 +9,9 @@ export interface ActiveTaskState {
   workdir: string;
   /** 执行前基线树 sha（成果裁定基线；question→answer 接续复用原基线，null=快照曾失败降级 legacy） */
   baseline: string | null;
+  /** 执行前基线提交 sha（docs/agent-upgrade.md §7 回滚锚点：界定执行期间提交 B..HEAD；
+   *  可选字段——旧盘上文件无此键 → 回滚降级仅工作区恢复；null=执行前仓库无提交） */
+  baseline_commit?: string | null;
 }
 
 export interface LoadResult {
@@ -41,7 +44,13 @@ export class ActiveStateStore {
           const e = value as Partial<ActiveTaskState>;
           if (typeof e.session_id !== 'string' || typeof e.workdir !== 'string') continue;
           if (e.baseline !== null && e.baseline !== undefined && typeof e.baseline !== 'string') continue;
-          states.set(id, { session_id: e.session_id, workdir: e.workdir, baseline: e.baseline ?? null });
+          if (e.baseline_commit !== null && e.baseline_commit !== undefined && typeof e.baseline_commit !== 'string') continue;
+          states.set(id, {
+            session_id: e.session_id,
+            workdir: e.workdir,
+            baseline: e.baseline ?? null,
+            ...(e.baseline_commit !== undefined ? { baseline_commit: e.baseline_commit } : {}),
+          });
         }
       }
       return { states };

@@ -12,6 +12,7 @@ import {
   TEXT_MAX,
   DIFF_MAX,
   PERMISSION_MODES,
+  UPGRADE_FAILED_STAGES,
 } from './constants.js';
 
 /**
@@ -36,6 +37,9 @@ export const HelloSchema = z
     max_concurrency: z.number().int().min(1).max(8),
     running_tasks: z.array(PublicId).max(1000),
     completed_pending: z.array(PublicId).max(1000),
+    /** 能力声明（docs/agent-upgrade.md §5）：新 agent 携带（如 ["upgrade"]）声明可推送升级；旧 agent 无此字段。
+     *  宽松字符串上限（前向兼容未来 cap），hub 以 includes 判定；可选字段对旧 agent 向后兼容。 */
+    caps: z.array(z.string().min(1).max(32)).max(16).optional(),
   })
   .strict();
 
@@ -169,6 +173,36 @@ export const ChatFailSchema = z
   })
   .strict();
 
+/* ---------- 升级通道帧（docs/agent-upgrade.md §6；hub 基线 = 自己下发 tarball 的 VERSION） ---------- */
+
+/** Agent→Hub：升级受理（开始 drain；§10 门禁：停领新活/聊天 busy/等待在跑工作退出） */
+export const UpgradeAcceptedSchema = z
+  .object({ type: z.literal('upgrade_accepted'), version: z.string().min(1).max(50) })
+  .strict();
+
+/** Agent→Hub：等待在跑工作完成（drain 挂起；running=在跑任务 public_id 清单，chat=在跑聊天轮次数） */
+export const UpgradeDeferredSchema = z
+  .object({
+    type: z.literal('upgrade_deferred'),
+    running: z.array(PublicId).max(1000),
+    chat: z.number().int().min(0).max(1000),
+  })
+  .strict();
+
+/** Agent→Hub：升级完成（即将重启重连；version=换入后的新版本 x.y.z[+sha]） */
+export const UpgradeDoneSchema = z
+  .object({ type: z.literal('upgrade_done'), version: z.string().min(1).max(50) })
+  .strict();
+
+/** Agent→Hub：升级失败（stage 阶段枚举；error 人读原因入 upgrade_state_json 供 UI 浮出） */
+export const UpgradeFailedSchema = z
+  .object({
+    type: z.literal('upgrade_failed'),
+    stage: z.enum(UPGRADE_FAILED_STAGES),
+    error: z.string().min(1).max(TEXT_MAX),
+  })
+  .strict();
+
 export const AGENT_UP_FRAME = z.discriminatedUnion('type', [
   HelloSchema.extend({ type: z.literal('hello') }).strict(),
   StartedSchema,
@@ -184,6 +218,10 @@ export const AGENT_UP_FRAME = z.discriminatedUnion('type', [
   ReconcileFrameSchema,
   ChatReplySchema,
   ChatFailSchema,
+  UpgradeAcceptedSchema,
+  UpgradeDeferredSchema,
+  UpgradeDoneSchema,
+  UpgradeFailedSchema,
 ]);
 
 /* ---------- Agent 下行帧 ---------- */
@@ -224,7 +262,12 @@ export const AssignSchema = z
   })
   .strict();
 
-export const CancelSchema = z.object({ type: z.literal('cancel'), task_id: PublicId }).strict();
+/** 取消帧：rollback=true（docs/agent-upgrade.md §9 看板「取消并回滚」）→ Agent 中断执行器后
+ *  以执行前基线树回滚任务更改（§7 模块）并把结果写任务线程事件；旧 agent 无 caps 不识别此标志
+ *  （既有 unknown-frame 语义安全：按普通取消处理——hub 对无 caps agent 隐藏入口，不产生半态）。 */
+export const CancelSchema = z
+  .object({ type: z.literal('cancel'), task_id: PublicId, rollback: z.boolean().optional() })
+  .strict();
 
 export const AnswerSchema = z
   .object({
@@ -245,6 +288,22 @@ export const ReconcileRejectSchema = z
   })
   .strict();
 
+/** Hub→Agent：推送升级指令（docs/agent-upgrade.md §6）。src = tarball 路径（相对 hub HTTP 基址，
+ *  Agent 与自身 httpBase 拼接下载）；sha256 = tarball 校验和（下载后强制校验，§10）；
+ *  force=true 为强制升级（§8：中断在跑 executor + 取消回滚闭环后才换包）；
+ *  tasks = 强制升级时被 hub 取消的任务 public_id 集（§8 回滚范围精确制：agent 仅回滚这些任务，
+ *  上下文丢失 → 回滚失败中止升级，不误滚无关任务）。 */
+export const UpgradeSchema = z
+  .object({
+    type: z.literal('upgrade'),
+    version: z.string().min(1).max(50),
+    src: z.string().min(1).max(4096),
+    sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    force: z.boolean().optional(),
+    tasks: z.array(PublicId).max(200).optional(),
+  })
+  .strict();
+
 export const AGENT_DOWN_FRAME = z.discriminatedUnion('type', [
   HelloOkSchema,
   AssignSchema,
@@ -253,6 +312,7 @@ export const AGENT_DOWN_FRAME = z.discriminatedUnion('type', [
   AnswerSchema,
   PongSchema,
   ReconcileRejectSchema,
+  UpgradeSchema,
 ]);
 
 /* ---------- 用户 WS 推送判别联合 ---------- */

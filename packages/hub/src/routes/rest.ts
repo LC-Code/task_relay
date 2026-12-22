@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {
+  CancelTaskRequestSchema,
   CreateTaskRequestSchema,
   TEXT_MAX,
   TITLE_MAX,
@@ -25,7 +26,8 @@ import { isTerminal, agentUpgradeStatus } from '@taskrelay/shared';
 import type { TaskStatus } from '@taskrelay/shared';
 import { wsHub } from '../ws/gateway.js';
 import { cronMinIntervalOk, cronValid } from '../scheduler/index.js';
-import { loadBaselineVersion } from '../install/version.js';
+import { loadBaselineSha256, loadBaselineVersion } from '../install/version.js';
+import { UPGRADE_TARBALL_SRC, isInflightUpgrade, parseCaps, parseUpgradeInfo, setUpgradeState } from '../services/upgrade-service.js';
 
 const SCHEDULE_PER_USER_CAP = 20;
 const ACTIVE_TASK_CAP = 200;
@@ -187,16 +189,71 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
   });
 
   /* ---------- agents ---------- */
-  // 升级可见性一期（docs/agent-upgrade.md §3/§4）：基线 = 自己下发 tarball 的 VERSION；
-  // 每行输出 upgrade_status（latest/behind/ahead/unknown）+ needs_upgrade 标记（behind 即 true）。
+  // 升级可见性（docs/agent-upgrade.md §3/§4 一期 + §6 二期）：基线 = 自己下发 tarball 的 VERSION；
+  // 每行输出 upgrade_status（latest/behind/ahead/unknown）+ needs_upgrade 标记（behind 即 true）
+  // + upgrade_state/upgrade_info（推送状态机与详情：draining 等待清单 / failed stage+error）+ caps（回滚/推送能力）。
   app.get('/api/agents', { preHandler: pre }, (req) => {
     const baseline = loadBaselineVersion();
     return {
       agents: repo.listAgents(req.server.db, req.user!.id).map((a) => {
         const upgrade_status = agentUpgradeStatus(a.version, baseline);
-        return { ...a, token_hash: undefined, token_enc: undefined, upgrade_status, needs_upgrade: upgrade_status === 'behind' };
+        return {
+          ...a,
+          token_hash: undefined,
+          token_enc: undefined,
+          caps_json: undefined,
+          upgrade_state_json: undefined,
+          caps: parseCaps(a.caps_json),
+          upgrade_state: a.upgrade_state,
+          upgrade_info: parseUpgradeInfo(a.upgrade_state_json),
+          upgrade_status,
+          needs_upgrade: upgrade_status === 'behind',
+        };
       }),
     };
+  });
+
+  /**
+   * 强制升级（docs/agent-upgrade.md §8，人工决断 + 回滚闭环）：drain 等待过久时管理员触发——
+   * 取消该 agent 在跑/待确认任务（复用 cancelTask 主表合法迁移 + 既有 cancel 帧中断路径）→
+   * 下发 upgrade{force:true}（agent：中断 executor → 回滚更改（§7）→ 回滚失败中止升级 → 才换包重启）。
+   * IDOR：非属主 404；前置：在线 + caps + 落后（ahead/最新 409 nothing_to_upgrade 防降级/无意义）。
+   */
+  app.post<{ Params: { id: string } }>('/api/agents/:id/force-upgrade', { preHandler: pre }, async (req, reply) => {
+    const id = Number(req.params.id);
+    const agent = Number.isInteger(id) && id > 0 ? repo.getAgentById(req.server.db, id) : null;
+    if (!agent || agent.user_id !== req.user!.id) return reply.code(404).send({ error: 'not_found' });
+    if (agent.status !== 'online' || !wsHub.agentConnected(agent.id)) return reply.code(409).send({ error: 'agent_offline' });
+    if (!parseCaps(agent.caps_json).includes('upgrade')) return reply.code(409).send({ error: 'upgrade_unsupported' });
+    const baseline = loadBaselineVersion();
+    const sha256 = loadBaselineSha256();
+    if (!baseline || !sha256) return reply.code(409).send({ error: 'baseline_unavailable' });
+    if (agentUpgradeStatus(agent.version, baseline) !== 'behind') return reply.code(409).send({ error: 'nothing_to_upgrade' });
+    // 取消在跑/待确认任务（§8.2：running/waiting_confirm → cancelled；有工作区更改才需回滚，
+    // pending/assigned 未执行无更改不触碰）。cancelTask 归属校验同属主（任务与 agent 同用户）。
+    const rows = req.server.db
+      .prepare("SELECT public_id FROM tasks WHERE agent_id = ? AND status IN ('running','waiting_confirm')")
+      .all(agent.id) as Array<{ public_id: string }>;
+    const cancelled: string[] = [];
+    for (const row of rows) {
+      const res = taskService.cancelTask(req.server.db, row.public_id, req.user!.id);
+      if (!res.ok) continue; // 竞态兜底（他端已消解）：跳过
+      cancelled.push(row.public_id);
+      wsHub.agentSend(agent.id, { type: 'cancel', task_id: row.public_id }); // 既有 cancel 路径：中断 executor
+    }
+    // tasks = 被取消任务集（§8 回滚范围精确制）；上下文丢失时 agent 中止升级而非误滚无关任务
+    wsHub.agentSend(agent.id, { type: 'upgrade', version: baseline, src: UPGRADE_TARBALL_SRC, sha256, force: true, tasks: cancelled });
+    // 状态收尾：进行中（accepted/draining）保持（agent 接管后续帧更新）；否则置 pushed（派发排除即刻生效）
+    if (!isInflightUpgrade(agent.upgrade_state)) setUpgradeState(req.server.db, agent.id, 'pushed');
+    repo.insertAuditLog(req.server.db, {
+      actor_id: req.user!.id,
+      actor_type: 'user',
+      action: 'agent_upgrade_force',
+      target: String(agent.id),
+      ip: req.ip,
+    });
+    app.log.info({ agentId: agent.id, cancelled }, 'force upgrade triggered (cancel + rollback + upgrade)');
+    return { ok: true, cancelled };
   });
 
   app.post('/api/agents', { preHandler: pre }, async (req, reply) => {
@@ -392,12 +449,37 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post<{ Params: { publicId: string } }>('/api/tasks/:publicId/cancel', { preHandler: pre }, async (req, reply) => {
+    const body = CancelTaskRequestSchema.safeParse(req.body ?? {});
+    if (!body.success) return reply.code(400).send({ error: 'invalid_request' });
+    const rollback = body.data.rollback === true;
+    if (rollback) {
+      // §9 取消并回滚：需 agent 能力声明（caps 'upgrade'）——旧 agent 不识别 rollback 标志，
+      // UI 隐藏入口 + 服务端拒绝（不产生半态：任务已取消但更改无人回滚）
+      const taskRow = repo.getTaskByPublicId(req.server.db, req.params.publicId);
+      if (!taskRow || taskRow.user_id !== req.user!.id) return reply.code(404).send({ error: 'not_found' }); // IDOR：404 语义
+      const agent = taskRow.agent_id !== null ? repo.getAgentById(req.server.db, taskRow.agent_id) : null;
+      if (!agent || !parseCaps(agent.caps_json).includes('upgrade')) return reply.code(409).send({ error: 'rollback_unsupported' });
+    }
     const res = taskService.cancelTask(req.server.db, req.params.publicId, req.user!.id);
     if (!res.ok) return reply.code(res.code === 'not_found' ? 404 : 409).send({ error: res.code });
-    if (res.wasRunning && res.agent_id && wsHub.agentConnected(res.agent_id)) {
-      wsHub.agentSend(res.agent_id, { type: 'cancel', task_id: req.params.publicId });
+    if (res.agent_id && wsHub.agentConnected(res.agent_id)) {
+      // rollback：必发帧（waiting_confirm 无 executor 但工作区有更改，agent 需执行回滚）；
+      // 普通取消：仅 wasRunning 发帧（既有语义——中断 executor）
+      if (rollback || res.wasRunning) {
+        wsHub.agentSend(res.agent_id, { type: 'cancel', task_id: req.params.publicId, ...(rollback ? { rollback: true } : {}) });
+      }
     }
-    return { wasRunning: res.wasRunning };
+    if (rollback) {
+      // §7.3 审计：取消并回滚为人工决断操作（actor=user；回滚结果经任务线程事件浮出）
+      repo.insertAuditLog(req.server.db, {
+        actor_id: req.user!.id,
+        actor_type: 'user',
+        action: 'task_cancel_rollback',
+        target: req.params.publicId,
+        ip: req.ip,
+      });
+    }
+    return { wasRunning: res.wasRunning, rollback };
   });
 
   app.post<{ Params: { publicId: string } }>('/api/tasks/:publicId/requeue', { preHandler: pre }, async (req, reply) => {

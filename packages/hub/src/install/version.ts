@@ -23,3 +23,18 @@ export function loadBaselineVersion(): string | null {
     return null;
   }
 }
+
+/**
+ * 读 tarball sha256 校验和（agent-src.tgz.sha256 首字段，小写 hex 归一；docs/agent-upgrade.md §6 安全）。
+ * 缺失/畸形 → null——无校验和不推送升级（推送路径强制 sha256 校验；手动安装器路径同理由自身校验）。
+ */
+export function loadBaselineSha256(): string | null {
+  try {
+    const p = join(installerDir(), 'agent-src.tgz.sha256');
+    if (!existsSync(p)) return null;
+    const first = readFileSync(p, 'utf8').trim().split(/\s+/)[0] ?? '';
+    return /^[0-9a-f]{64}$/.test(first) ? first : null;
+  } catch {
+    return null;
+  }
+}

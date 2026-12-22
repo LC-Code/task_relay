@@ -104,11 +104,22 @@
       幂等安装器 --upgrade（保留 confDir/原子 dist 换/dist.old/lockfile 检测/三平台重启；核心 = packages/agent/src/upgrade.ts 二期推送复用）+
       手动升级指令 UI（复用 install-config 取回流程）+ 发布 runbook「agent 代码变更必 bump 版本」纪律
       （deploy/release-check.mjs 脚本自检警告，agent 包版本 0.1.0 → 0.2.0）
-- [ ] 二期 — 回滚核心模块 + 看板取消并回滚 + 推送升级闭环：基线树恢复 + 已推送提交 revert（绝不改写历史）+
-      线程事件上报；看板/详情取消确认框回滚复选框（仅 running/waiting_confirm，cancel 帧 rollback 标志
-      shared 先行，无 caps 隐藏）；hello caps + upgrade/accepted/deferred/done/failed 帧（§6 穷举同步）+
-      hello 接入检出落后自动推送 + 派发排除 + drain 门禁（停领任务/聊天 busy/pending-upgrade.json 持久化）+
-      强制升级（cancelTask 复用 + 取消+回滚闭环，回滚失败中止升级）
+- [x] 二期 — 回滚核心模块 + 看板取消并回滚 + 推送升级闭环（2026-12-22 落地，T-49）：
+      回滚核心 `packages/agent/src/rollback.ts`（基线树恢复：临时索引 read-tree+checkout-index+基线外新文件删除、
+      .taskrelay/ 排除；执行期间提交：已推送→revert 后 push 绝不改写历史 / 仅本地→reset --hard 基线；
+      回滚锚点 = captureBaselineCommit 基线提交随 active-tasks.json 持久化；结果写任务线程事件 status{phase,text}
+      seq 高水位避让 + 审计）；看板便签「取消」动作 + 详情页「取消并回滚」独立入口（tp- 契约：主按钮钉死即时
+      普通取消）→ CancelTaskDialog 复选框（仅 running/waiting_confirm；agent 无 caps 隐藏并提示版本过旧）；
+      cancel 帧 rollback 标志（shared 先行 CancelTaskRequestSchema，hub caps 守卫 409 rollback_unsupported）；
+      hello caps + upgrade/upgrade_accepted/upgrade_deferred/upgrade_done/upgrade_failed 五帧（§6 穷举同步、
+      tp- conform 绿）+ hello 检出落后自动推送（decideHelloUpgrade：进行中不重推/latest 清状态/校验和缺失不推送）
+      + agents.upgrade_state(_json)/caps_json 列 + 派发排除（UPGRADE_INFLIGHT_STATES）+ drain 门禁
+      （agent 停领 assign→ignored/chat busy/answer→interrupted；pending-upgrade.json 原子持久化+启动重载幂等守卫；
+      upgrade_* 帧断线 outbox 补传）+ 强制升级（POST /api/agents/:id/force-upgrade：取消 running/waiting_confirm +
+      upgrade{force:true} → 中断 executor → 回滚 → 回滚失败中止升级 upgrade_failed{rollback}）+ 安全
+      （tarball sha256 强校验 + 审计 agent_upgrade_push/agent_upgrade_force/task_cancel_rollback）；
+      AgentsPage 推送状态徽章（已下发/升级中/等待任务完成/升级失败，tooltip 等待清单与失败原因）+ 强制升级确认框
+      （受影响任务清单）+ 升级进行中 5s 轮询（USER_PUSH 钉死 7 帧不新增）；agent 包 0.2.0 → 0.3.0
 - [ ] 三期 — 打磨：新 dist 崩溃循环自回滚 + 升级历史 UI + 自动推送开关 + rollback_preview 变更预览 +
       终止态任务回滚（开放问题）
 - [ ] 实操验收：Agent #1 经一期手动路径升级（解锁需求沟通聊天）；二期看板取消回滚实测在跑任务

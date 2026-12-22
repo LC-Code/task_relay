@@ -7,6 +7,7 @@ import {
   appendTaskEvent,
   getAgentById,
   getAgentByTokenHash,
+  insertAuditLog,
   insertMessage as repoInsertMessage,
   updateAgentHello,
   updateAgentHeartbeat,
@@ -17,6 +18,7 @@ import { authenticateBearer } from '../auth/middleware.js';
 import * as taskService from '../services/task-service.js';
 import * as chatService from '../services/chat-service.js';
 import { createTaskNotification } from '../services/notification-service.js';
+import { decideHelloUpgrade, isInflightUpgrade, setUpgradeState } from '../services/upgrade-service.js';
 import { decideReconciliation } from './reconcile.js';
 import { TicketStore } from './tickets.js';
 import { scanWatchdog } from './scan.js';
@@ -140,6 +142,8 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
   const dispatchForAgent = (agentId: number): void => {
     const conn = agentConns.get(agentId);
     if (!conn) return;
+    // §10 drain 门禁（hub 侧）：升级推送进行中的 agent 派发候选排除（停领新活，直至 done/failed 让槽）
+    if (isInflightUpgrade(getAgentById(db, agentId)?.upgrade_state)) return;
     const exclude = awaitingTerminal.get(agentId) ?? new Set<string>();
     for (;;) {
       const payload = taskService.dispatchNext(db, agentId, exclude);
@@ -300,6 +304,7 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
           max_concurrency: hello.data.max_concurrency,
           version: hello.data.version,
           location: hello.data.hostname,
+          caps: hello.data.caps ?? null,
         });
         send(conn, {
           type: 'hello_ok',
@@ -309,6 +314,22 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
           protocol_version: String(PROTOCOL_VERSION),
         });
         applyReconciliation(agent.id, agent.user_id, hello.data);
+        // 升级通道（§5/§6）：hello 接入天然版本核对（零轮询）——落后+caps → 推送；latest → 清状态。
+        // 先于 dispatchForAgent：pushed 置位即派发排除生效（停领新活）。
+        const upgradeDecision = decideHelloUpgrade({
+          version: hello.data.version,
+          caps: hello.data.caps ?? null,
+          upgradeState: agent.upgrade_state,
+        });
+        if (upgradeDecision.setState !== undefined) setUpgradeState(db, agent.id, upgradeDecision.setState);
+        if (upgradeDecision.push) {
+          send(conn, { type: 'upgrade', ...upgradeDecision.push });
+          // §6 安全：推送留痕审计（actor=system，机器判定非人工）
+          insertAuditLog(db, { actor_id: null, actor_type: 'system', action: 'agent_upgrade_push', target: String(agent.id), ip: null });
+          app.log.info({ agentId: agent.id, version: upgradeDecision.push.version }, 'agent upgrade pushed (hello behind with upgrade cap)');
+        } else if (upgradeDecision.reason) {
+          app.log.debug({ agentId: agent.id }, `upgrade check: ${upgradeDecision.reason}`);
+        }
         dispatchForAgent(agentId);
         return;
       }
@@ -467,6 +488,24 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
         if (!res.ok && res.code !== 'stale') app.log.warn({ frame }, 'chat_fail rejected');
         return;
       }
+      /* ---------- 升级通道回传帧（§6；帧经本 agent 已鉴权连接送达，身份即归属。
+       * 状态机 last-writer-wins：hello 对账（报 latest 清状态）为最终校准，乱序/重放安全） ---------- */
+      case 'upgrade_accepted':
+        setUpgradeState(db, agentId, 'accepted');
+        app.log.info({ agentId, version: frame.version }, 'upgrade accepted (drain started)');
+        return;
+      case 'upgrade_deferred':
+        setUpgradeState(db, agentId, 'draining', { running: frame.running, chat: frame.chat });
+        app.log.info({ agentId, running: frame.running, chat: frame.chat }, 'upgrade deferred (waiting for running work)');
+        return;
+      case 'upgrade_done':
+        setUpgradeState(db, agentId, 'done', { version: frame.version });
+        app.log.info({ agentId, version: frame.version }, 'upgrade done (awaiting restart + reconnect)');
+        return;
+      case 'upgrade_failed':
+        setUpgradeState(db, agentId, 'failed', { stage: frame.stage, error: frame.error });
+        app.log.warn({ agentId, stage: frame.stage, error: frame.error }, 'upgrade failed');
+        return;
       default:
         return;
     }

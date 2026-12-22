@@ -1,13 +1,18 @@
 import { hostname } from 'node:os';
 import { chmodSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
 import { query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
+import { AGENT_CAPS } from '@taskrelay/shared';
 import { assertWorkdirAllowed, loadConfig } from './config.js';
 import { AgentConnection, type Transport } from './ws-client.js';
 import { runTask, PERMISSION_MAP, type AssignFrame, type RunnerDeps } from './runner.js';
 import { runChat } from './chat-runner.js';
-import { captureBaseline, captureChanges, commitAndPush } from './git.js';
+import { captureBaseline, captureBaselineCommit, captureChanges, commitAndPush } from './git.js';
+import { rollbackTaskChanges } from './rollback.js';
+import { UpgradeChannel, type InterruptedRollbackResult } from './upgrade-push.js';
+import { resolveNpmRoot } from './upgrade.js';
 import { WorkdirLock } from './queue.js';
 import { uploadArtifactFile } from './uploader.js';
 import { cliQuery, resolveClaudeCli } from './cli-executor.js';
@@ -53,6 +58,16 @@ async function main(): Promise<void> {
   const aborts = new Map<string, AbortController>();
   /** task_id → 执行前基线树 sha（成果裁定基线）；跨 run 记忆化——question→answer 接续复用原任务基线；终态帧删除 */
   const activeBaselines = new Map<string, string | null>();
+  /** task_id → 执行前基线提交 sha（§7 回滚锚点：界定执行期间提交 B..HEAD）；与基线树同刻捕获、同 lifecycle */
+  const activeBaselineCommits = new Map<string, string | null>();
+  /** 在跑执行器键集（task_id | chat-<id>）：drain 门禁查询源（upgrade_deferred running/chat 清单） */
+  const runningExecutions = new Set<string>();
+  /** 中断时捕获的回滚上下文（cancel 帧/强制升级 interruptAll 同步捕获——先于 runTask finally 清理） */
+  const interruptedContexts = new Map<string, { workdir: string; baselineTree: string | null; baselineCommit: string | null }>();
+  /** cancel+rollback（§9 看板路径）待回滚任务：在跑任务待 runTask 退出（executor 进程先退，git 操作不竞态） */
+  const rollbackPendingTasks = new Set<string>();
+  /** task_id → 已发事件 seq 高水位：回滚结果事件取下一 seq（避开 runner 每 run 从 0 起的 (task_id,seq) 幂等去重） */
+  const maxEventSeq = new Map<string, number>();
 
   // T-28 缺口 B：活动任务状态盘上持久化——daemon 重启后 answer 帧仍能找回 session/workdir
   // 接续 run（此前内存 Map 随重启丢失 → ignored{unknown_task} → 任务卡 running 无 surfaced）
@@ -63,13 +78,19 @@ async function main(): Promise<void> {
     activeSessions.set(taskId, st.session_id);
     activeWorkdirs.set(taskId, st.workdir);
     activeBaselines.set(taskId, st.baseline);
+    if (st.baseline_commit !== undefined) activeBaselineCommits.set(taskId, st.baseline_commit);
   }
-  /** 三个活动 Map → 单文件落盘（原子写；失败记日志不致命——持久化是增强不是运行前提） */
+  /** 活动 Map → 单文件落盘（原子写；失败记日志不致命——持久化是增强不是运行前提） */
   const syncActiveState = (): void => {
     try {
       const states = new Map<string, ActiveTaskState>();
       for (const [taskId, sessionId] of activeSessions) {
-        states.set(taskId, { session_id: sessionId, workdir: activeWorkdirs.get(taskId) ?? '', baseline: activeBaselines.get(taskId) ?? null });
+        states.set(taskId, {
+          session_id: sessionId,
+          workdir: activeWorkdirs.get(taskId) ?? '',
+          baseline: activeBaselines.get(taskId) ?? null,
+          baseline_commit: activeBaselineCommits.get(taskId) ?? null,
+        });
       }
       activeStateStore.save(states);
     } catch (err) {
@@ -137,8 +158,10 @@ async function main(): Promise<void> {
     captureChanges,
     captureBaseline: async (workdir) => {
       if (!activeBaselines.has(taskId)) {
+        // 基线树 + 基线提交同刻捕获（query 启动前单线程窗口）：树=成果裁定基线，提交=回滚锚点（§7）
         activeBaselines.set(taskId, await captureBaseline(workdir));
-        syncActiveState(); // 基线随活动状态落盘——重启后接续 run 复用原基线（成果裁定不漏前半段变更）
+        activeBaselineCommits.set(taskId, await captureBaselineCommit(workdir));
+        syncActiveState(); // 基线随活动状态落盘——重启后接续 run 复用原基线（成果裁定不漏前半段变更；回滚锚点不丢）
       }
       return activeBaselines.get(taskId) ?? null;
     },
@@ -146,6 +169,99 @@ async function main(): Promise<void> {
     uploadArtifact: (input) => uploadArtifactFile({ hubHttpBase: httpBase, agentToken: cfg.agent_token }, input),
     sdkOptions: machineSdkOptions(),
   });
+
+  /* ---------- 回滚与升级通道（docs/agent-upgrade.md §7-§10；逻辑本体在 rollback.ts / upgrade-push.ts，此处接线） ---------- */
+
+  /** 回滚结果事件的下一 seq（runner 每 run 从 0 起 → (task_id,seq) 幂等去重会丢事件；高水位避让） */
+  const nextEventSeq = (taskId: string): number => {
+    const n = (maxEventSeq.get(taskId) ?? -1) + 1;
+    maxEventSeq.set(taskId, n);
+    return n;
+  };
+
+  /** runner 出帧 seq 高水位跟踪（event_batch） */
+  const trackSeq = (taskId: string, f: { type: string; events?: Array<{ seq?: unknown }> }): void => {
+    if (f.type !== 'event_batch') return;
+    for (const ev of f.events ?? []) {
+      const seq = Number(ev.seq);
+      if (Number.isInteger(seq) && seq >= 0) maxEventSeq.set(taskId, Math.max(maxEventSeq.get(taskId) ?? 0, seq));
+    }
+  };
+
+  /**
+   * 捕获回滚上下文（cancel 帧/interruptAll 时同步执行——先于 runTask finally 清理活动 Map）。
+   * 帧序竞态裁定：cancel 帧与后续 force 帧之间 executor 可能已退出且 finally 已清理（TCP 分片 +
+   * IO 事件序不可假设），故**任何 cancel 帧到达即捕获**入 interruptedContexts（强制升级回滚按
+   * 帧 tasks 范围取用，范围外条目不消费不误滚）；FIFO 上限防长期累积（消费即删 + 超限淘汰最旧）。
+   */
+  const ROLLBACK_CTX_CAP = 50;
+  const captureInterrupted = (taskId: string): void => {
+    const workdir = activeWorkdirs.get(taskId);
+    if (workdir === undefined) return;
+    interruptedContexts.set(taskId, {
+      workdir,
+      baselineTree: activeBaselines.get(taskId) ?? null,
+      baselineCommit: activeBaselineCommits.get(taskId) ?? null,
+    });
+    while (interruptedContexts.size > ROLLBACK_CTX_CAP) {
+      const oldest = interruptedContexts.keys().next().value;
+      if (oldest === undefined) break;
+      interruptedContexts.delete(oldest);
+    }
+  };
+
+  /** 回滚结果写任务线程事件（详情页时间线 = 回滚状态数据源；status 事件 payload.text 直读） */
+  const sendRollbackEvent = (taskId: string, phase: 'rollback_done' | 'rollback_failed' | 'rollback_skipped', text: string): void => {
+    conn.send({ type: 'event_batch', task_id: taskId, events: [{ seq: nextEventSeq(taskId), type: 'status', payload: { phase, text } }] });
+  };
+
+  /** 单任务回滚（§7 模块消费）：取捕获上下文 → rollbackTaskChanges → 线程事件 + 日志；返回供强制升级裁定 */
+  const rollbackFromContext = async (taskId: string): Promise<InterruptedRollbackResult> => {
+    const ctx = interruptedContexts.get(taskId);
+    interruptedContexts.delete(taskId);
+    if (!ctx) {
+      sendRollbackEvent(taskId, 'rollback_skipped', '跳过回滚：本地无该任务活动状态（上下文不可得）');
+      return { taskId, ok: true, summary: '无回滚上下文（跳过）' };
+    }
+    const res = await rollbackTaskChanges({ workdir: ctx.workdir, baselineTree: ctx.baselineTree, baselineCommit: ctx.baselineCommit });
+    const phase = res.skipped !== undefined ? 'rollback_skipped' : res.ok ? 'rollback_done' : 'rollback_failed';
+    sendRollbackEvent(taskId, phase, res.summary);
+    console.error(`[taskrelay-agent] rollback ${taskId} [${phase}]: ${res.summary}`);
+    return { taskId, ok: res.ok, summary: res.summary };
+  };
+
+  /** 推送升级通道（§6/§8/§10 入口 B）：drain 门禁查询源 = runningExecutions；强制闭环 = interruptAll + rollbackInterrupted */
+  const channel = new UpgradeChannel({
+    httpBase,
+    agentToken: cfg.agent_token,
+    npmRoot: resolveNpmRoot(),
+    confDir,
+    send: (f) => conn.send(f),
+    log: (m) => console.error(`[taskrelay-agent] upgrade: ${m}`),
+    isBusy: () => runningExecutions.size > 0,
+    busyRunning: () => [...runningExecutions].filter((k) => !k.startsWith('chat-')),
+    busyChatCount: () => [...runningExecutions].filter((k) => k.startsWith('chat-')).length,
+    interruptAll: (tasks?: string[]) => {
+      // §8.1 中断在跑 executor（任务 + 聊天轮次）；同步捕获回滚上下文（先于 executor 退出清理）。
+      // 范围精确制（§8）：帧 tasks = hub 被取消任务集；缺省捕获全部活动任务（兜底）
+      const scope = tasks && tasks.length > 0 ? tasks : [...activeWorkdirs.keys()];
+      for (const taskId of scope) captureInterrupted(taskId);
+      for (const controller of aborts.values()) controller.abort();
+    },
+    rollbackInterrupted: async (tasks?: string[]): Promise<InterruptedRollbackResult[]> => {
+      // 范围 = 帧 tasks（被取消任务集）；缺省 = 已捕获清单。范围内任务无上下文（force 帧迟到、
+      // executor 已退出且状态已清理）→ 报失败（通道侧中止升级，§8.4 安全语义：宁可不上也不漏滚）
+      const scope = tasks && tasks.length > 0 ? tasks : [...interruptedContexts.keys()];
+      const out: InterruptedRollbackResult[] = [];
+      for (const taskId of scope) {
+        if (!interruptedContexts.has(taskId)) captureInterrupted(taskId); // 帧略迟但 executor 未清理 → 实时补捕获
+        if (interruptedContexts.has(taskId)) out.push(await rollbackFromContext(taskId));
+        else out.push({ taskId, ok: false, summary: `任务 ${taskId} 无回滚上下文（执行器已退出且状态已清理），回滚失败` });
+      }
+      return out;
+    },
+  });
+  let upgradeResumed = false;
 
   const conn: AgentConnection = new AgentConnection({
     token: cfg.agent_token,
@@ -162,9 +278,16 @@ async function main(): Promise<void> {
         max_concurrency: cfg.max_concurrency,
         running_tasks: conn.bufferedRunningTaskIds(),
         completed_pending: conn.bufferedTerminalIds(),
+        // §5 能力声明：可推送升级（hub 以 caps 判定推送/手动，不靠版本算术）
+        caps: [...AGENT_CAPS],
       }),
       onConnected: () => {
         /* flush + agent_ready 由连接层完成 */
+        // §10 deferred 持久化：重启/重连后继续未完成升级（resumeOnStartup 幂等守卫兜底）
+        if (!upgradeResumed) {
+          upgradeResumed = true;
+          void channel.resumeOnStartup();
+        }
       },
       onDisconnected: () => {
         /* 本地任务续跑，事件入缓冲 */
@@ -178,6 +301,11 @@ async function main(): Promise<void> {
   async function handleFrame(frame: Record<string, unknown>): Promise<void> {
     switch (frame.type) {
       case 'assign': {
+        // §10 drain 门禁：升级待执行期间不领新活（hub 派发排除为主闸，此为竞态兜底）
+        if (channel.isDraining()) {
+          conn.send({ type: 'ignored', task_id: String(frame.task_id), reason: 'already_running' });
+          return;
+        }
         const assign = frame as unknown as AssignFrame;
         try {
           assertWorkdirAllowed(assign.workdir, cfg.allowed_workdirs);
@@ -210,9 +338,11 @@ async function main(): Promise<void> {
         // question→answer 接续（bugreport-diff-snapshot-staleness.md §7 断链修复）：run 以 question 帧
         // 结束时保留 workdir/session 供 answer 帧接续 run 使用；仅非 question 退出才清理
         let endedInQuestion = false;
+        runningExecutions.add(assign.task_id); // drain 门禁：在跑执行器登记
         void runTask(
           {
             send: (f) => {
+              trackSeq(assign.task_id, f);
               if (f.type === 'started') {
                 activeSessions.set(String(f.task_id), String(f.session_id));
                 syncActiveState(); // session 就绪即落盘（question 前崩溃/重启也能接续）
@@ -221,24 +351,37 @@ async function main(): Promise<void> {
               }
               if (f.type === 'question') endedInQuestion = true;
               // 终态帧 → 清理基线记忆（question 非终态，保留给 answer 接续复用）
-              if (f.type === 'complete' || f.type === 'fail' || f.type === 'cancelled_ack') activeBaselines.delete(String(f.task_id));
+              if (f.type === 'complete' || f.type === 'fail' || f.type === 'cancelled_ack') {
+                activeBaselines.delete(String(f.task_id));
+                activeBaselineCommits.delete(String(f.task_id));
+              }
               conn.send(f);
             },
           },
           { ...assign, prompt, permission_mode: assign.permission_mode ?? cfg.permission_mode, timeout_s: assign.timeout_s ?? cfg.task_timeout_s, max_budget_usd: assign.max_budget_usd ?? cfg.max_budget_usd },
           depsFor(assign.task_id),
         ).finally(() => {
-          lock.release();
-          aborts.delete(assign.task_id);
-          if (!endedInQuestion) {
-            activeWorkdirs.delete(assign.task_id);
-            activeSessions.delete(assign.task_id);
-            syncActiveState(); // 终态清理落盘（基线已在终态帧 send 时删除）
-          }
+          void (async () => {
+            runningExecutions.delete(assign.task_id);
+            // §9 取消并回滚：executor 进程退出后才动 git（cancel+rollback 帧路径；workdir 锁仍持有——回滚期禁新执行）
+            if (rollbackPendingTasks.delete(assign.task_id)) await rollbackFromContext(assign.task_id);
+            lock.release();
+            aborts.delete(assign.task_id);
+            if (!endedInQuestion) {
+              activeWorkdirs.delete(assign.task_id);
+              activeSessions.delete(assign.task_id);
+              syncActiveState(); // 终态清理落盘（基线已在终态帧 send 时删除）
+            }
+          })();
         });
         return;
       }
       case 'answer': {
+        // §10 drain 门禁：升级待执行期间不启动接续 run（hub 已置 running → ignored{unknown_task} 置 interrupted 浮出）
+        if (channel.isDraining()) {
+          conn.send({ type: 'ignored', task_id: String(frame.task_id), reason: 'unknown_task' });
+          return;
+        }
         const taskId = String(frame.task_id);
         const sessionId = activeSessions.get(taskId);
         const workdir = activeWorkdirs.get(taskId);
@@ -247,11 +390,14 @@ async function main(): Promise<void> {
           return;
         }
         const content = String(frame.option ?? frame.content ?? '');
+        runningExecutions.add(taskId);
         void runTask(
           {
             send: (f) => {
+              trackSeq(taskId, f);
               if (f.type === 'complete' || f.type === 'fail' || f.type === 'cancelled_ack') {
                 activeBaselines.delete(String(f.task_id));
+                activeBaselineCommits.delete(String(f.task_id));
                 // 接续 run 终态 → 清理 workdir/session（与 assign 路径 question 退出时的保留成对）
                 activeWorkdirs.delete(String(f.task_id));
                 activeSessions.delete(String(f.task_id));
@@ -271,7 +417,13 @@ async function main(): Promise<void> {
             max_budget_usd: cfg.max_budget_usd,
           },
           depsFor(taskId),
-        );
+        ).finally(() => {
+          runningExecutions.delete(taskId);
+          // 接续 run 期间被 cancel+rollback：同 assign 路径（executor 退出后回滚）
+          void (async () => {
+            if (rollbackPendingTasks.delete(taskId)) await rollbackFromContext(taskId);
+          })();
+        });
         return;
       }
       /* ---------- 需求沟通聊天回合（纯对话：无标记行解析/成果裁定/git 提交；与任务同 workdir 文件锁互斥） ---------- */
@@ -282,6 +434,11 @@ async function main(): Promise<void> {
         const failChat = (reason: string, detail?: string): void => {
           conn.send({ type: 'chat_fail', chat_id: chatId, message_id: messageId, reason, ...(detail ? { detail } : {}) });
         };
+        // §10 drain 门禁：升级待执行期间聊天回合回 busy（复用 busy 语义；会话本体在 hub 侧零丢失，升级后可继续提问）
+        if (channel.isDraining()) {
+          failChat('busy');
+          return;
+        }
         try {
           assertWorkdirAllowed(chatWorkdir, cfg.allowed_workdirs);
         } catch {
@@ -295,6 +452,7 @@ async function main(): Promise<void> {
           return;
         }
         const key = `chat-${chatId}`;
+        runningExecutions.add(key); // drain 门禁：在跑聊天轮次登记
         void runChat(
           { send: (f) => conn.send(f) },
           {
@@ -312,13 +470,48 @@ async function main(): Promise<void> {
             sdkOptions: machineSdkOptions(),
           },
         ).finally(() => {
+          runningExecutions.delete(key);
           lock.release();
           aborts.delete(key);
         });
         return;
       }
       case 'cancel': {
-        aborts.get(String(frame.task_id))?.abort();
+        const taskId = String(frame.task_id);
+        // 到达即捕获回滚上下文（帧序竞态裁定见 captureInterrupted 注释：force 回滚按帧 tasks
+        // 范围取用；普通取消条目留存无害——范围外不消费，FIFO 上限兜底）
+        captureInterrupted(taskId);
+        if (frame.rollback === true) {
+          // §9 取消并回滚：在跑任务 → abort 后待 executor 退出回滚（runTask finally）；
+          // waiting_confirm（无 executor）→ 立即回滚
+          if (aborts.has(taskId)) {
+            rollbackPendingTasks.add(taskId);
+            aborts.get(taskId)?.abort();
+          } else {
+            void rollbackFromContext(taskId).then(() => {
+              // 任务已取消（hub 侧终止态）：清理活动状态（与 runTask finally 路径成对）
+              activeWorkdirs.delete(taskId);
+              activeSessions.delete(taskId);
+              activeBaselines.delete(taskId);
+              activeBaselineCommits.delete(taskId);
+              syncActiveState();
+            });
+          }
+          return;
+        }
+        aborts.get(taskId)?.abort();
+        return;
+      }
+      case 'upgrade': {
+        // §6 推送升级：受理 → drain/强制闭环 → 执行（§10 核心复用 upgrade.ts）；通道内部幂等与串行化
+        void channel.onUpgradeFrame({
+          version: String(frame.version ?? ''),
+          src: String(frame.src ?? ''),
+          sha256: String(frame.sha256 ?? ''),
+          ...(frame.force === true ? { force: true } : {}),
+          // §8 回滚范围精确制：帧携带被取消任务集（force 帧专属）
+          ...(Array.isArray(frame.tasks) ? { tasks: frame.tasks.map((t) => String(t)) } : {}),
+        });
         return;
       }
       default:

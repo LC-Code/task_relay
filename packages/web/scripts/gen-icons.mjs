@@ -41,6 +41,7 @@ const ICONS = [
   'sparkles',
   'square-pen',
   'trash-2',
+  'undo-2',
   'user',
   'x',
 ];

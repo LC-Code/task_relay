@@ -51,6 +51,19 @@ export interface Agent {
   upgrade_status?: 'latest' | 'behind' | 'ahead' | 'unknown';
   /** needs_upgrade = upgrade_status === 'behind'（落后待升级） */
   needs_upgrade?: boolean;
+  /** 升级推送状态机（§6 二期）：pushed=已下发 / accepted=已受理 drain / draining=等待在跑工作 /
+   *  done=升级完成待重连 / failed=升级失败；null/undefined=无推送进行中 */
+  upgrade_state?: 'pushed' | 'accepted' | 'draining' | 'done' | 'failed' | null;
+  /** 状态详情（draining → running/chat 等待清单；failed → stage/error；done → version） */
+  upgrade_info?: {
+    running?: string[];
+    chat?: number;
+    stage?: 'download' | 'verify' | 'swap' | 'deps' | 'rollback' | 'restart';
+    error?: string;
+    version?: string;
+  } | null;
+  /** 能力声明（§5）：含 'upgrade' = 可推送升级/支持取消回滚；旧 agent 无此声明 → 仅手动路径 */
+  caps?: string[];
   done_count: number;
   created_at: string;
 }

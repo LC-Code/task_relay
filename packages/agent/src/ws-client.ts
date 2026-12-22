@@ -25,6 +25,8 @@ export interface HelloPayload {
   max_concurrency: number;
   running_tasks: string[];
   completed_pending: string[];
+  /** 能力声明（docs/agent-upgrade.md §5；如 ['upgrade']）；旧 hub 忽略未知可选字段 */
+  caps?: string[];
 }
 
 export interface ConnectionHandlers {
@@ -44,6 +46,11 @@ export interface AgentConnectionOptions {
   random?: () => number;
 }
 
+/** 升级通道帧（docs/agent-upgrade.md §6）：drain 可能跨断线（等待在跑工作数小时），
+ *  帧不入任务缓冲（无 task_id）而走独立 outbox——断线期保留最近若干帧，重连握手后按序补传。 */
+const UPGRADE_OUTBOX_TYPES = new Set(['upgrade_accepted', 'upgrade_deferred', 'upgrade_done', 'upgrade_failed']);
+const UPGRADE_OUTBOX_MAX = 8;
+
 export class AgentConnection {
   private transport: Transport | null = null;
   private open = false;
@@ -54,6 +61,7 @@ export class AgentConnection {
   private buffer = new EventBuffer(10_000);
   private stopped = false;
   private awaitingHelloOk = false;
+  private upgradeOutbox: Record<string, unknown>[] = [];
 
   constructor(private opts: AgentConnectionOptions) {}
 
@@ -70,7 +78,7 @@ export class AgentConnection {
     this.transport = null;
   }
 
-  /** 发送帧：连接断开时入缓冲（事件/终态），重连后有序补传 */
+  /** 发送帧：连接断开时入缓冲（事件/终态/升级通道帧），重连后有序补传 */
   send(frame: Record<string, unknown>): void {
     if (this.open && this.transport) {
       this.transport.send(JSON.stringify(frame));
@@ -83,6 +91,10 @@ export class AgentConnection {
       }
     } else if (frame.type === 'complete' || frame.type === 'fail') {
       this.buffer.appendTerminal(taskId, frame as BufferedTerminal);
+    } else if (typeof frame.type === 'string' && UPGRADE_OUTBOX_TYPES.has(frame.type)) {
+      // 升级通道帧 outbox：容量上限丢最旧（done/failed 为终态帧，保留最近状态有意义）
+      this.upgradeOutbox.push(frame);
+      if (this.upgradeOutbox.length > UPGRADE_OUTBOX_MAX) this.upgradeOutbox.splice(0, this.upgradeOutbox.length - UPGRADE_OUTBOX_MAX);
     }
   }
 
@@ -159,6 +171,10 @@ export class AgentConnection {
     for (const taskId of this.buffer.terminalTaskIds()) {
       const term = this.buffer.takeTerminal(taskId);
       if (term) this.openSend(term);
+    }
+    // 升级通道帧 flush（断线期受理/deferred/done/failed 补传；hub 状态机幂等容忍重放）
+    for (const frame of this.upgradeOutbox.splice(0)) {
+      this.openSend(frame);
     }
     this.openSend({ type: 'agent_ready' });
   }

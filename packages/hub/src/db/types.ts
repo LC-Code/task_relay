@@ -45,6 +45,12 @@ export interface AgentRow {
   status: 'online' | 'offline';
   last_seen_at: string | null;
   version: string | null;
+  /** hello 能力声明（JSON 数组字符串；NULL=旧 agent 无 caps → 仅手动升级路径） */
+  caps_json: string | null;
+  /** 升级推送状态机（NULL/AGENT_UPGRADE_STATES；docs/agent-upgrade.md §6） */
+  upgrade_state: string | null;
+  /** 状态详情 JSON（deferred {running,chat} / failed {stage,error} / done {version}） */
+  upgrade_state_json: string | null;
   done_count: number;
   created_at: string;
 }

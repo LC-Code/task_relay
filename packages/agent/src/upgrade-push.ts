@@ -1,0 +1,331 @@
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { compareVersionCores } from '@taskrelay/shared';
+import { performUpgradeCore, readInstalledVersion, restartAgent, verifySha256, type UpgradeDeps } from './upgrade.js';
+
+/**
+ * 推送升级通道（docs/agent-upgrade.md §6/§8/§10 入口 B）：hub upgrade 帧 → 受理（持久化）→
+ * drain 门禁（绝不打断在跑工作：等待任务/聊天轮次退出，默认无限）→ 执行升级（下载+sha256 校验+
+ * 解压 staging + 升级核心换包）→ upgrade_done → 监督器重启 → 重连 hello 上报新版本。
+ *
+ * 强制升级（force=true，§8）：中断在跑 executor → 等待退出 → 逐任务回滚更改（§7 模块，由 cli.ts
+ * 注入上下文）→ 回滚失败中止升级（upgrade_failed{stage:'rollback'}，旧代码继续运行）→ 回滚后才换包。
+ *
+ * deferred 持久化（pending-upgrade.json，ActiveStateStore 先例：tmp+rename 原子写 + 启动重载）——
+ * drain 中 agent 收到重启信号（崩溃/重启机器/手动），deferred 不丢，重启后继续升级。
+ * 升级执行核心复用 upgrade.ts（一份实现、两个入口；本模块只做通道编排）。
+ */
+
+export interface PendingUpgrade {
+  /** 目标版本（hub 基线 x.y.z[+sha]） */
+  version: string;
+  /** tarball 路径（相对 hub HTTP 基址；hub 下发 /install/agent-src.tgz） */
+  src: string;
+  /** tarball sha256 校验和（hex 64） */
+  sha256: string;
+  /** 强制升级（§8：中断+回滚闭环） */
+  force?: boolean;
+  /** 强制升级被 hub 取消的任务 public_id 集（§8 回滚范围精确制；interruptAll 仅捕获这些任务的上下文） */
+  tasks?: string[];
+  /** 受理时间（ISO；排查用） */
+  accepted_at: string;
+}
+
+export interface PendingLoadResult {
+  pending: PendingUpgrade | null;
+  /** 文件损坏/不可读时携带原因（调用方记日志；不阻断启动） */
+  error?: string;
+}
+
+/** pending-upgrade.json 盘上持久化（原子写 tmp+rename；0600；缺失=空；损坏=空+error） */
+export class PendingUpgradeStore {
+  constructor(private readonly filePath: string) {}
+
+  load(): PendingLoadResult {
+    if (!existsSync(this.filePath)) return { pending: null };
+    try {
+      const raw = JSON.parse(readFileSync(this.filePath, 'utf8')) as Record<string, unknown>;
+      const parsed = parsePending(raw);
+      return parsed ? { pending: parsed } : { pending: null, error: 'malformed' };
+    } catch (err) {
+      return { pending: null, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  save(p: PendingUpgrade): void {
+    mkdirSync(dirname(this.filePath), { recursive: true });
+    const tmp = `${this.filePath}.tmp`;
+    writeFileSync(tmp, JSON.stringify(p), 'utf8');
+    if (process.platform !== 'win32') chmodSync(tmp, 0o600);
+    renameSync(tmp, this.filePath);
+  }
+
+  clear(): void {
+    rmSync(this.filePath, { force: true });
+  }
+}
+
+/** 盘上形状校验（逐字段；不合 → null） */
+function parsePending(raw: Record<string, unknown>): PendingUpgrade | null {
+  if (typeof raw.version !== 'string' || !raw.version) return null;
+  if (typeof raw.src !== 'string' || !raw.src) return null;
+  if (typeof raw.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(raw.sha256)) return null;
+  if (raw.force !== undefined && typeof raw.force !== 'boolean') return null;
+  return {
+    version: raw.version,
+    src: raw.src,
+    sha256: raw.sha256,
+    ...(raw.force === true ? { force: true } : {}),
+    accepted_at: typeof raw.accepted_at === 'string' ? raw.accepted_at : new Date().toISOString(),
+  };
+}
+
+/** hub upgrade 帧载荷（shared UpgradeSchema 的 agent 侧视图） */
+export interface UpgradeFramePayload {
+  version: string;
+  src: string;
+  sha256: string;
+  force?: boolean;
+  tasks?: string[];
+}
+
+/** 强制升级单任务回滚结果（cli.ts 提供上下文并执行 §7 模块） */
+export interface InterruptedRollbackResult {
+  taskId: string;
+  ok: boolean;
+  summary: string;
+}
+
+export interface PushUpgradeDeps {
+  /** hub HTTP 基址（与 WS 同源；tarball 下载拼接 src） */
+  httpBase: string;
+  /** agent token（tarball 下载鉴权，同安装通道） */
+  agentToken: string;
+  /** 安装树根（含 packages/；升级核心换包目标） */
+  npmRoot: string;
+  /** 配置目录（pending-upgrade.json 落盘处） */
+  confDir: string;
+  /** 帧发送（conn.send；断线期 upgrade 帧由 ws-client outbox 缓冲补传） */
+  send: (frame: Record<string, unknown>) => void;
+  log: (msg: string) => void;
+  /** drain 门禁查询：是否有 executor（任务/聊天）在跑 */
+  isBusy: () => boolean;
+  /** 在跑任务 public_id 清单（upgrade_deferred.running） */
+  busyRunning: () => string[];
+  /** 在跑聊天轮次数（upgrade_deferred.chat） */
+  busyChatCount: () => number;
+  /** 强制升级：中断全部在跑 executor（cli.ts：同步捕获回滚上下文 + abort 任务/聊天控制器）。
+   *  tasks = 帧携带的被取消任务集（§8 回滚范围精确制）；undefined → 捕获全部活动任务（兜底）。 */
+  interruptAll: (tasks?: string[]) => void;
+  /** 强制升级：对被中断任务执行回滚（§7 模块；cli.ts 注入基线上下文）；回滚失败 → 中止升级。
+   *  tasks = 帧携带的被取消任务集（§8 回滚范围精确制：范围内任务无上下文 → 报失败中止升级） */
+  rollbackInterrupted: (tasks?: string[]) => Promise<InterruptedRollbackResult[]>;
+  /** fetch 注入（测试替身；缺省全局 fetch） */
+  fetchImpl?: typeof fetch;
+  /** tar 解压注入（缺省 spawnSync tar -xzf，与安装器同构） */
+  extractImpl?: (tgzPath: string, stagingDir: string) => boolean;
+  /** 监督器重启注入（缺省 upgrade.ts restartAgent 三平台实现） */
+  restartImpl?: () => { restarted: boolean; hint?: string };
+  /** drain 轮询间隔 ms（缺省 1000；测试注入小值） */
+  pollIntervalMs?: number;
+}
+
+const defaultExtract = (tgzPath: string, stagingDir: string): boolean =>
+  spawnSync('tar', ['-xzf', tgzPath, '-C', stagingDir], { stdio: 'inherit' }).status === 0;
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+export class UpgradeChannel {
+  private pending: PendingUpgrade | null = null;
+  /** drain 门禁激活（受理→done/failed 之间）；失败中止后释放（旧代码继续接活） */
+  private draining = false;
+  /** 执行窗口（下载→换包→重启，秒级）：此阶段帧一律忽略（执行不可中断；force 接管仅对 drain 等待阶段） */
+  private executeActive = false;
+  /** 编排代际：force 帧接管 drain 等待时 +1，旧 run 在等待/回滚点检代际退出（杜绝双 run 并发换包） */
+  private generation = 0;
+  private readonly store: PendingUpgradeStore;
+
+  constructor(private readonly deps: PushUpgradeDeps) {
+    this.store = new PendingUpgradeStore(join(deps.confDir, 'pending-upgrade.json'));
+    const { pending, error } = this.store.load();
+    if (error) deps.log(`pending-upgrade.json unreadable (${error}); ignoring`);
+    if (pending) {
+      this.pending = pending;
+      deps.log(`pending upgrade found: ${pending.version}${pending.force ? ' (force)' : ''}`);
+    }
+  }
+
+  /** drain 门禁：已受理待升级/升级中（cli.ts 据此停领新活、聊天回 busy） */
+  isDraining(): boolean {
+    return this.draining;
+  }
+
+  /** 当前待升级目标（调试/测试观察） */
+  current(): PendingUpgrade | null {
+    return this.pending;
+  }
+
+  /** hub upgrade 帧入口（cli.ts handleFrame 调用）。帧策略：
+   *  - 执行中（换包秒级窗口）→ 一律忽略（执行不可中断；hub 状态机经 hello 对账自校准）；
+   *  - drain 等待中 + force → 接管（generation+1，旧 run 退出；管理员决断优先于等待）；
+   *  - drain 等待中 + 非 force → 忽略（重复推送）；空闲 → 正常受理。
+   *  返回 promise 供调用方等待（帧处理不阻塞——drain 可能数小时）。 */
+  onUpgradeFrame(frame: UpgradeFramePayload): Promise<void> {
+    if (this.executeActive) {
+      this.deps.log(`upgrade frame for ${frame.version} ignored (execution in progress)`);
+      return Promise.resolve();
+    }
+    if (this.pending && frame.force !== true) {
+      this.deps.log(`upgrade frame for ${frame.version} ignored (already pending ${this.pending.version})`);
+      return Promise.resolve();
+    }
+    const pending: PendingUpgrade = {
+      version: frame.version,
+      src: frame.src,
+      sha256: frame.sha256,
+      ...(frame.force === true ? { force: true } : {}),
+      ...(Array.isArray(frame.tasks) && frame.tasks.length > 0 ? { tasks: frame.tasks } : {}),
+      accepted_at: new Date().toISOString(),
+    };
+    this.generation += 1; // 取代既有 drain 等待（若有）
+    const gen = this.generation;
+    this.pending = pending;
+    this.draining = true;
+    try {
+      this.store.save(pending); // deferred 持久化：重启不丢（§10）
+    } catch (err) {
+      this.deps.log(`pending-upgrade.json persist failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    this.deps.send({ type: 'upgrade_accepted', version: pending.version });
+    return this.run(pending, gen);
+  }
+
+  /** 启动重载（cli.ts 首连 onConnected 调用一次）：deferred 不丢——重启后继续升级。
+   *  幂等守卫：已换入版本 >= 目标（升级成功后崩溃残留）→ 清盘即毕（hello 已报最新，hub 状态自校准）。 */
+  async resumeOnStartup(): Promise<void> {
+    const p = this.pending;
+    if (!p || this.executeActive) return;
+    const installed = readInstalledVersion(this.deps.npmRoot);
+    const cmp = installed ? compareVersionCores(installed, p.version) : null;
+    if (cmp !== null && cmp >= 0) {
+      this.deps.log(`pending upgrade ${p.version} already applied (installed ${installed}); clearing`);
+      this.pending = null;
+      this.draining = false;
+      this.store.clear();
+      return;
+    }
+    this.generation += 1;
+    const gen = this.generation;
+    this.draining = true;
+    this.deps.send({ type: 'upgrade_accepted', version: p.version });
+    // 重启后无在跑 executor（新进程）；force 残留 → 回滚上下文已随原进程丢失，按无任务继续（如实日志）
+    await this.run(p, gen);
+  }
+
+  /** 受理→（drain/强制闭环）→执行 主编排（异常兜底：任何未捕获错误 → upgrade_failed 不烂尾）。
+   *  gen 被后续帧取代时静默退出（接管语义：新 run 负责收尾）。 */
+  private async run(p: PendingUpgrade, gen: number): Promise<void> {
+    try {
+      if (p.force) {
+        // §8 强制升级：中断在跑 executor（同步捕获 p.tasks 范围回滚上下文——先于 executor 退出清理）
+        // → 等待退出 → 回滚本次任务更改 → 回滚失败中止升级
+        this.deps.interruptAll(p.tasks);
+        await this.waitUntilIdle(gen);
+        if (gen !== this.generation) return; // 被更新的帧接管
+        const results = await this.deps.rollbackInterrupted(p.tasks);
+        if (gen !== this.generation) return; // 回滚期间被接管：新 run 负责收尾
+        const failed = results.filter((r) => !r.ok);
+        if (failed.length > 0) {
+          this.deps.log(`force upgrade aborted: rollback failed (${failed.map((f) => `${f.taskId}: ${f.summary}`).join('; ')})`);
+          // §8.4：回滚失败 → 中止升级（旧代码继续运行）；pending 清除（中止是管理员决断，非 transient）
+          this.sendFailed('rollback', `rollback failed: ${failed.map((f) => f.summary).join('; ')}`, false);
+          return;
+        }
+        this.deps.log(`force upgrade: ${results.length} interrupted task(s) rolled back`);
+      } else if (this.deps.isBusy()) {
+        // §10 drain 门禁：等待全部在跑任务进程 + 在跑聊天轮次退出（默认无限等待）
+        const running = this.deps.busyRunning();
+        const chat = this.deps.busyChatCount();
+        this.deps.send({ type: 'upgrade_deferred', running, chat });
+        this.deps.log(`draining: waiting for tasks [${running.join(', ')}] and ${chat} chat turn(s) to finish`);
+        await this.waitUntilIdle(gen);
+        if (gen !== this.generation) return; // 被 force 帧接管
+      }
+      await this.execute(p, gen);
+    } catch (err) {
+      // 兜底：编排异常（下载/解压外的意外）→ failed 帧不烂尾；pending 保留（重启自愈）
+      this.deps.log(`upgrade orchestration error: ${err instanceof Error ? err.message : String(err)}`);
+      if (gen === this.generation) this.sendFailed('download', err instanceof Error ? err.message : String(err), true);
+    }
+  }
+
+  /** 等待全部 executor 退出（drain；默认无限——绝不打断在跑工作）；代际被取代 → 提前退出 */
+  private async waitUntilIdle(gen: number): Promise<void> {
+    const interval = this.deps.pollIntervalMs ?? 1000;
+    while (this.deps.isBusy() && gen === this.generation) await sleep(interval);
+  }
+
+  /** 升级执行（§10）：下载（token 鉴权）→ sha256 校验 → 解压 staging → 升级核心（换包+依赖）→
+   *  upgrade_done → 清 pending → 监督器重启。失败阶段映射：download/verify/swap/deps/restart；
+   *  download/verify/swap/deps 失败保留 pending（重启自愈重试）；restart 失败清除（文件已换，人工重启生效）。 */
+  private async execute(p: PendingUpgrade, _gen: number): Promise<void> {
+    let staging: string | null = null;
+    this.executeActive = true; // 执行窗口：帧入口互斥（换包不可中断）
+    try {
+      const fetchImpl = this.deps.fetchImpl ?? fetch;
+      const url = p.src.startsWith('http') ? p.src : `${this.deps.httpBase.replace(/\/$/, '')}${p.src}`;
+      this.deps.log(`downloading upgrade tarball ${url} (${p.version})`);
+      const res = await fetchImpl(url, { headers: { authorization: `Bearer ${this.deps.agentToken}` } });
+      if (!res.ok) {
+        this.sendFailed('download', `tarball download failed: HTTP ${res.status}`, true);
+        return;
+      }
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (!verifySha256(buf, p.sha256)) {
+        this.sendFailed('verify', 'sha256 mismatch (tarball corrupted or tampered); aborting upgrade', true);
+        return;
+      }
+      staging = mkdtempSync(join(tmpdir(), 'taskrelay-push-'));
+      const tgzPath = join(staging, 'agent-src.tgz');
+      writeFileSync(tgzPath, buf);
+      const extract = this.deps.extractImpl ?? defaultExtract;
+      if (!extract(tgzPath, staging)) {
+        this.sendFailed('download', 'tarball extract failed', true);
+        return;
+      }
+      const core = performUpgradeCore(staging, this.deps.npmRoot, { log: (l) => this.deps.log(l) });
+      if (!core.ok) {
+        this.sendFailed(core.stage === 'swap' ? 'swap' : 'deps', core.error ?? 'upgrade core failed', true);
+        return;
+      }
+      // 升级完成：清 pending（重启后无残留）→ done 帧（即将重启重连）→ 监督器重启
+      this.pending = null;
+      this.draining = false;
+      this.store.clear();
+      this.deps.send({ type: 'upgrade_done', version: core.version ?? p.version });
+      const restart = (this.deps.restartImpl ?? (() => restartAgent()))();
+      if (!restart.restarted) {
+        this.sendFailed('restart', restart.hint ?? 'supervisor restart failed', false);
+        return;
+      }
+      this.deps.log('upgrade applied; supervisor restarting agent…');
+    } finally {
+      this.executeActive = false;
+      if (staging) rmSync(staging, { recursive: true, force: true });
+    }
+  }
+
+  /** upgrade_failed 帧 + 状态收尾。keepPending=true → 盘上保留（重启自愈重试）；
+   *  false → 清盘（中止/人工恢复语义：旧代码继续运行，dist.old 未动或新代码待重启生效）。 */
+  private sendFailed(stage: 'download' | 'verify' | 'swap' | 'deps' | 'rollback' | 'restart', error: string, keepPending: boolean): void {
+    this.deps.log(`upgrade failed [${stage}]: ${error}`);
+    this.draining = false;
+    if (!keepPending) {
+      this.pending = null;
+      this.store.clear();
+    }
+    this.deps.send({ type: 'upgrade_failed', stage, error });
+  }
+}

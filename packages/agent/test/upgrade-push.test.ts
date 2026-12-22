@@ -1,0 +1,342 @@
+/**
+ * 推送升级通道（docs/agent-upgrade.md §6/§8/§10 入口 B）测试：
+ * 帧编排（accepted/deferred/done/failed）、drain 门禁（等待在跑工作）、强制升级闭环
+ * （中断→回滚→回滚失败中止）、sha256 校验、pending-upgrade.json 持久化与启动重载幂等守卫、
+ * 升级核心真实换包（fixture 树：lockfile 无变跳过 npm ci）。
+ */
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PendingUpgradeStore, UpgradeChannel, type InterruptedRollbackResult, type PushUpgradeDeps } from '../src/upgrade-push.js';
+
+let rootDir: string;
+const TgzBytes = Buffer.from('fake-tarball-bytes');
+const TgzSha = createHash('sha256').update(TgzBytes).digest('hex');
+
+/** fixture 安装树：npmRoot（旧版 0.3.0）+ stagedRoot（新版 0.4.0）；lockfile 相同 → 核心跳过 npm ci */
+function mkTrees(): { npmRoot: string; stagedRoot: string } {
+  const npmRoot = mkdtempSync(join(rootDir, 'npm-'));
+  const stagedRoot = mkdtempSync(join(rootDir, 'staged-'));
+  for (const root of [npmRoot, stagedRoot]) {
+    writeFileSync(join(root, 'package.json'), '{"name":"taskrelay","private":true}\n');
+    writeFileSync(join(root, 'package-lock.json'), '{"lockfileVersion":3,"same":true}\n');
+    for (const pkg of ['agent', 'shared']) {
+      mkdirSync(join(root, 'packages', pkg), { recursive: true });
+      writeFileSync(join(root, 'packages', pkg, 'package.json'), `{"name":"@taskrelay/${pkg}","version":"0.3.0"}\n`);
+    }
+  }
+  // 旧版 dist（npmRoot）与新版 dist（stagedRoot，含 version.json）
+  mkdirSync(join(npmRoot, 'packages', 'agent', 'dist'), { recursive: true });
+  writeFileSync(join(npmRoot, 'packages', 'agent', 'dist', 'old-code.js'), '// old\n');
+  writeFileSync(join(npmRoot, 'packages', 'agent', 'version.json'), '{"version":"0.3.0"}\n');
+  mkdirSync(join(stagedRoot, 'packages', 'agent', 'dist'), { recursive: true });
+  writeFileSync(join(stagedRoot, 'packages', 'agent', 'dist', 'new-code.js'), '// new\n');
+  writeFileSync(join(stagedRoot, 'packages', 'agent', 'dist', 'version.json'), '{"version":"0.4.0","sha":"deadbeef"}\n');
+  mkdirSync(join(stagedRoot, 'packages', 'shared', 'dist'), { recursive: true });
+  writeFileSync(join(stagedRoot, 'packages', 'shared', 'dist', 'index.js'), '// shared new\n');
+  return { npmRoot, stagedRoot };
+}
+
+interface FrameRec {
+  type: string;
+  [k: string]: unknown;
+}
+
+interface Harness {
+  channel: UpgradeChannel;
+  frames: FrameRec[];
+  logs: string[];
+  busy: { value: boolean; running: string[]; chat: number };
+  interruptAll: (tasks?: string[]) => void;
+  rollbackInterrupted: (tasks?: string[]) => Promise<InterruptedRollbackResult[]>;
+  /** 强制升级回滚范围传递记录（§8 精确制：interruptAll/rollbackInterrupted 收到的 tasks 参数） */
+  scoped: { interrupt: (string[] | undefined)[]; rollback: (string[] | undefined)[] };
+  restarts: { count: number };
+  deps: PushUpgradeDeps;
+  confDir: string;
+  npmRoot: string;
+  stagedRoot: string;
+}
+
+function mkHarness(opts: { fetchStatus?: number; badSha?: boolean; restartOk?: boolean; rollbackOk?: boolean } = {}): Harness {
+  const { npmRoot, stagedRoot } = mkTrees();
+  const confDir = mkdtempSync(join(rootDir, 'conf-'));
+  const frames: FrameRec[] = [];
+  const logs: string[] = [];
+  const busy = { value: false, running: [] as string[], chat: 0 };
+  let interrupted = 0;
+  const scoped = { interrupt: [] as (string[] | undefined)[], rollback: [] as (string[] | undefined)[] };
+  const restarts = (() => {
+    let count = 0;
+    return { get count() { return count; }, bump: () => (count += 1) };
+  })();
+  const deps: PushUpgradeDeps = {
+    httpBase: 'http://hub.test:8082',
+    agentToken: 'tr_testtoken',
+    npmRoot,
+    confDir,
+    send: (f) => frames.push(f as FrameRec),
+    log: (m) => logs.push(m),
+    isBusy: () => busy.value,
+    busyRunning: () => busy.running,
+    busyChatCount: () => busy.chat,
+    interruptAll: (tasks?: string[]) => {
+      interrupted += 1;
+      scoped.interrupt.push(tasks);
+      busy.value = false; // 模拟中断后 executor 退出
+    },
+    rollbackInterrupted: async (tasks?: string[]) => {
+      scoped.rollback.push(tasks);
+      if (interrupted === 0) return [];
+      return [{ taskId: 'T-1', ok: opts.rollbackOk !== false, summary: opts.rollbackOk === false ? '回滚失败：冲突' : '已回滚' }];
+    },
+    fetchImpl: (async () => new Response(opts.badSha ? Buffer.from('tampered') : TgzBytes, { status: opts.fetchStatus ?? 200 })) as unknown as typeof fetch,
+    extractImpl: (_tgz, stagingDir) => {
+      cpSync(join(stagedRoot, 'packages'), join(stagingDir, 'packages'), { recursive: true });
+      cpSync(join(stagedRoot, 'package.json'), join(stagingDir, 'package.json'));
+      cpSync(join(stagedRoot, 'package-lock.json'), join(stagingDir, 'package-lock.json'));
+      return true;
+    },
+    restartImpl: () => {
+      restarts.bump();
+      return opts.restartOk === false ? { restarted: false, hint: 'systemd 重启失败' } : { restarted: true };
+    },
+    pollIntervalMs: 1,
+  };
+  return { channel: new UpgradeChannel(deps), frames, logs, busy, interruptAll: deps.interruptAll, rollbackInterrupted: deps.rollbackInterrupted, scoped, restarts, deps, confDir, npmRoot, stagedRoot };
+}
+
+const frameTypes = (frames: FrameRec[]): string[] => frames.map((f) => f.type);
+
+beforeAll(() => {
+  rootDir = mkdtempSync(join(tmpdir(), 'tr-upush-'));
+});
+afterAll(() => {
+  rmSync(rootDir, { recursive: true, force: true });
+});
+
+describe('PendingUpgradeStore（pending-upgrade.json 持久化，§10）', () => {
+  it('save/load 往返；缺失=空；损坏=error 不抛', () => {
+    const dir = mkdtempSync(join(rootDir, 'store-'));
+    const store = new PendingUpgradeStore(join(dir, 'pending-upgrade.json'));
+    expect(store.load().pending).toBeNull();
+    const p = { version: '0.4.0', src: '/install/agent-src.tgz', sha256: TgzSha, force: true, accepted_at: '2026-12-22T00:00:00.000Z' };
+    store.save(p);
+    expect(store.load().pending).toEqual(p);
+    store.clear();
+    expect(store.load().pending).toBeNull();
+    writeFileSync(join(dir, 'pending-upgrade.json'), '{not json');
+    const bad = store.load();
+    expect(bad.pending).toBeNull();
+    expect(bad.error).toBeTruthy();
+    writeFileSync(join(dir, 'pending-upgrade.json'), JSON.stringify({ version: 'x' }));
+    expect(store.load().error).toBe('malformed');
+  });
+});
+
+describe('普通推送升级（§6/§10）', () => {
+  it('空闲即升级：accepted → 下载+校验+换包 → done → 重启；旧 dist 保留 dist.old', async () => {
+    const h = mkHarness();
+    await h.channel.onUpgradeFrame({ version: '0.4.0+deadbeef', src: '/install/agent-src.tgz', sha256: TgzSha });
+
+    expect(frameTypes(h.frames)).toEqual(['upgrade_accepted', 'upgrade_done']);
+    expect(h.frames[1]).toMatchObject({ type: 'upgrade_done', version: '0.4.0+deadbeef' });
+    expect(h.restarts.count).toBe(1);
+    // 换包真实发生：新 dist 就位（version.json 0.4.0），旧 dist 保留 dist.old（§11 回滚地基）
+    expect(readFileSync(join(h.npmRoot, 'packages', 'agent', 'dist', 'version.json'), 'utf8')).toContain('0.4.0');
+    expect(existsSync(join(h.npmRoot, 'packages', 'agent', 'dist', 'new-code.js'))).toBe(true);
+    expect(existsSync(join(h.npmRoot, 'packages', 'agent', 'dist.old', 'old-code.js'))).toBe(true);
+    expect(h.channel.isDraining()).toBe(false);
+    expect(h.channel.current()).toBeNull();
+    // pending 文件已清（重启后无残留）
+    expect(new PendingUpgradeStore(join(h.confDir, 'pending-upgrade.json')).load().pending).toBeNull();
+  });
+
+  it('busy → deferred（running/chat 清单）→ 等待退出 → 升级', async () => {
+    const h = mkHarness();
+    h.busy.value = true;
+    h.busy.running = ['T-7'];
+    h.busy.chat = 2;
+    const promise = h.channel.onUpgradeFrame({ version: '0.4.0', src: '/install/agent-src.tgz', sha256: TgzSha });
+    expect(h.channel.isDraining()).toBe(true);
+    // drain 中：deferred 已发、升级未执行
+    await new Promise((r) => setTimeout(r, 5));
+    expect(frameTypes(h.frames)).toEqual(['upgrade_accepted', 'upgrade_deferred']);
+    expect(h.frames[1]).toMatchObject({ type: 'upgrade_deferred', running: ['T-7'], chat: 2 });
+    // 在跑工作退出 → drain 完成 → 升级
+    h.busy.value = false;
+    await promise;
+    expect(frameTypes(h.frames)).toContain('upgrade_done');
+    expect(h.restarts.count).toBe(1);
+  });
+
+  it('下载 HTTP 失败 → failed{download}；pending 保留（重启自愈重试）', async () => {
+    const h = mkHarness({ fetchStatus: 503 });
+    await h.channel.onUpgradeFrame({ version: '0.4.0', src: '/install/agent-src.tgz', sha256: TgzSha });
+    expect(h.frames.at(-1)).toMatchObject({ type: 'upgrade_failed', stage: 'download' });
+    expect(h.channel.isDraining()).toBe(false);
+    expect(new PendingUpgradeStore(join(h.confDir, 'pending-upgrade.json')).load().pending?.version).toBe('0.4.0');
+  });
+
+  it('sha256 校验失败（§6 安全）→ failed{verify}；不换包', async () => {
+    const h = mkHarness({ badSha: true });
+    await h.channel.onUpgradeFrame({ version: '0.4.0', src: '/install/agent-src.tgz', sha256: TgzSha });
+    expect(h.frames.at(-1)).toMatchObject({ type: 'upgrade_failed', stage: 'verify' });
+    // 旧 dist 原封未动（未发生 swap：old-code.js 仍在 dist，无 dist.old）
+    expect(existsSync(join(h.npmRoot, 'packages', 'agent', 'dist', 'old-code.js'))).toBe(true);
+    expect(existsSync(join(h.npmRoot, 'packages', 'agent', 'dist.old'))).toBe(false);
+    expect(h.restarts.count).toBe(0);
+  });
+
+  it('重启失败 → done 已发 + failed{restart}；pending 清除（文件已换，人工重启生效）', async () => {
+    const h = mkHarness({ restartOk: false });
+    await h.channel.onUpgradeFrame({ version: '0.4.0', src: '/install/agent-src.tgz', sha256: TgzSha });
+    expect(frameTypes(h.frames)).toEqual(['upgrade_accepted', 'upgrade_done', 'upgrade_failed']);
+    expect(h.frames[2]).toMatchObject({ type: 'upgrade_failed', stage: 'restart' });
+    expect(new PendingUpgradeStore(join(h.confDir, 'pending-upgrade.json')).load().pending).toBeNull();
+  });
+
+  it('重复推送（非 force）忽略；force 帧接管 drain 等待', async () => {
+    const h = mkHarness();
+    h.busy.value = true;
+    const first = h.channel.onUpgradeFrame({ version: '0.4.0', src: '/install/agent-src.tgz', sha256: TgzSha });
+    await h.channel.onUpgradeFrame({ version: '0.4.0', src: '/install/agent-src.tgz', sha256: TgzSha }); // 重复 → 忽略
+    expect(h.channel.current()?.version).toBe('0.4.0');
+    h.busy.value = false;
+    await first;
+    // force 接管：drain 等待中的普通推送被 force 帧取代（管理员决断优先于等待）
+    const h2 = mkHarness();
+    h2.busy.value = true;
+    const p1 = h2.channel.onUpgradeFrame({ version: '0.4.0', src: '/install/agent-src.tgz', sha256: TgzSha });
+    const p2 = h2.channel.onUpgradeFrame({ version: '0.5.0', src: '/install/agent-src.tgz', sha256: TgzSha, force: true });
+    expect(h2.channel.current()?.version).toBe('0.5.0');
+    expect(h2.channel.current()?.force).toBe(true);
+    await Promise.all([p1, p2]);
+    // p1 被接管后静默退出（无二次执行）；p2 走 force 闭环（中断→回滚→升级）
+    expect(frameTypes(h2.frames).filter((t) => t === 'upgrade_done')).toHaveLength(1);
+    expect(h2.restarts.count).toBe(1);
+  });
+});
+
+describe('强制升级闭环（§8）', () => {
+  it('中断 → 回滚成功 → 换包升级；回滚先于下载', async () => {
+    const h = mkHarness();
+    h.busy.value = true;
+    h.busy.running = ['T-9'];
+    await h.channel.onUpgradeFrame({ version: '0.4.0', src: '/install/agent-src.tgz', sha256: TgzSha, force: true });
+    // force：不发 deferred（不等在跑工作——中断它们）
+    expect(frameTypes(h.frames)).toEqual(['upgrade_accepted', 'upgrade_done']);
+    expect(h.restarts.count).toBe(1);
+  });
+
+  it('回滚范围精确制：帧 tasks 透传 interruptAll/rollbackInterrupted（§8 不误滚无关任务）', async () => {
+    const h = mkHarness();
+    await h.channel.onUpgradeFrame({ version: '0.4.0', src: '/install/agent-src.tgz', sha256: TgzSha, force: true, tasks: ['T-9', 'T-8'] });
+    expect(h.scoped.interrupt).toEqual([['T-9', 'T-8']]);
+    expect(h.scoped.rollback).toEqual([['T-9', 'T-8']]);
+    // 非 force 帧不进入回滚闭环（tasks 缺省亦不传范围）
+    const h2 = mkHarness();
+    await h2.channel.onUpgradeFrame({ version: '0.4.0', src: '/install/agent-src.tgz', sha256: TgzSha });
+    expect(h2.scoped.interrupt).toEqual([]);
+  });
+
+  it('回滚失败 → 中止升级 failed{rollback}；不换包不重启；pending 清除；旧代码继续运行', async () => {
+    const h = mkHarness({ rollbackOk: false });
+    await h.channel.onUpgradeFrame({ version: '0.4.0', src: '/install/agent-src.tgz', sha256: TgzSha, force: true });
+    expect(frameTypes(h.frames)).toEqual(['upgrade_accepted', 'upgrade_failed']);
+    expect(h.frames[1]).toMatchObject({ type: 'upgrade_failed', stage: 'rollback' });
+    expect(h.restarts.count).toBe(0);
+    expect(existsSync(join(h.npmRoot, 'packages', 'agent', 'dist', 'old-code.js'))).toBe(true); // 未换包
+    expect(new PendingUpgradeStore(join(h.confDir, 'pending-upgrade.json')).load().pending).toBeNull();
+    expect(h.channel.isDraining()).toBe(false);
+  });
+});
+
+describe('启动重载（§10 deferred 持久化）', () => {
+  it('重启后继续升级：pending 文件在 → accepted → 执行 → done', async () => {
+    const h = mkHarness();
+    // 模拟：上一进程受理并落盘后崩溃
+    new PendingUpgradeStore(join(h.confDir, 'pending-upgrade.json')).save({
+      version: '0.4.0',
+      src: '/install/agent-src.tgz',
+      sha256: TgzSha,
+      accepted_at: '2026-12-22T00:00:00.000Z',
+    });
+    const h2 = mkHarnessWithStore(h.confDir);
+    await h2.channel.resumeOnStartup();
+    expect(frameTypes(h2.frames)).toEqual(['upgrade_accepted', 'upgrade_done']);
+  });
+
+  it('幂等守卫：已换入版本 >= 目标（升级成功后崩溃残留）→ 清盘即毕，不再升级', async () => {
+    const h = mkHarness();
+    // 先完成一次升级（npmRoot 换入 0.4.0）
+    await h.channel.onUpgradeFrame({ version: '0.4.0', src: '/install/agent-src.tgz', sha256: TgzSha });
+    // 手动放回 pending 文件（模拟清盘前崩溃的残留）
+    new PendingUpgradeStore(join(h.confDir, 'pending-upgrade.json')).save({
+      version: '0.4.0',
+      src: '/install/agent-src.tgz',
+      sha256: TgzSha,
+      accepted_at: '2026-12-22T00:00:00.000Z',
+    });
+    const h2 = mkHarnessWithNpmRoot(h.npmRoot, h.confDir);
+    await h2.channel.resumeOnStartup();
+    expect(frameTypes(h2.frames)).toEqual([]); // 无帧（hello 报最新已自校准 hub 状态）
+    expect(h2.restarts.count).toBe(0);
+    expect(new PendingUpgradeStore(join(h.confDir, 'pending-upgrade.json')).load().pending).toBeNull();
+  });
+});
+
+/** 复用既有 confDir 重建 channel（模拟进程重启） */
+function mkHarnessWithStore(confDir: string): Harness {
+  const { npmRoot, stagedRoot } = mkTrees();
+  return mkHarnessIn(npmRoot, stagedRoot, confDir);
+}
+function mkHarnessWithNpmRoot(npmRoot: string, confDir: string): Harness {
+  const { stagedRoot } = mkTrees();
+  return mkHarnessIn(npmRoot, stagedRoot, confDir);
+}
+function mkHarnessIn(npmRoot: string, stagedRoot: string, confDir: string): Harness {
+  const frames: FrameRec[] = [];
+  const logs: string[] = [];
+  let restartCount = 0;
+  const deps: PushUpgradeDeps = {
+    httpBase: 'http://hub.test:8082',
+    agentToken: 'tr_testtoken',
+    npmRoot,
+    confDir,
+    send: (f) => frames.push(f as FrameRec),
+    log: (m) => logs.push(m),
+    isBusy: () => false,
+    busyRunning: () => [],
+    busyChatCount: () => 0,
+    interruptAll: () => undefined,
+    rollbackInterrupted: async () => [],
+    fetchImpl: (async () => new Response(TgzBytes, { status: 200 })) as unknown as typeof fetch,
+    extractImpl: (_tgz, stagingDir) => {
+      cpSync(join(stagedRoot, 'packages'), join(stagingDir, 'packages'), { recursive: true });
+      cpSync(join(stagedRoot, 'package.json'), join(stagingDir, 'package.json'));
+      cpSync(join(stagedRoot, 'package-lock.json'), join(stagingDir, 'package-lock.json'));
+      return true;
+    },
+    restartImpl: () => {
+      restartCount += 1;
+      return { restarted: true };
+    },
+    pollIntervalMs: 1,
+  };
+  return {
+    channel: new UpgradeChannel(deps),
+    frames,
+    logs,
+    busy: { value: false, running: [], chat: 0 },
+    interruptAll: deps.interruptAll,
+    rollbackInterrupted: deps.rollbackInterrupted,
+    restarts: { get count() { return restartCount; } },
+    deps,
+    confDir,
+    npmRoot,
+    stagedRoot,
+  };
+}

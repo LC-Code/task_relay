@@ -26,6 +26,7 @@ export const ICON_NAMES = [
   'sparkles',
   'square-pen',
   'trash-2',
+  'undo-2',
   'user',
   'x',
 ] as const;

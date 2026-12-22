@@ -289,8 +289,20 @@ export class ApiClient {
     return this.request<TaskDetail>('GET', `/api/tasks/${encodeURIComponent(publicId)}`);
   }
 
-  async cancelTask(publicId: string): Promise<{ wasRunning: boolean }> {
-    return this.request<{ wasRunning: boolean }>('POST', `/api/tasks/${encodeURIComponent(publicId)}/cancel`, {});
+  /** 取消任务；rollback=true →「取消并回滚」（docs/agent-upgrade.md §9：工作区恢复执行前基线，
+   *  已推送提交 revert）。仅 running/waiting_confirm 有回滚意义；agent 无 caps → 409 rollback_unsupported。 */
+  async cancelTask(publicId: string, opts?: { rollback?: boolean }): Promise<{ wasRunning: boolean; rollback?: boolean }> {
+    return this.request<{ wasRunning: boolean; rollback?: boolean }>(
+      'POST',
+      `/api/tasks/${encodeURIComponent(publicId)}/cancel`,
+      opts?.rollback ? { rollback: true } : {},
+    );
+  }
+
+  /** 强制升级（docs/agent-upgrade.md §8）：取消在跑/待确认任务 + 推送 upgrade{force:true}；
+   *  agent 中断 executor → 回滚更改 → 回滚成功才换包重启。409：agent_offline/upgrade_unsupported/nothing_to_upgrade。 */
+  async forceUpgrade(agentId: number): Promise<{ ok: boolean; cancelled: string[] }> {
+    return this.request<{ ok: boolean; cancelled: string[] }>('POST', `/api/agents/${agentId}/force-upgrade`, {});
   }
 
   async requeueTask(publicId: string): Promise<{ ok: boolean }> {

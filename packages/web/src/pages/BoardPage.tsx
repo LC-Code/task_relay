@@ -5,6 +5,7 @@ import { ApiError } from '../api/client';
 import { LANE_DESC, LANE_LABELS, LANE_ORDER } from '../constants';
 import { navigate } from '../router';
 import { useAuth } from '../state/auth';
+import { CancelTaskDialog } from '../components/CancelTaskDialog';
 import { EditTaskDialog } from '../components/EditTaskDialog';
 import { NewTaskDialog } from '../components/NewTaskDialog';
 import { TaskCard } from '../components/TaskCard';
@@ -33,6 +34,8 @@ export function BoardPage({ selectedProjectId = null }: BoardPageProps): ReactEl
   const [actionError, setActionError] = useState<string | null>(null);
   /** 正在编辑的任务（null = 关闭编辑对话框） */
   const [editing, setEditing] = useState<Task | null>(null);
+  /** 取消确认框目标（null = 关闭；§9 取消并回滚入口） */
+  const [cancelTarget, setCancelTarget] = useState<Task | null>(null);
 
   const load = useCallback(() => {
     Promise.all([client.listProjects(), client.listAgents(), client.listTasks()])
@@ -172,6 +175,22 @@ export function BoardPage({ selectedProjectId = null }: BoardPageProps): ReactEl
     setEditing(null);
   }, []);
 
+  /** 取消确认（§9 取消并回滚）：成功后状态换道（cancelled 泳道）；WS task.status 帧亦会驱动，双保险 */
+  const handleCancelConfirm = useCallback(
+    async (task: Task, rollback: boolean): Promise<void> => {
+      setActionError(null);
+      try {
+        await client.cancelTask(task.public_id, rollback ? { rollback: true } : undefined);
+        setCancelTarget(null);
+        setTasks((prev) => prev?.map((t) => (t.public_id === task.public_id ? { ...t, status: 'cancelled' as const } : t)) ?? prev);
+      } catch (err) {
+        const code = err instanceof ApiError ? err.code : 'request_failed';
+        setActionError(code === 'rollback_unsupported' ? 'Agent 版本过旧，不支持回滚（升级后可用）' : code === 'not_cancellable' ? '当前状态不可取消' : code);
+      }
+    },
+    [client],
+  );
+
   return (
     <div className="board-page" data-testid="board">
       <header className="board-header">
@@ -250,6 +269,7 @@ export function BoardPage({ selectedProjectId = null }: BoardPageProps): ReactEl
                         childTasks={chainIndex.childrenByParentId.get(t.id)}
                         onEdit={setEditing}
                         onArchive={(task) => void handleArchive(task)}
+                        onCancel={(task) => setCancelTarget(task)}
                       />
                     ))}
                   </div>
@@ -273,6 +293,14 @@ export function BoardPage({ selectedProjectId = null }: BoardPageProps): ReactEl
       ) : null}
       {editing && dialogProjects ? (
         <EditTaskDialog task={editing} projects={dialogProjects} client={client} onClose={() => setEditing(null)} onSaved={handleSaved} />
+      ) : null}
+      {cancelTarget ? (
+        <CancelTaskDialog
+          task={cancelTarget}
+          agents={agents}
+          onClose={() => setCancelTarget(null)}
+          onConfirm={(rollback) => void handleCancelConfirm(cancelTarget, rollback)}
+        />
       ) : null}
     </div>
   );

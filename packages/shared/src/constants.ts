@@ -127,6 +127,26 @@ export const CHAT_SUMMARY_TRANSCRIPT_MSG_MAX = 1000;
 /** 聊天回合懒过期宽限（秒）：Agent 执行超时 + 60s 余量；Hub 无定时器，读取/新发时按 created_at 判定 */
 export const CHAT_EXPIRE_S = CHAT_TIMEOUT_S + 60;
 
+/* ---------- Agent 升级通道与取消回滚（docs/agent-upgrade.md §5-§10，二期） ---------- */
+
+/** Agent 能力声明（hello.caps 可选字段的已知取值）：hub 以 caps 判定「可推送升级 / 仅手动」——
+ *  机器判定靠能力声明，不靠版本算术（版本只用于排序与展示，§5）。旧 agent 无此字段 → 手动路径。 */
+export const AGENT_CAPS = ['upgrade'] as const;
+export type AgentCap = (typeof AGENT_CAPS)[number];
+
+/** 推送升级失败阶段（upgrade_failed.stage，§6 帧表）：download/sha256 校验/换包/依赖/任务回滚/监督器重启 */
+export const UPGRADE_FAILED_STAGES = ['download', 'verify', 'swap', 'deps', 'rollback', 'restart'] as const;
+export type UpgradeFailedStage = (typeof UPGRADE_FAILED_STAGES)[number];
+
+/** agents.upgrade_state 列值（§4 徽章驱动 / §6 流程）：NULL = 无推送进行中；
+ *  pushed=已下发（upgrade 帧已发）；accepted=已受理（drain 开始）；draining=等待在跑工作完成（deferred）；
+ *  done=升级完成待重连；failed=升级失败（upgrade_state_json 存 stage/error）。 */
+export const AGENT_UPGRADE_STATES = ['pushed', 'accepted', 'draining', 'done', 'failed'] as const;
+export type AgentUpgradeState = (typeof AGENT_UPGRADE_STATES)[number];
+
+/** 推送进行中状态集：hub 派发候选排除（§10 drain 门禁「停领新活」）判定用 */
+export const UPGRADE_INFLIGHT_STATES: readonly AgentUpgradeState[] = ['pushed', 'accepted', 'draining'];
+
 export const PERMISSION_MODES = ['bypass', 'dontAsk', 'acceptEdits'] as const;
 export type PermissionMode = (typeof PERMISSION_MODES)[number];
 

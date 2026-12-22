@@ -1347,7 +1347,8 @@ input[type='radio'] {
   /* 徽章文本短（在线/最新/落后待升级…）：窄列（版本列）也不折行 */
   white-space: nowrap;
 }
-/* Agent 升级状态徽章（docs/agent-upgrade.md §4 一期）：最新/落后待升级/需手动升级 */
+/* Agent 升级状态徽章（docs/agent-upgrade.md §4 一期 + §6 二期推送状态机）：
+   最新/落后待升级/需手动升级 + 已下发/升级中/等待任务完成/升级失败 */
 .upgrade-latest {
   border-color: var(--ok);
   color: var(--ok);
@@ -1359,6 +1360,46 @@ input[type='radio'] {
 .upgrade-manual {
   border-color: var(--danger);
   color: var(--danger);
+}
+.upgrade-pushed,
+.upgrade-accepted {
+  border-color: var(--accent, #6366f1);
+  color: var(--accent, #6366f1);
+}
+.upgrade-draining {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+.upgrade-failed {
+  border-color: var(--danger);
+  color: var(--danger);
+  font-weight: 600;
+}
+/* 取消并回滚复选框行（§9 取消确认框） */
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 4px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.checkbox-row input[type='checkbox'] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent, #6366f1);
+}
+/* 强制升级确认框：受影响在跑任务清单 */
+.force-upgrade-tasklist {
+  margin: 8px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-soft, rgba(148, 163, 184, 0.08));
+  font-size: 13px;
+}
+.force-upgrade-tasklist li {
+  margin: 2px 0;
 }
 .status-running,
 .status-waiting_confirm {

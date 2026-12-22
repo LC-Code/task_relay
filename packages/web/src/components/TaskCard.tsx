@@ -1,6 +1,6 @@
 import { Fragment, type CSSProperties, type ReactElement } from 'react';
 import { Icon } from './Icon';
-import { isTerminal } from '@taskrelay/shared';
+import { canCancel, isTerminal } from '@taskrelay/shared';
 import { taskTimeInfo } from '../format';
 import type { Task } from '../api/types';
 
@@ -17,6 +17,8 @@ export interface TaskCardProps {
   /** 便签动作（BoardPage 注入）：待认领任务显示「编辑」；终止态未归档任务显示「归档」；CSS 悬停浮现 */
   onEdit?: (task: Task) => void;
   onArchive?: (task: Task) => void;
+  /** 取消动作（§9 看板取消并回滚入口）：可取消集合状态显示「取消」→ 确认框（running/waiting_confirm 附回滚复选框） */
+  onCancel?: (task: Task) => void;
 }
 
 /** 便利贴确定旋转角（id 哈希 → 微小倾角，墙贴质感） */
@@ -36,11 +38,12 @@ function rotOf(id: string): number {
  * 时间口径（T-46）：待认领=未认领时长、终态=创建→完成耗时、进行中=已进行时长；
  * 显示于便签左下角（钟表图标 + 时间，悬浮 CSS 气泡提示口径含义，T-46 补充）。
  */
-export function TaskCard({ task, projectName, agentName, now, chainPath, childTasks, onEdit, onArchive }: TaskCardProps): ReactElement {
+export function TaskCard({ task, projectName, agentName, now, chainPath, childTasks, onEdit, onArchive, onCancel }: TaskCardProps): ReactElement {
   const chained = task.followup_of != null || task.parent_source != null;
   const kids = childTasks ?? [];
   const canEdit = onEdit !== undefined && task.status === 'pending';
   const canArchive = onArchive !== undefined && isTerminal(task.status) && task.archived_at === null;
+  const canCancelAction = onCancel !== undefined && canCancel(task.status);
   const time = taskTimeInfo(task, now ?? Date.now());
   const chainNodes = chainPath && chainPath.length > 0 ? chainPath : [task.public_id];
   const showChain = chainNodes.length > 1 || kids.length > 0 || chained;
@@ -93,12 +96,23 @@ export function TaskCard({ task, projectName, agentName, now, chainPath, childTa
           ) : null}
         </div>
       </a>
-      {canEdit || canArchive ? (
+      {canEdit || canArchive || canCancelAction ? (
         <div className="task-note-actions">
           {canEdit ? (
             <button type="button" data-testid={`edit-${task.public_id}`} title="编辑任务" onClick={() => onEdit?.(task)}>
               <Icon name="square-pen" size={12} />
               编辑
+            </button>
+          ) : null}
+          {canCancelAction ? (
+            <button
+              type="button"
+              data-testid={`cancel-${task.public_id}`}
+              title="取消任务（执行中/待确认可附回滚更改）"
+              onClick={() => onCancel?.(task)}
+            >
+              <Icon name="ban" size={12} />
+              取消
             </button>
           ) : null}
           {canArchive ? (

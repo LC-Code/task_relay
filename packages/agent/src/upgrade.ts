@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 /**
  * 升级执行核心（docs/agent-upgrade.md §10，一份实现、两个入口）：
@@ -44,6 +44,15 @@ export interface UpgradeDeps {
 
 /** 随包换代的 workspace dist（agent 本体 + 共享协议库；tarball 布局固定） */
 const SWAP_PACKAGES = ['agent', 'shared'] as const;
+
+/**
+ * 安装树根解析（推送升级通道用）：本模块恒在 <root>/packages/agent/dist/（构建产物）或
+ * <root>/packages/agent/src/（开发源码 tsx 直跑）——上溯三级即仓库根（npmRoot，升级核心换包目标）。
+ */
+export function resolveNpmRoot(moduleDir?: string): string {
+  const dir = moduleDir ?? dirname(fileURLToPath(import.meta.url));
+  return resolve(dir, '..', '..', '..');
+}
 
 const defaultSpawn: SpawnLike = (cmd, args, opts) => spawnSync(cmd, args, opts as never) as { status: number | null };
 
@@ -133,8 +142,8 @@ export function restartAgent(deps: UpgradeDeps = {}): { restarted: boolean; hint
   return { restarted: false, hint: `schtasks 失败；${manual}：任务计划程序重启 TaskRelayAgent` };
 }
 
-/** 读换入版本（npmRoot/packages/agent/dist/version.json；缺失 → undefined 不报错） */
-function readSwappedVersion(npmRoot: string): string | undefined {
+/** 读已换入/已安装版本（npmRoot/packages/agent/dist/version.json；缺失 → undefined 不报错） */
+export function readInstalledVersion(npmRoot: string): string | undefined {
   try {
     const v = JSON.parse(readFileSync(join(npmRoot, 'packages', 'agent', 'dist', 'version.json'), 'utf8')) as {
       version?: unknown;
@@ -147,11 +156,19 @@ function readSwappedVersion(npmRoot: string): string | undefined {
   return undefined;
 }
 
-/**
- * 升级编排（入口 A/B 共享）。失败语义（§11）：swap/deps 失败 → ok=false + stage（dist.old 保留，
- * 重跑幂等或人工恢复）；restart 失败不翻整局（restarted=false + hint）。
- */
-export function performUpgrade(stagedRoot: string, npmRoot: string, deps: UpgradeDeps = {}): UpgradeResult {
+/** 升级核心（换包 + 清单同步 + 依赖）结果：stage ∈ swap/deps（restart 由调用方编排——
+ *  推送路径需在核心与重启之间发 upgrade_done 帧，故拆分；入口 A 安装器路径走完整 performUpgrade） */
+export interface UpgradeCoreResult {
+  ok: boolean;
+  stage?: 'swap' | 'deps';
+  error?: string;
+  /** 换入后的新版本（x.y.z[+sha]，读自 dist/version.json；旧包缺失 → undefined） */
+  version?: string;
+}
+
+/** 升级核心步骤（§10）：原子 dist 换（agent+shared）→ 清单同步 → lockfile 有变才 npm ci。
+ *  失败语义（§11）：ok=false + stage（dist.old 保留，重跑幂等或人工恢复）。 */
+export function performUpgradeCore(stagedRoot: string, npmRoot: string, deps: UpgradeDeps = {}): UpgradeCoreResult {
   const log = deps.log ?? (() => undefined);
   try {
     for (const pkg of SWAP_PACKAGES) {
@@ -173,9 +190,22 @@ export function performUpgrade(stagedRoot: string, npmRoot: string, deps: Upgrad
   } else {
     log('package-lock 无变 → 跳过依赖安装');
   }
+  return { ok: true, version: readInstalledVersion(npmRoot) };
+}
+
+/**
+ * 升级编排（入口 A 安装器 CLI 共享）= 核心（换包+依赖）+ 监督器重启。
+ * 失败语义（§11）：swap/deps 失败 → ok=false + stage（dist.old 保留，重跑幂等或人工恢复）；
+ * restart 失败不翻整局（restarted=false + hint）。推送路径（入口 B）用 performUpgradeCore
+ * 自行编排（核心与重启之间发 upgrade_done 帧）。
+ */
+export function performUpgrade(stagedRoot: string, npmRoot: string, deps: UpgradeDeps = {}): UpgradeResult {
+  const log = deps.log ?? (() => undefined);
+  const core = performUpgradeCore(stagedRoot, npmRoot, deps);
+  if (!core.ok) return { ok: false, stage: core.stage, error: core.error };
   const restart = restartAgent(deps);
   if (!restart.restarted) log(`NOTE: ${restart.hint ?? 'restart failed'}`);
-  return { ok: true, version: readSwappedVersion(npmRoot), restarted: restart.restarted, ...(restart.hint ? { restartHint: restart.hint } : {}) };
+  return { ok: true, version: core.version, restarted: restart.restarted, ...(restart.hint ? { restartHint: restart.hint } : {}) };
 }
 
 /** CLI 参数解析（入口 A：安装器 spawn staged upgrade.js）；缺参 → usage 错误 */

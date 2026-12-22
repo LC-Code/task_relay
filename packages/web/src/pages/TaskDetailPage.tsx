@@ -7,6 +7,7 @@ import { formatDateTime } from '../format';
 import { navigate } from '../router';
 import { useAuth } from '../state/auth';
 import { ArtifactsGallery, isInlineArtifact } from '../components/ArtifactsGallery';
+import { CancelTaskDialog, ROLLBACK_ELIGIBLE_STATUSES } from '../components/CancelTaskDialog';
 import { DiffCommitsPanel } from '../components/DiffCommitsPanel';
 import { EditTaskDialog } from '../components/EditTaskDialog';
 import { TaskConversation } from '../components/TaskConversation';
@@ -34,6 +35,10 @@ function actionErrorText(code: string): string {
       return '当前状态不允许该操作';
     case 'not_found':
       return '任务不存在';
+    case 'not_cancellable':
+      return '当前状态不可取消';
+    case 'rollback_unsupported':
+      return 'Agent 版本过旧，不支持回滚（升级后可用）';
     case 'not_terminal':
       return '仅已完成/失败/已取消的任务可归档';
     case 'already_archived':
@@ -62,6 +67,8 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
   const [error, setError] = useState<string | null>(null);
   const [followupOpen, setFollowupOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
+  /** 取消确认框（§9：running/waiting_confirm 附「同时回滚本次任务的更改」复选框） */
+  const [cancelOpen, setCancelOpen] = useState(false);
   const { events, loading: eventsLoading, error: eventsError } = useTaskEvents(publicId, client, store);
 
   const load = useCallback(() => {
@@ -148,9 +155,10 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
     }
   };
 
-  const handleCancel = async (): Promise<void> => {
+  const handleCancel = async (rollback: boolean): Promise<void> => {
     try {
-      await client.cancelTask(publicId);
+      await client.cancelTask(publicId, rollback ? { rollback: true } : undefined);
+      setCancelOpen(false);
       load();
     } catch (err) {
       setError(actionErrorText(errText(err)));
@@ -244,9 +252,22 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
             </button>
           ) : null}
           {canCancel(task.status) ? (
-            <button type="button" data-testid="cancel-task" onClick={() => void handleCancel()}>
+            <button type="button" data-testid="cancel-task" onClick={() => void handleCancel(false)}>
               <Icon name="ban" />
               取消任务
+            </button>
+          ) : null}
+          {ROLLBACK_ELIGIBLE_STATUSES.includes(task.status) && task.agent_id !== null ? (
+            /* §9 取消并回滚独立入口（tp- 契约：主按钮钉死即时普通取消）；running/waiting_confirm 专属。
+               agent 无 caps 时对话框内提示「版本过旧」并降级普通取消。 */
+            <button
+              type="button"
+              data-testid="cancel-rollback-task"
+              title="取消任务并回滚其更改（工作区恢复执行前基线，已推送提交 revert）"
+              onClick={() => setCancelOpen(true)}
+            >
+              <Icon name="undo-2" />
+              取消并回滚
             </button>
           ) : null}
           {canRequeue ? (
@@ -367,6 +388,16 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
             setFollowupOpen(false);
             navigate(`#/task/${newId}`);
           }}
+        />
+      ) : null}
+
+      {cancelOpen ? (
+        <CancelTaskDialog
+          task={task}
+          agents={agents}
+          intent="rollback"
+          onClose={() => setCancelOpen(false)}
+          onConfirm={(rollback) => void handleCancel(rollback)}
         />
       ) : null}
     </div>

@@ -10,23 +10,67 @@ import { Select } from '../components/Select';
 import { TokenReveal } from '../components/TokenReveal';
 import { AgentConnectModal } from '../components/AgentConnectModal';
 import { AgentEditModal } from '../components/AgentEditModal';
+import { AgentForceUpgradeModal } from '../components/AgentForceUpgradeModal';
 import { AgentUpgradeModal } from '../components/AgentUpgradeModal';
 import { PROMPT_TEMPLATE } from '../connectPrompt';
 import { useCopyFeedback } from '../clipboard';
 import type { Agent, Project } from '../api/types';
 
+/** 推送进行中状态（§6 状态机；派发排除同集合）——强制升级按钮与轮询判定源 */
+const UPGRADE_INFLIGHT = new Set(['pushed', 'accepted', 'draining']);
+
 /**
- * 升级状态徽章（docs/agent-upgrade.md §4，一期点亮三种）：
+ * 升级状态徽章（docs/agent-upgrade.md §4 + §6 二期推送状态机）：
+ * 推送状态优先：pushed → 已下发；accepted/done → 升级中；draining → 等待任务完成（tooltip 等待清单）；
+ * failed → 升级失败（tooltip stage/error）。无推送状态时按版本比对：
  * latest → 最新；behind + 在线 → 落后待升级；behind + 离线 → 需手动升级（离线收不到任何下发，只能手动）。
- * ahead（本地开发版）/ unknown（从未连接/基线缺失）一期不点亮（二期接入更多状态）。
+ * ahead（本地开发版）/ unknown（从未连接/基线缺失）不点亮。
  */
 function UpgradeBadge({ agent }: { agent: Agent }): ReactElement | null {
+  const testId = `agent-upgrade-badge-${agent.id}`;
+  const state = agent.upgrade_state ?? null;
+  if (state === 'pushed') {
+    return (
+      <span className="status-badge upgrade-pushed" data-testid={testId} title="升级指令已下发，等待 Agent 受理">
+        已下发
+      </span>
+    );
+  }
+  if (state === 'accepted' || state === 'done') {
+    return (
+      <span className="status-badge upgrade-accepted" data-testid={testId} title={state === 'done' ? '升级完成，等待重启重连' : '已受理，drain 后即将升级'}>
+        升级中
+      </span>
+    );
+  }
+  if (state === 'draining') {
+    const info = agent.upgrade_info;
+    const waiting = info?.running && info.running.length > 0 ? `等待任务完成：${info.running.join('、')}` : '等待在跑任务完成';
+    const chat = info?.chat ? `、聊天 ${info.chat} 轮` : '';
+    return (
+      <span className="status-badge upgrade-draining" data-testid={testId} title={`${waiting}${chat}（升级绝不打断在跑工作）`}>
+        等待任务完成
+      </span>
+    );
+  }
+  if (state === 'failed') {
+    const info = agent.upgrade_info;
+    return (
+      <span
+        className="status-badge upgrade-failed"
+        data-testid={testId}
+        title={info?.stage ? `升级失败[${info.stage}]：${info.error ?? ''}（旧代码继续运行；重跑手动升级命令或修复后重连自动重推）` : '升级失败（旧代码继续运行）'}
+      >
+        升级失败
+      </span>
+    );
+  }
   if (agent.upgrade_status === 'behind') {
     const manual = agent.status !== 'online';
     return (
       <span
         className={`status-badge ${manual ? 'upgrade-manual' : 'upgrade-behind'}`}
-        data-testid={`agent-upgrade-badge-${agent.id}`}
+        data-testid={testId}
       >
         {manual ? '需手动升级' : '落后待升级'}
       </span>
@@ -34,7 +78,7 @@ function UpgradeBadge({ agent }: { agent: Agent }): ReactElement | null {
   }
   if (agent.upgrade_status === 'latest') {
     return (
-      <span className="status-badge upgrade-latest" data-testid={`agent-upgrade-badge-${agent.id}`}>
+      <span className="status-badge upgrade-latest" data-testid={testId}>
         最新
       </span>
     );
@@ -81,6 +125,7 @@ export function AgentsPage(): ReactElement {
   const [connectTarget, setConnectTarget] = useState<Agent | null>(null);
   const [editTarget, setEditTarget] = useState<Agent | null>(null);
   const [upgradeTarget, setUpgradeTarget] = useState<Agent | null>(null);
+  const [forceTarget, setForceTarget] = useState<Agent | null>(null);
   const [lastRevealed, setLastRevealed] = useState<{ id: number; token: string } | null>(null);
   const { state: guideCopyState, run: runGuideCopy } = useCopyFeedback();
   const { state: macCopyState, run: runMacCopy } = useCopyFeedback();
@@ -123,6 +168,17 @@ export function AgentsPage(): ReactElement {
       offReconnect();
     };
   }, [store, load]);
+
+  // 升级推送进行中（pushed/accepted/draining/done）→ 5s 轮询 agents（USER_PUSH 钉死 7 帧不新增，
+  // 推送帧驱动不了徽章迁移；聊天模块 REST 轮询先例同构）。全部落定后自动停轮询。
+  const upgradeActive = agents.some((a) => a.upgrade_state === 'pushed' || a.upgrade_state === 'accepted' || a.upgrade_state === 'draining' || a.upgrade_state === 'done');
+  useEffect(() => {
+    if (!upgradeActive) return;
+    const timer = setInterval(() => {
+      client.listAgents().then(setAgents).catch(() => undefined);
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [upgradeActive, client]);
 
   const submit = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
@@ -196,6 +252,8 @@ export function AgentsPage(): ReactElement {
         Key 掩码为凭证掩码（明文仅创建/重置时展示一次），完成数为累计成功执行的任务数。
         版本列 = Agent 上报的自身版本（x.y.z+构建SHA）与徽章：「最新」= 与 Hub 基线一致；「落后待升级」/「需手动升级」= 版本落后，
         行内「升级」按钮可复制幂等升级命令到目标机执行（配置保留、旧代码可回滚、服务自动重启）。
+        新版 Agent 落后时自动推送升级（悬停徽章看进度：已下发 → 等待任务完成 → 升级中；drain 门禁绝不打断在跑工作），
+        等待过久可用「强制升级」中断并回滚在跑任务后升级；「升级失败」悬停看阶段与原因。
       </p>
 
       {error ? (
@@ -299,6 +357,18 @@ export function AgentsPage(): ReactElement {
                       升级
                     </button>{' '}
                   </>
+                ) : null}
+                {a.upgrade_status === 'behind' && typeof a.upgrade_state === 'string' && UPGRADE_INFLIGHT.has(a.upgrade_state) ? (
+                  /* §8 强制升级：drain 等待过久时人工决断（确认框列出受影响在跑任务；取消+回滚闭环） */
+                  <button
+                    type="button"
+                    data-testid={`agent-force-upgrade-${a.id}`}
+                    title="中断在跑工作强制升级（任务取消并回滚更改）"
+                    onClick={() => setForceTarget(a)}
+                  >
+                    <Icon name="circle-arrow-up" />
+                    强制升级
+                  </button>
                 ) : null}
                 <button type="button" data-testid={`agent-delete-${a.id}`} onClick={() => setDeleteTarget(a)}>
                   <Icon name="trash-2" />
@@ -482,6 +552,17 @@ export function AgentsPage(): ReactElement {
       ) : null}
 
       {upgradeTarget ? <AgentUpgradeModal agent={upgradeTarget} onClose={() => setUpgradeTarget(null)} /> : null}
+
+      {forceTarget ? (
+        <AgentForceUpgradeModal
+          agent={forceTarget}
+          onClose={() => setForceTarget(null)}
+          onDone={() => {
+            setForceTarget(null);
+            load();
+          }}
+        />
+      ) : null}
 
       {deleteTarget ? (
         <Modal testId="agent-delete-confirm" title={`删除 Agent「${deleteTarget.name}」`} onClose={() => setDeleteTarget(null)}>

@@ -82,6 +82,20 @@ export async function captureBaseline(workdir: string): Promise<string | null> {
 }
 
 /**
+ * 执行前基线提交（docs/agent-upgrade.md §7 回滚锚点）：与 captureBaseline 同时刻的 HEAD。
+ * 回滚需要它界定「执行期间产生的提交」（B..HEAD）：仅本地 → reset 至基线；已推送 → revert 后 push。
+ * 空仓库（无 HEAD）/非 git 目录/失败 → null（回滚降级：仅工作区恢复，提交不回滚）。
+ */
+export async function captureBaselineCommit(workdir: string): Promise<string | null> {
+  try {
+    const sha = (await git(workdir, ['rev-parse', 'HEAD'])).trim();
+    return sha.length > 0 ? sha : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * 执行后变更快照。传入 baselineTree 时按「基线树 → 当前工作区树」裁定（成果=任务
  * 进行期间的变更）；否则回退 legacy：git diff HEAD + untracked 内容以 /dev/null 对比。
  */

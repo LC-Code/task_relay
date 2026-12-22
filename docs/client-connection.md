@@ -43,13 +43,15 @@ Web「Agent 管理」创建（选归属项目）→ **明文 Key 仅创建时一
 ```
 Agent→Hub: WS upgrade + Authorization: Bearer tr_…  (401/403 拒升级→停重连+日志)
 Agent→Hub: hello {protocol, hostname, version, project_id, allowed_workdirs,
-                  max_concurrency, running_tasks:[…], completed_pending:[…]}
+                  max_concurrency, running_tasks:[…], completed_pending:[…], caps?:[…]}
 Hub:  校验 token_hash/协议版本(4409)/
       **单连接：同 agent_id 有活跃连接 → 先处理旧连接已收帧，再关旧连接(4410 superseded)**
-      更新 agents.status/last_seen/allowed_workdirs/max_concurrency 入库（hostname 入库为 location）
+      更新 agents.status/last_seen/allowed_workdirs/max_concurrency/version/caps 入库（hostname 入库为 location）
+      版本核对（caps 含 upgrade 时）：落后基线→推送 upgrade 帧（§1.9）；latest→清推送状态
 Hub→Agent: hello_ok {agent_id, server_time, executor_type}
-稳态: 下行 assign/chat_assign/cancel/answer/pong/reconcile_reject；
-      上行 started/event_batch/complete/fail/cancelled_ack/ignored/ping/agent_ready/flush_done/reconcile/chat_reply/chat_fail
+稳态: 下行 assign/chat_assign/cancel/answer/pong/reconcile_reject/upgrade；
+      上行 started/event_batch/complete/fail/cancelled_ack/ignored/ping/agent_ready/flush_done/reconcile/chat_reply/chat_fail/
+      upgrade_accepted/upgrade_deferred/upgrade_done/upgrade_failed
 心跳: 30s ping；**连续 3 周期无 pong→判死→缓冲+退避重连**
 看门狗: last_seen>90s→offline；自判 offline 起 grace 120s→running/waiting_confirm→interrupted、
       assigned→pending
@@ -127,6 +129,39 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
 - 任务联动：POST /api/tasks 带 chat_session_id（归属+同项目校验，违者 404 chat_session_not_found——
   防错误仓库上下文烘入）→ 沟通记录烘入 assign prompt【需求沟通记录】块 → 会话即关闭（closed 历史只读）
 
+### 1.9 升级通道与取消回滚（upgrade / upgrade_* 帧 + cancel.rollback；docs/agent-upgrade.md）
+- **能力声明（caps）**：hello 可选字段 `caps:[…]`（现枚举 `["upgrade"]`，shared AGENT_CAPS）——
+  Hub 以 caps 判定「可推送升级/可取消回滚」，**机器判定靠能力声明不靠版本算术**；旧 agent 无此字段
+  → 仅手动升级路径（UI 复制幂等命令）+ 取消确认框隐藏回滚复选框（POST rollback → 409 rollback_unsupported）
+- **版本核对**：基线 = Hub 自己下发 tarball 的 VERSION（`/opt/installer/VERSION`）；比较语义
+  agent<基线→behind（推送/手动）、==→latest、>→ahead（本地开发版，**防降级不推送**）、缺失→unknown（不妄判）；
+  展示形态 `x.y.z[+sha]`（+SHA 仅排查不参与比较，shared version.ts）
+- **推送帧**：Hub→Agent `upgrade {version, src:'/install/agent-src.tgz', sha256, force?}`（hello 检出
+  behind+caps+校验和可用 → upgrade_state=pushed + 派发候选排除 + 审计 agent_upgrade_push）；
+  Agent→Hub `upgrade_accepted {version}`（受理，drain 开始）/ `upgrade_deferred {running:[publicId], chat:n}`
+  （等待在跑工作）/ `upgrade_done {version}`（完成即将重启重连）/ `upgrade_failed {stage, error}`
+  （stage ∈ download/verify/swap/deps/rollback/restart）
+- **hub 状态机**（agents.upgrade_state，last-writer-wins，hello 对账自校准）：pushed→accepted→draining→
+  done→（重连报 latest）清空；任一阶段 failed。进行中（pushed/accepted/draining）派发候选排除（§10 停领新活）；
+  agents.upgrade_state_json 存详情（draining 等待清单 / failed stage+error / done version）供 Agents 页徽章
+- **drain 门禁（绝不打断在跑工作）**：Agent 受理→持久化 pending-upgrade.json（原子写+启动重载，deferred 不丢）→
+  等待全部在跑任务进程+聊天轮次退出（默认无限）；drain 期 assign→ignored{already_running}、chat_assign→
+  chat_fail{busy}、answer→ignored{unknown_task}（hub 置 interrupted 浮出）；升级执行=下载（token 鉴权）+
+  **sha256 强校验** + 解压 staging + 原子 dist 换（旧 dist→dist.old 保留）+ lockfile 有变才 npm ci + 三平台重启
+- **强制升级（force=true，§8 人工决断）**：POST /api/agents/:id/force-upgrade（属主；离线/无 caps/非落后→409）→
+  hub 取消该 agent running/waiting_confirm 任务（复用 cancelTask + cancel 帧）+ 下发 upgrade{force:true, tasks:[被取消任务集]}
+  → Agent 中断全部 executor → 仅回滚 tasks 范围任务更改（§7；范围内任务无回滚上下文 → 回滚失败中止升级，
+  不误滚无关任务）→ **回滚失败中止升级**（upgrade_failed{rollback}，旧代码继续运行）→ 回滚成功才换包重启；审计 agent_upgrade_force
+- **取消并回滚（§9 看板拓展）**：POST /api/tasks/:publicId/cancel 请求体 `{rollback?:boolean}`（CancelTaskRequestSchema）→
+  cancel 帧携带 `rollback:true`（可选字段，旧 agent 按普通取消语义安全）→ Agent 中断 executor（在跑）或直接
+  （waiting_confirm 无 executor）→ **回滚核心模块（agent/src/rollback.ts，§7）**：工作树恢复至执行前基线树
+  （临时索引 read-tree+checkout-index；基线外新文件删除；`.taskrelay/` 排除——不变量 #7）+ 执行期间提交处置
+  （已推送→`git revert` 后 push **绝不改写历史**；仅本地→`git reset --hard` 基线提交）→ 结果写任务线程事件
+  （event_batch status {phase: rollback_done/rollback_failed/rollback_skipped, text}，seq 高水位避让去重）+
+  审计 task_cancel_rollback；回滚锚点 = 执行前基线提交（captureBaselineCommit，active-tasks.json 持久化）
+- 升级重启窗口帧：既有断线缓冲/对账语义覆盖（hello 报 running_tasks，hub 对账）；upgrade_* 帧断线期
+  经 ws-client outbox 补传（≤8 帧）
+
 ## 2. Web 接入
 - 登录→JWT（localStorage v1 取舍）；REST Bearer；WS 一次性 ticket（POST /api/ws/ticket→
   30s 单次原子→wss://…/api/ws?ticket=；nginx 日志脱敏；timingSafeEqual）
@@ -178,9 +213,11 @@ Web: 「下达接续」→POST tasks{followup_of}→新任务注入前情→闭�
 
 ## 6. shared 协议 schema 交付清单（Phase 0）
 - **迁移主表**（architecture §3 全枚举）+终止态守卫常量+单测
-- WS 帧穷举：下行 hello_ok/assign/chat_assign/cancel/answer/pong/reconcile_reject；
-  上行 hello/started/event_batch/complete/fail/question/cancelled_ack/ignored/ping/agent_ready/flush_done/reconcile/chat_reply/chat_fail；
-  关闭码 4401/4403/4409/4410/4429（聊天通道无独立关闭码：断线由 Hub 懒过期兜底，§1.8）
+- WS 帧穷举：下行 hello_ok/assign/chat_assign/cancel(rollback?)/answer/pong/reconcile_reject/upgrade；
+  上行 hello(caps?)/started/event_batch/complete/fail/question/cancelled_ack/ignored/ping/agent_ready/flush_done/reconcile/chat_reply/chat_fail/
+  upgrade_accepted/upgrade_deferred/upgrade_done/upgrade_failed；
+  关闭码 4401/4403/4409/4410/4429（聊天/升级通道无独立关闭码：聊天断线由 Hub 懒过期兜底 §1.8，
+  升级断线由 outbox 补传 + hello 对账兜底 §1.9）
 - 轮询降级 DTO（12 端点含 reconcile/state/context）
 - 用户推送 union（7 事件名）
 - 标记行解析 parseMarkers(text)→{ask?,options[],files[],splits[]}（三层共用+去重键+顺序保证）
