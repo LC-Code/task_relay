@@ -28,6 +28,7 @@ import { materializeClaudeSettings } from './claude-settings.js';
 import { loadEnvFile } from './env-file.js';
 import { ActiveStateStore, type ActiveTaskState } from './active-state.js';
 import { readAgentVersion } from './version.js';
+import { buildRunningDeclaration } from './hello-state.js';
 
 async function main(): Promise<void> {
   const cfgPath = process.argv[2] ?? `${process.env.HOME ?? ''}/.taskrelay/config.json`;
@@ -62,6 +63,8 @@ async function main(): Promise<void> {
   const activeBaselineCommits = new Map<string, string | null>();
   /** 在跑执行器键集（task_id | chat-<id>）：drain 门禁查询源（upgrade_deferred running/chat 清单） */
   const runningExecutions = new Set<string>();
+  /** question 等待中任务集（executor 以 question 帧退出、待 answer 接续）：hello 申报防 hub 误杀 waiting_confirm */
+  const questionTasks = new Set<string>();
   /** 中断时捕获的回滚上下文（cancel 帧/强制升级 interruptAll 同步捕获——先于 runTask finally 清理） */
   const interruptedContexts = new Map<string, { workdir: string; baselineTree: string | null; baselineCommit: string | null }>();
   /** cancel+rollback（§9 看板路径）待回滚任务：在跑任务待 runTask 退出（executor 进程先退，git 操作不竞态） */
@@ -278,7 +281,8 @@ async function main(): Promise<void> {
         project_id: cfg.project_id,
         allowed_workdirs: cfg.allowed_workdirs,
         max_concurrency: cfg.max_concurrency,
-        running_tasks: conn.bufferedRunningTaskIds(),
+        // T-55 假僵尸修复：申报 = 缓冲 ∪ 在跑执行器 ∪ question 等待（见 hello-state.ts）
+        running_tasks: buildRunningDeclaration(conn.bufferedRunningTaskIds(), runningExecutions, questionTasks),
         completed_pending: conn.bufferedTerminalIds(),
         // §5 能力声明：可推送升级（hub 以 caps 判定推送/手动，不靠版本算术）
         caps: [...AGENT_CAPS],
@@ -351,11 +355,15 @@ async function main(): Promise<void> {
                 conn.send({ ...f, permission_mode: cfg.permission_mode }); // N5 审计快照
                 return;
               }
-              if (f.type === 'question') endedInQuestion = true;
+              if (f.type === 'question') {
+                endedInQuestion = true;
+                questionTasks.add(String(f.task_id)); // 申报防 hub 误杀 waiting_confirm（answer 接续/终态时移除）
+              }
               // 终态帧 → 清理基线记忆（question 非终态，保留给 answer 接续复用）
               if (f.type === 'complete' || f.type === 'fail' || f.type === 'cancelled_ack') {
                 activeBaselines.delete(String(f.task_id));
                 activeBaselineCommits.delete(String(f.task_id));
+                questionTasks.delete(String(f.task_id));
               }
               conn.send(f);
             },
@@ -381,6 +389,7 @@ async function main(): Promise<void> {
       case 'answer': {
         // §10 drain 门禁：升级待执行期间不启动接续 run（hub 已置 running → ignored{unknown_task} 置 interrupted 浮出）
         if (channel.isDraining()) {
+          questionTasks.delete(String(frame.task_id)); // 接续被拒 → 移出申报（防 hub 下次对账把 interrupted 任务复活）
           conn.send({ type: 'ignored', task_id: String(frame.task_id), reason: 'unknown_task' });
           return;
         }
@@ -397,12 +406,14 @@ async function main(): Promise<void> {
           {
             send: (f) => {
               trackSeq(taskId, f);
+              if (f.type === 'question') questionTasks.add(taskId); // 接续 run 再次 question → 继续申报
               if (f.type === 'complete' || f.type === 'fail' || f.type === 'cancelled_ack') {
                 activeBaselines.delete(String(f.task_id));
                 activeBaselineCommits.delete(String(f.task_id));
                 // 接续 run 终态 → 清理 workdir/session（与 assign 路径 question 退出时的保留成对）
                 activeWorkdirs.delete(String(f.task_id));
                 activeSessions.delete(String(f.task_id));
+                questionTasks.delete(String(f.task_id));
                 syncActiveState(); // 清理落盘（接续 run 再次 question 则无变更、无需落盘）
               }
               // 接续 run 再次 question → 保留，等待下一次 answer（支持多轮追问）
