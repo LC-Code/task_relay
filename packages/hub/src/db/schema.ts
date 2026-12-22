@@ -116,6 +116,10 @@ CREATE TABLE IF NOT EXISTS tasks (
   starred_at TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   assigned_at TEXT,
+  -- assigned 僵尸处置计数（bugreport-assigned-zombie-stuck §6.2）：自动回队重派次数，
+  -- 达上限（ZOMBIE_REQUEUE_MAX）不再自动重派 → failed 浮出人工（防无限循环）。
+  -- 存量库经 PRAGMA 列迁移补列（db/index.ts）
+  requeue_attempts INTEGER NOT NULL DEFAULT 0,
   started_at TEXT,
   finished_at TEXT
 );

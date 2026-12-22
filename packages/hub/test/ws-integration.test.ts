@@ -82,6 +82,29 @@ function mkTask(userId: number, projectId: number, title = 't') {
   return createTask(hub.db, { user_id: userId, project_id: projectId, title, description: 'desc', priority: 'medium', permission_mode: null, timeout_s: 600, max_budget_usd: null, auto_commit_push: 1, followup_of: null, parent_source: null });
 }
 
+/* ---------- 共享测试 helper（T-28 块与 assigned 僵尸块共用） ---------- */
+
+const helloFrame = (projectId: number): string =>
+  JSON.stringify({
+    type: 'hello', protocol: 1, hostname: 'h', version: '0.1.0', project_id: projectId,
+    allowed_workdirs: ['/home/u'], max_concurrency: 1, running_tasks: [], completed_pending: [],
+  });
+
+const statusOf = (id: number): string => (db.prepare('SELECT status FROM tasks WHERE id = ?').get(id) as { status: string }).status;
+
+const connectAgent = async (token: string): Promise<WSClient> => {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/api/agent/ws`, { headers: { authorization: `Bearer ${token}` } });
+  await new Promise((r) => ws.once('open', r));
+  return ws;
+};
+
+/** 直建 active 用户 + 自签 JWT（绕开 /api/auth/register 的 5/min 限流——同文件多用例共享限流桶） */
+async function seedUser(email: string): Promise<{ userId: number; jwt: string }> {
+  const u = createUser(hub.db, { email, password_hash: 'h', name: 'n', role: 'user', status: 'active' });
+  const jwt = await signSession(SECRET, { id: u.id, role: 'user', tv: u.token_version });
+  return { userId: u.id, jwt };
+}
+
 describe('WS 集成（agent 通道 + 用户推送 + ticket）', () => {
   it('hello→hello_ok→assign→started→event→complete 全链路推送', async () => {
     const jwt = await makeUser('u1@b.co');
@@ -223,27 +246,6 @@ describe('WS 集成（agent 通道 + 用户推送 + ticket）', () => {
 });
 
 describe('T-28 残留缺口：ignored{unknown_task} 兜底（C）', () => {
-  const helloFrame = (projectId: number): string =>
-    JSON.stringify({
-      type: 'hello', protocol: 1, hostname: 'h', version: '0.1.0', project_id: projectId,
-      allowed_workdirs: ['/home/u'], max_concurrency: 1, running_tasks: [], completed_pending: [],
-    });
-
-  const statusOf = (id: number): string => (db.prepare('SELECT status FROM tasks WHERE id = ?').get(id) as { status: string }).status;
-
-  const connectAgent = async (token: string): Promise<WSClient> => {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/api/agent/ws`, { headers: { authorization: `Bearer ${token}` } });
-    await new Promise((r) => ws.once('open', r));
-    return ws;
-  };
-
-  /** 直建 active 用户 + 自签 JWT（绕开 /api/auth/register 的 5/min 限流——同文件多用例共享限流桶） */
-  async function seedUser(email: string): Promise<{ userId: number; jwt: string }> {
-    const u = createUser(hub.db, { email, password_hash: 'h', name: 'n', role: 'user', status: 'active' });
-    const jwt = await signSession(SECRET, { id: u.id, role: 'user', tv: u.token_version });
-    return { userId: u.id, jwt };
-  }
-
   it('缺口 C 兜底：ignored{unknown_task} → 本 agent running 任务置 interrupted + 用户推送；already_running 不改状态', async () => {
     const { userId, jwt } = await seedUser('pa-c@b.co');
     const { p, agent, token } = stack(userId);
@@ -280,4 +282,139 @@ describe('T-28 残留缺口：ignored{unknown_task} 兜底（C）', () => {
     agentWs.close();
     userWs.close();
   }, 15000);
+});
+
+describe('assigned 僵尸根治（bugreport-assigned-zombie-stuck §6）：对账扩围 + 宽限期 + 限次回队', () => {
+  /** 种子一个「派发后从未 started」的任务（assign 帧丢失形态：Hub 侧 assigned、agent 侧无记录）；
+   *  ageMs=派发距今毫秒数（宽限期判定依据 assigned_at），attempts=已自动回队次数 */
+  const seedZombie = (userId: number, projectId: number, agentId: number, title: string, ageMs: number, attempts = 0) => {
+    const t = mkTask(userId, projectId, title);
+    db.prepare('UPDATE tasks SET agent_id = ? WHERE id = ?').run(agentId, t.id);
+    updateTaskStatus(db, t.id, userId, ['pending'], 'assigned'); // CASE 写 assigned_at=now
+    db.prepare('UPDATE tasks SET assigned_at = ?, requeue_attempts = ? WHERE id = ?').run(
+      new Date(Date.now() - ageMs).toISOString(),
+      attempts,
+      t.id,
+    );
+    return t;
+  };
+
+  const rowOf = (id: number) =>
+    db.prepare('SELECT status, agent_id, requeue_attempts, assigned_at, error FROM tasks WHERE id = ?').get(id) as {
+      status: string; agent_id: number | null; requeue_attempts: number; assigned_at: string | null; error: string | null;
+    };
+
+  it('assign 帧丢失 → agent 重连对账：超宽限自动回队重派（槽位释放不阻塞队列）+ 审计留痕', async () => {
+    const { userId, jwt } = await seedUser('z-recover@b.co');
+    const { p, agent, token } = stack(userId);
+    const t = seedZombie(userId, p.id, agent.id, 'lost-assign', 200_000); // 派发 200s 前，超 120s 宽限
+
+    // 用户 WS 观察状态推送（回队 pending 浮出 → 重派 assigned）
+    const ticket = (await app.inject({ method: 'POST', url: '/api/ws/ticket', headers: { authorization: `Bearer ${jwt}` } })).json().ticket as string;
+    const userWs = new WebSocket(`ws://127.0.0.1:${port}/api/ws?ticket=${ticket}`);
+    await new Promise((r) => userWs.once('open', r));
+    const pushes: string[] = [];
+    userWs.on('message', (raw: Buffer) => {
+      const m = JSON.parse(String(raw)) as { type: string; task_id?: string; status?: string };
+      if (m.type === 'task.status' && m.task_id === t.public_id && m.status) pushes.push(m.status);
+    });
+
+    // agent 重连（模拟断线后恢复）：hello 空申报 → 对账僵尸扫描 → 回队 + 同 tick 重派
+    const agentWs = await connectAgent(token);
+    const redispatchP = once(agentWs, (m) => m.type === 'assign' && m.task_id === t.public_id, 'redispatch');
+    agentWs.send(helloFrame(p.id));
+    const assignFrame = await redispatchP;
+    expect(assignFrame.prompt, 'redispatch prompt complete').toBeTruthy();
+    await new Promise((r) => setTimeout(r, 300)); // 等推送到达
+
+    const row = rowOf(t.id);
+    expect(row.status, '回队后立即重派（不阻塞后续派发）').toBe('assigned');
+    expect(row.agent_id).toBe(agent.id);
+    expect(row.requeue_attempts, '回队计数 +1').toBe(1);
+    expect(Date.now() - Date.parse(row.assigned_at!), '重派刷新 assigned_at（宽限期重算）').toBeLessThan(5_000);
+    const audit = db
+      .prepare("SELECT * FROM audit_logs WHERE action = 'task_zombie_requeue' AND target = ?")
+      .get(t.public_id) as { actor_type: string } | undefined;
+    expect(audit, '处置路径写审计').toMatchObject({ actor_type: 'system' });
+    expect(pushes).toContain('pending'); // 回队浮出
+    expect(pushes).toContain('assigned'); // 重派
+    agentWs.close();
+    userWs.close();
+  }, 15000);
+
+  it('宽限期保护：宽限期内（刚派发 5s）assigned 未申报 → 无操作不误伤', async () => {
+    const { userId } = await seedUser('z-grace@b.co');
+    const { p, agent, token } = stack(userId);
+    const t = seedZombie(userId, p.id, agent.id, 'fresh-assign', 5_000); // 5s < 120s 宽限
+    const agentWs = await connectAgent(token);
+    agentWs.send(helloFrame(p.id));
+    await once(agentWs, (m) => m.type === 'hello_ok', 'hello_ok');
+    await new Promise((r) => setTimeout(r, 400));
+    const row = rowOf(t.id);
+    expect(row.status).toBe('assigned');
+    expect(row.requeue_attempts).toBe(0);
+    const audits = db
+      .prepare("SELECT COUNT(*) AS n FROM audit_logs WHERE action IN ('task_zombie_requeue','task_zombie_fail') AND target = ?")
+      .get(t.public_id) as { n: number };
+    expect(audits.n, '宽限期内无处置审计').toBe(0);
+    agentWs.close();
+  }, 15000);
+
+  it('限次已尽：超宽限且已回队 2 次 → failed（error+通知+审计浮出，防无限循环）', async () => {
+    const { userId } = await seedUser('z-exhaust@b.co');
+    const { p, agent, token } = stack(userId);
+    const t = seedZombie(userId, p.id, agent.id, 'exhausted', 200_000, 2); // attempts=2 ≥ 上限
+    const agentWs = await connectAgent(token);
+    agentWs.send(helloFrame(p.id));
+    await once(agentWs, (m) => m.type === 'hello_ok', 'hello_ok');
+    await new Promise((r) => setTimeout(r, 400));
+    const row = rowOf(t.id);
+    expect(row.status).toBe('failed');
+    expect(row.error).toContain('派发僵尸');
+    expect(row.error).toContain('2 次');
+    const notif = db
+      .prepare("SELECT * FROM notifications WHERE task_id = ? AND type = 'task_failed'")
+      .get(t.id) as { user_id: number } | undefined;
+    expect(notif, 'task_failed 通知浮出属主').toMatchObject({ user_id: userId });
+    const audit = db
+      .prepare("SELECT * FROM audit_logs WHERE action = 'task_zombie_fail' AND target = ?")
+      .get(t.public_id) as { actor_type: string } | undefined;
+    expect(audit, '处置路径写审计').toMatchObject({ actor_type: 'system' });
+    agentWs.close();
+  }, 15000);
+
+  it('端到端：REST 建任务真实派发 → agent 从未 started（assign 丢失模拟）→ 重连对账自动恢复', async () => {
+    const { userId, jwt } = await seedUser('z-e2e@b.co');
+    const { p, agent, token } = stack(userId);
+    // agent 先在线，再建任务 → dispatchProject 真实派发（assignTask 写 assigned_at）
+    const agentWs = await connectAgent(token);
+    agentWs.send(helloFrame(p.id));
+    await once(agentWs, (m) => m.type === 'hello_ok', 'hello_ok');
+    const r = await app.inject({
+      method: 'POST',
+      url: '/api/tasks',
+      headers: { authorization: `Bearer ${jwt}` },
+      payload: { project_id: p.id, title: 'e2e-zombie', description: 'd' },
+    });
+    expect(r.statusCode).toBe(201);
+    const taskId = (r.json().task as { public_id: string }).public_id;
+    const assignFrame = await once(agentWs, (m) => m.type === 'assign' && m.task_id === taskId, 'assign');
+    expect(assignFrame, '真实派发 assign 帧').toBeTruthy();
+
+    // 模拟 assign 帧丢失（派发窗口内 hub 重启）：agent 侧从未收到/从未 started → hub 侧宽限期已过
+    const trow = db.prepare('SELECT id FROM tasks WHERE public_id = ?').get(taskId) as { id: number };
+    db.prepare('UPDATE tasks SET assigned_at = ? WHERE id = ?').run(new Date(Date.now() - 200_000).toISOString(), trow.id);
+
+    // agent 重连 → 对账自动恢复（回队 + 重派）
+    agentWs.close();
+    await new Promise((r) => setTimeout(r, 200));
+    const agentWs2 = await connectAgent(token);
+    const redispatchP = once(agentWs2, (m) => m.type === 'assign' && m.task_id === taskId, 'redispatch');
+    agentWs2.send(helloFrame(p.id));
+    await redispatchP;
+    const row = rowOf(trow.id);
+    expect(row.status).toBe('assigned');
+    expect(row.requeue_attempts).toBe(1);
+    agentWs2.close();
+  }, 20000);
 });

@@ -89,6 +89,8 @@ export interface TaskRow {
   starred_at: string | null;
   created_at: string;
   assigned_at: string | null;
+  /** assigned 僵尸自动回队重派计数（达上限 → failed 浮出人工；bugreport §6.2） */
+  requeue_attempts: number;
   started_at: string | null;
   finished_at: string | null;
 }

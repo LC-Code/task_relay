@@ -75,7 +75,13 @@ Hub→Agent: hello_ok {agent_id, server_time, executor_type}
    completed_pending × 非终态          → 置"待终态确认"，**对账完成前禁止派发**；
                                         flush complete/fail 到达时归属复查→落终态
    **Hub running/waiting_confirm × Agent 在线 × 未申报 → 置 interrupted（僵尸分支）**
-   Hub pending/assigned × 未申报       → 无操作（等派发/回退规则）
+   **Hub assigned × 未申报 × 超宽限未 started（120s，看门狗 grace 同量级）→ 僵尸分支：
+        限次自动回队（≤2 次 → pending 再派发，agent_id 保留作派发审计）；限次已尽 → failed
+        （error+task_failed 通知浮出人工，防派发→丢失→重派无限循环）**
+   Hub pending × 未申报                → 无操作（等派发/回退规则）
+   assigned 僵尸判定与周期扫描（看门狗 tick 搭载，15s）共用同一判定函数——
+   **宽限到期自动恢复不依赖 agent 重连**（hub 重启落在派发窗口内、agent 于宽限期内
+   重连的场景，仅 hello 驱动永不收敛；bugreport-assigned-zombie-stuck §6.1 根治）
 ③ Agent 暂停实时上行 → 按 seq 有序补传缓冲（≤50 条/帧，含 gap）→ flush 缓冲终态（分帧）
 ④ Agent 发 flush_done（+agent_ready）→ Hub 派发 pending（≤max_concurrency，
    **排除 running_tasks+completed_pending**）
@@ -200,6 +206,7 @@ Web: 「下达接续」→POST tasks{followup_of}→新任务注入前情→闭�
 | 网络断（执行中） | 双方 | 续跑+缓冲（含终态）；90s offline/grace 120s→interrupted；重连全分支对账 |
 | Agent 崩溃重启 | 对账僵尸分支 | Hub running+在线+未申报→interrupted 供重派 |
 | Hub 重启 | 重连 | 对账+REST 校准 |
+| **assign 帧丢失（Hub 重启落派发窗口）** | 对账+周期扫描僵尸分支 | assigned 超宽限(120s)未 started→限次回队重派（≤2）；限尽→failed 浮出（bugreport-assigned-zombie-stuck 根治） |
 | workdir 越界/兄弟目录 | Agent | 拒执行 fail{workdir_not_allowed}（段感知+realpath） |
 | **workdir 脏（上次 abort 残留）** | Agent 洁净检查 | auto-stash+线程留痕继续；stash 冲突→fail{workdir_dirty} |
 | resume_target_not_found | Agent | 不重试→上报→Hub 新开 session 重派 |

@@ -19,7 +19,7 @@ import * as taskService from '../services/task-service.js';
 import * as chatService from '../services/chat-service.js';
 import { createTaskNotification } from '../services/notification-service.js';
 import { decideHelloUpgrade, isInflightUpgrade, setUpgradeState } from '../services/upgrade-service.js';
-import { decideReconciliation } from './reconcile.js';
+import { ASSIGNED_ZOMBIE_GRACE_MS, ZOMBIE_REQUEUE_MAX, decideAssignedZombie, decideReconciliation } from './reconcile.js';
 import { TicketStore } from './tickets.js';
 import { scanWatchdog } from './scan.js';
 
@@ -52,6 +52,10 @@ export interface GatewayOptions {
   watchdogIntervalMs?: number;
   maxLifetimeMs?: number;
   ticketTtlS?: number;
+  /** assigned 僵尸宽限期（缺省 ASSIGNED_ZOMBIE_GRACE_MS=120s，与看门狗 grace 同量级；bugreport §6.1） */
+  assignGraceMs?: number;
+  /** assigned 僵尸自动回队重派上限（缺省 ZOMBIE_REQUEUE_MAX=2，超限 → failed 浮出人工；§6.2） */
+  zombieRequeueMax?: number;
 }
 
 interface Conn {
@@ -511,6 +515,53 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
     }
   }
 
+  /**
+   * assigned 僵尸处置（对账与周期扫描共用；幂等：from=['assigned'] 守卫，changes!==1
+   * 表示已被另一路径处置，不重复计数/审计）：
+   * requeue → pending + 计数（主表合法，看门狗同形——agent_id 保留作派发审计与
+   * pending_to_running 归属校验依据）；failed → 限次已尽（error+通知+审计浮出人工）。
+   */
+  const disposeAssignedZombie = (row: { id: number; user_id: number; public_id: string }, decision: 'requeue' | 'failed'): boolean => {
+    if (decision === 'requeue') {
+      if (updateTaskStatus(db, row.id, row.user_id, ['assigned'], 'pending') !== 1) return false;
+      db.prepare('UPDATE tasks SET requeue_attempts = requeue_attempts + 1 WHERE id = ?').run(row.id);
+      insertAuditLog(db, { actor_id: null, actor_type: 'system', action: 'task_zombie_requeue', target: row.public_id, ip: null });
+      wsHub.pushUser(row.user_id, { type: 'task.status', task_id: row.public_id, status: 'pending' });
+      app.log.warn({ publicId: row.public_id }, 'assigned zombie: grace elapsed without started → requeued for redispatch');
+      return true;
+    }
+    if (updateTaskStatus(db, row.id, row.user_id, ['assigned'], 'failed') !== 1) return false;
+    const attempts = (db.prepare('SELECT requeue_attempts FROM tasks WHERE id = ?').get(row.id) as { requeue_attempts: number }).requeue_attempts;
+    const err = `派发僵尸：assign 后宽限期内未 started，自动回队重派 ${attempts} 次仍未恢复，转人工排查`;
+    db.prepare('UPDATE tasks SET error = ? WHERE id = ?').run(err, row.id);
+    createTaskNotification(db, { user_id: row.user_id, task_id: row.id, type: 'task_failed', detail: err });
+    insertAuditLog(db, { actor_id: null, actor_type: 'system', action: 'task_zombie_fail', target: row.public_id, ip: null });
+    wsHub.pushUser(row.user_id, { type: 'task.status', task_id: row.public_id, status: 'failed' });
+    app.log.error({ publicId: row.public_id, attempts }, 'assigned zombie: requeue cap exhausted → failed');
+    return true;
+  };
+
+  /**
+   * assigned 僵尸周期扫描（搭载看门狗 tick；bugreport §6.1 根治补充）：对账扫描只在
+   * agent 重连（hello）时触发——hub 重启落在派发窗口内、agent 于宽限期内重连的场景，
+   * 仅靠 hello 驱动永不收敛；周期扫描保证宽限到期自动恢复（限次回队/超限 failed），
+   * 并发槽不被永久独占。与对账共用同一判定函数 decideAssignedZombie（DRY）。
+   */
+  const sweepAssignedZombies = (): void => {
+    const rows = db
+      .prepare(
+        "SELECT id, user_id, public_id, agent_id, requeue_attempts, assigned_at FROM tasks WHERE status = 'assigned' AND agent_id IS NOT NULL",
+      )
+      .all() as Array<{ id: number; user_id: number; public_id: string; agent_id: number; requeue_attempts: number; assigned_at: string | null }>;
+    const redispatch = new Set<number>();
+    for (const row of rows) {
+      const decision = decideAssignedZombie(row, Date.now(), opts.assignGraceMs ?? ASSIGNED_ZOMBIE_GRACE_MS, opts.zombieRequeueMax ?? ZOMBIE_REQUEUE_MAX);
+      if (!decision) continue;
+      if (disposeAssignedZombie(row, decision)) redispatch.add(row.agent_id);
+    }
+    for (const agentId of redispatch) dispatchForAgent(agentId); // 回队后立即重派（不等下一派发触发点）
+  };
+
   function applyReconciliation(agentId: number, userId: number, hello: { running_tasks: string[]; completed_pending: string[] }): void {
     const ids = [...hello.running_tasks, ...hello.completed_pending];
     const declared = ids
@@ -520,17 +571,23 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
       })
       .filter((r): r is { public_id: string; status: string } => r !== undefined);
     // 僵尸判别：running 一律扫描；waiting_confirm 仅当无 question 消息（agent 丢失问答状态）才视为僵尸，
-    // 有 question = 正常等待用户答复（C5 answer 环不受影响）
+    // 有 question = 正常等待用户答复（C5 answer 环不受影响）；
+    // assigned 扩围（bugreport §6.1）：assign 帧丢失形态——超宽限未申报 → 限次回队/超限 failed
     const agentTasks = db
       .prepare(
-        `SELECT t.public_id, t.status FROM tasks t
+        `SELECT t.public_id, t.status, t.assigned_at, t.requeue_attempts FROM tasks t
          WHERE t.agent_id = ? AND (t.status = 'running' OR (t.status = 'waiting_confirm'
-           AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.task_id = t.id AND m.kind = 'question')))`
+           AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.task_id = t.id AND m.kind = 'question'))
+           OR t.status = 'assigned')`
       )
-      .all(agentId) as Array<{ public_id: string; status: string }>;
+      .all(agentId) as Array<{ public_id: string; status: string; assigned_at: string | null; requeue_attempts: number }>;
     const seen = new Set(declared.map((d) => d.public_id));
     const views = [...declared, ...agentTasks.filter((r) => !seen.has(r.public_id))];
-    const actions = decideReconciliation(hello, views, true);
+    const actions = decideReconciliation(hello, views, true, {
+      nowMs: Date.now(),
+      graceMs: opts.assignGraceMs ?? ASSIGNED_ZOMBIE_GRACE_MS,
+      maxRequeues: opts.zombieRequeueMax ?? ZOMBIE_REQUEUE_MAX,
+    });
     const awaitSet = awaitingTerminal.get(agentId) ?? new Set<string>();
     for (const action of actions) {
       const row = taskRef(action.public_id);
@@ -563,6 +620,20 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
             wsHub.pushUser(row.user_id, { type: 'task.status', task_id: action.public_id, status: 'interrupted' });
           }
           break;
+        case 'zombie_requeue':
+          // assigned 僵尸：回队 pending（主表合法；看门狗同形——agent_id 保留作派发审计）+ 计数 + 审计；
+          // hello 流程随后的 dispatchForAgent 立即重派（槽位释放，不阻塞后续派发）
+          if (row && row.agent_id === agentId && row.user_id === userId) {
+            disposeAssignedZombie(row, 'requeue');
+          }
+          break;
+        case 'zombie_exhausted':
+          // 限次已尽：主表 assigned→failed 为合法落点（assigned→interrupted 不在钉死主表内）；
+          // error+通知+审计浮出人工，防派发→丢失→重派无限循环
+          if (row && row.agent_id === agentId && row.user_id === userId) {
+            disposeAssignedZombie(row, 'failed');
+          }
+          break;
         case 'reject':
           send(agentConns.get(agentId), { type: 'reconcile_reject', task_id: action.public_id, reason: action.reason });
           break;
@@ -582,6 +653,7 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
   }, 60_000);
   const timer = setInterval(() => {
     scanWatchdog(db, Date.now(), wsHub.pushUser, offlineSince);
+    sweepAssignedZombies(); // assigned 僵尸周期扫描（与看门狗同 tick；不依赖 agent 重连）
   }, opts.watchdogIntervalMs ?? 15_000);
   app.addHook('onClose', () => {
     clearInterval(timer);

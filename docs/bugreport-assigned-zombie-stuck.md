@@ -3,7 +3,7 @@
 - **报告时间**：2026-12-22 01:05 CST（排查 T-49/T-50 不派发时发现；T-48「便签时间调整」00:45:14 创建，卡死至 01:05 人工修复）
 - **严重级**：HIGH（可用性：单个僵尸任务独占 agent 并发槽 → 该 agent 全部后续任务永不派发；复现条件常见——任何 hub 重启落在 assign→started 窗口即触发，且全程静默无报错）
 - **涉及版本**：生产 digest f2a209d99a09（第十三次发版）；对账/派发逻辑非本次发版引入，属既有缺口
-- **状态**：已应急修复（T-48 恢复 running，见 §4）；根治待排期（修复建议见 §6）
+- **状态**：已应急修复（T-48 恢复 running，见 §4）；**根治已落地（2026-12-22，见 §8）**
 
 ## 1. 症状
 
@@ -67,4 +67,31 @@
 1. 创建任务（pending）→ hub 即时派发给在线 agent（assign 帧发出，agent 进入执行准备）。
 2. 在 assign→started 窗口内重启 hub 容器（docker restart taskrelay）。
 3. agent 重连 → 任务永久卡 assigned（agent 侧无记录）、并发槽被独占，后续任务全部 pending。
-- 生产巡检 SQL：`SELECT public_id,status,agent_id,updated_at FROM tasks WHERE status='assigned' AND started_at IS NULL`（人工判断 updated_at 是否已超宽限）。
+- 生产巡检 SQL（根治后口径）：`SELECT public_id,status,agent_id,assigned_at,requeue_attempts FROM tasks WHERE status='assigned' AND started_at IS NULL`——
+  assigned_at 超 120s 的存量应由对账/周期扫描自动处置（audit_logs 可见 task_zombie_requeue/task_zombie_fail）；
+  巡检仅用于观察自动机制未覆盖的异常（如处置被人为回滚）。
+
+## 8. 根治落地记录（2026-12-22）
+
+按 §6 实施，落点与关键决策：
+
+1. **assigned 时刻依据 = 既有 `assigned_at` 列**（§6.1 两案中取更稳者）：`assignTask` 每次派发必刷新、
+   `updateTaskStatus` CASE 在 assigned_at IS NULL 时补写——两条写路径保证 assigned ⇒ assigned_at 新鲜，
+   无需新列、不受 updated_at 被无关 UPDATE 刷新的干扰。缺失/非法值视为超宽限（数据异常宁可回队，
+   不留静默僵尸）。
+2. **处置 = 限次自动回队（§6.2 首选案）**：`decideAssignedZombie`（`ws/reconcile.ts`，对账与周期扫描共用
+   同一判定函数）——超宽限(120s，`LIMITS.GRACE_S` 同量级)未 started 且未申报 → `requeue_attempts < 2`
+   回队 pending（主表 assigned→pending 合法，看门狗同形：agent_id 保留作派发审计）并计数+审计；
+   重派由对账后的 dispatchForAgent / 扫描后的 dispatchForAgent 立即执行（槽位释放，不阻塞后续派发）。
+3. **限次已尽 → failed 而非 interrupted（对 §6.2 备选案的偏离，理由）**：`assigned→interrupted` 不在钉死
+   主表内（`shared/test/third-party/transitions.third-party.test.ts` 8×8 全矩阵断言 canTransition=false，
+   改测试违反第三方纪律）；`assigned→failed` 是主表合法落点——error 列写明处置经过 + `task_failed` 通知
+   浮出属主 + 审计（task_zombie_fail），人工可新建接续任务（既定重跑路径）。
+4. **周期扫描搭载看门狗 tick（15s）**：仅靠 hello 驱动对账存在缺口——hub 重启落在派发窗口内、agent 于
+   宽限期内重连时，该次对账不判僵尸且此后无 hello 直到下次重连；周期扫描保证「宽限到期自动恢复」
+   不依赖重连（`sweepAssignedZombies`，与对账共用判定函数，幂等守卫 from=['assigned']）。
+5. **新增列 `tasks.requeue_attempts`**（PRAGMA 幂等迁移，db/index.ts）：自动回队计数，达上限不再自动重派。
+6. **测试**：判定表单测（ws-reconcile.test.ts，含宽限边界/计数上限/申报互斥/离线不判）+ 对账集成
+   （ws-integration.test.ts：assign 帧丢失重连恢复/宽限保护/限尽 failed/REST 真实派发端到端）+ 周期扫描
+   集成（ws-zombie-sweep.test.ts：无重连自动恢复/限尽/宽限保护）。§6.3 可选项（默认 timeout_s/agent_ready
+   补发 assign）独立评估，未随本修复。
