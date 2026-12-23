@@ -1158,6 +1158,10 @@ input[type='radio'] {
 .modal-aside {
   flex: 0 0 380px;
   min-width: 0;
+  /* 粘性侧栏（布局反馈跟进）：表单列比视口高、backdrop 滚动时沟通面板保持可见；
+     top = backdrop 上内边距 48px，滚动停靠后上下留白与初始态一致 */
+  position: sticky;
+  top: 48px;
 }
 
 .chat-panel {
@@ -1168,6 +1172,9 @@ input[type='radio'] {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  /* 撑满侧栏可用视口高度（backdrop 上下内边距各 48px）：消息区 flex 吃剩余空间，
+     不再用 44vh 小窗 + 大片留白（布局反馈跟进） */
+  height: calc(100vh - 96px);
 }
 
 .chat-header {
@@ -1185,14 +1192,15 @@ input[type='radio'] {
   color: var(--text);
 }
 
-/* 消息区：容器内滚动（面板整体不撑破视口），新消息经 ref 滚到底 */
+/* 消息区：容器内滚动（面板整体不撑破视口），新消息经 ref 滚到底；
+   flex 吃满面板剩余高度（面板高度=视口可用高度，见 .chat-panel），不再设 vh 上限小窗 */
 .chat-messages {
   display: flex;
   flex-direction: column;
   gap: 10px;
   overflow-y: auto;
-  min-height: 180px;
-  max-height: 44vh;
+  flex: 1 1 auto;
+  min-height: 0;
   padding: 4px 2px;
 }
 .chat-empty {
@@ -1400,6 +1408,11 @@ input[type='radio'] {
   .modal-aside {
     flex: none;
     width: 100%;
+    /* 纵排退化：粘性/视口高度撑满仅适用并排侧栏形态 */
+    position: static;
+  }
+  .chat-panel {
+    height: auto;
   }
   .chat-messages {
     max-height: 40vh;
