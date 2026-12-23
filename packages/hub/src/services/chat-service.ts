@@ -3,17 +3,20 @@ import {
   CHAT_CONTEXT_MAX_MESSAGES,
   CHAT_CONTEXT_MSG_MAX,
   CHAT_EXPIRE_S,
+  CHAT_IMAGE_MAX_BYTES,
+  CHAT_IMAGE_MAX_PER_MSG,
   CHAT_MESSAGE_CAP,
   CHAT_SESSION_CAP,
   CHAT_SUMMARY_TRANSCRIPT_MESSAGES,
   CHAT_SUMMARY_TRANSCRIPT_MSG_MAX,
   CHAT_TIMEOUT_S,
   TEXT_MAX,
+  type ChatImageAttachment,
   type ChatMessageDTO,
   type ChatSessionDTO,
 } from '@taskrelay/shared';
 import { getProject, getTask, getTaskByPublicId } from '../db/repositories.js';
-import type { ChatMessageRow, ChatSessionRow, ProjectRow, TaskRow } from '../db/types.js';
+import type { ChatMessageRow, ChatSessionRow, ProjectRow, TaskRow, UploadRow } from '../db/types.js';
 
 /**
  * 需求沟通聊天服务层：创建任务前与 Agent 对话澄清需求（T-41 聊天功能）。
@@ -40,6 +43,34 @@ const SOURCE_CONTEXT_FIELD_MAX = 800;
 
 /* ---------- 行 ↔ DTO ---------- */
 
+/** attachments_json 防御性解析：非数组/元素形状不合 → 丢弃该项（损坏 JSON → 空数组，不让历史读取 500） */
+export function parseChatAttachments(json: string | null): ChatImageAttachment[] {
+  if (!json) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  const out: ChatImageAttachment[] = [];
+  for (const item of parsed) {
+    if (typeof item !== 'object' || item === null) continue;
+    const o = item as Record<string, unknown>;
+    if (
+      typeof o.id === 'number' &&
+      Number.isInteger(o.id) &&
+      o.id >= 1 &&
+      typeof o.filename === 'string' &&
+      typeof o.mime_type === 'string' &&
+      typeof o.size === 'number'
+    ) {
+      out.push({ id: o.id, filename: o.filename, mime_type: o.mime_type, size: o.size });
+    }
+  }
+  return out;
+}
+
 export function toChatSessionDTO(row: ChatSessionRow): ChatSessionDTO {
   let summary: ChatSessionDTO['summary'] = null;
   if (row.summary_json) {
@@ -65,6 +96,7 @@ export function toChatMessageDTO(row: ChatMessageRow): ChatMessageDTO {
     content: row.content,
     status: row.status,
     error: row.error,
+    attachments: parseChatAttachments(row.attachments_json),
     created_at: row.created_at,
   };
 }
@@ -164,7 +196,14 @@ function chatTurnGuard(db: Database.Database, session: ChatSessionRow): string |
   return null;
 }
 
-function buildAssignFrame(session: ChatSessionRow, messageRow: ChatMessageRow, prompt: string, project: ProjectRow | null, resume: string | undefined): ChatDispatch['frame'] {
+function buildAssignFrame(
+  session: ChatSessionRow,
+  messageRow: ChatMessageRow,
+  prompt: string,
+  project: ProjectRow | null,
+  resume: string | undefined,
+  images?: ChatImageAttachment[],
+): ChatDispatch['frame'] {
   return {
     type: 'chat_assign',
     chat_id: session.id,
@@ -173,33 +212,82 @@ function buildAssignFrame(session: ChatSessionRow, messageRow: ChatMessageRow, p
     workdir: project?.repo_path ?? '',
     ...(resume ? { session_id: resume } : {}),
     timeout_s: CHAT_TIMEOUT_S,
+    // 图片元数据下发（仅元数据不内联 base64——绕开 1MB WS 帧上限；Agent 按 id 拉取）
+    ...(images && images.length > 0 ? { images } : {}),
   };
 }
 
-/** 用户消息：落 pending 行 → 组 prompt（首轮烘角色块）→ 返回派发意图 */
+/** 完整转存：收集聊天会话消息引用的图片 id 集合（按消息序去重；上限与任务 image_ids
+ *  schema max=20 对齐——「从对话生成」建任务时随任务附件一并转存为 screenshot 产物） */
+export function collectChatImageIds(db: Database.Database, chatSessionId: number, limit = 20): number[] {
+  const rows = db
+    .prepare('SELECT attachments_json FROM chat_messages WHERE chat_session_id = ? AND attachments_json IS NOT NULL ORDER BY id ASC')
+    .all(chatSessionId) as Array<{ attachments_json: string }>;
+  const ids: number[] = [];
+  for (const r of rows) {
+    for (const att of parseChatAttachments(r.attachments_json)) {
+      if (!ids.includes(att.id)) ids.push(att.id);
+      if (ids.length >= limit) return ids;
+    }
+  }
+  return ids;
+}
+
+/** 聊天消息图片引用校验（POST 前置于落库）：去重后逐个归属校验（uploads.user_id；
+ *  不存在/他人 → upload_not_found=404 语义）+ 单张大小上限（CHAT_IMAGE_MAX_BYTES → image_too_large=400）。
+ *  返回元数据数组（落 attachments_json + chat_assign.images 同源）或错误码 */
+export function resolveChatImageRefs(
+  db: Database.Database,
+  userId: number,
+  imageIds: readonly number[],
+): { ok: true; attachments: ChatImageAttachment[] } | { ok: false; code: 'upload_not_found' | 'image_too_large' } {
+  const ids = [...new Set(imageIds)];
+  if (ids.length > CHAT_IMAGE_MAX_PER_MSG) return { ok: false, code: 'image_too_large' };
+  const attachments: ChatImageAttachment[] = [];
+  for (const id of ids) {
+    const up = db.prepare('SELECT * FROM uploads WHERE id = ? AND user_id = ?').get(id, userId) as UploadRow | undefined;
+    if (!up) return { ok: false, code: 'upload_not_found' };
+    if (up.size > CHAT_IMAGE_MAX_BYTES) return { ok: false, code: 'image_too_large' };
+    attachments.push({ id: up.id, filename: up.filename, mime_type: up.mime_type, size: up.size });
+  }
+  return { ok: true, attachments };
+}
+
+/** 用户消息：落 pending 行 → 组 prompt（首轮烘角色块；带图时烘【附带图片】说明）→ 返回派发意图。
+ *  imageIds 可选（≤3，POST /api/uploads 预上传 id）：归属/大小校验见 resolveChatImageRefs */
 export function postChatMessageForUser(
   db: Database.Database,
   userId: number,
   sessionId: number,
   content: string,
   agentId: number,
+  imageIds?: number[],
 ): ChatServiceResult<{ message: ChatMessageRow; dispatch: ChatDispatch }> {
   const session = getChatSessionRow(db, sessionId, userId);
   if (!session) return { ok: false, code: 'not_found' };
   expireStaleChatTurns(db, session.id);
   const guard = chatTurnGuard(db, session);
   if (guard) return { ok: false, code: guard };
+  // 图片引用先校验（归属 404 / 超限与大小 400），避免消息已落库而图片半途失败
+  const refs = imageIds && imageIds.length > 0 ? resolveChatImageRefs(db, userId, imageIds) : { ok: true as const, attachments: [] };
+  if (!refs.ok) return { ok: false, code: refs.code };
   // 项目必在（chat_sessions.project_id FK ON DELETE CASCADE：项目删除即级联删会话，无悬空路径）
   const project = getProject(db, session.project_id, userId);
+  const attachmentsJson = refs.attachments.length > 0 ? JSON.stringify(refs.attachments) : null;
   const info = db
-    .prepare("INSERT INTO chat_messages (chat_session_id, role, kind, content, status) VALUES (?, 'user', 'message', ?, 'pending')")
-    .run(session.id, content);
+    .prepare(
+      "INSERT INTO chat_messages (chat_session_id, role, kind, content, status, attachments_json) VALUES (?, 'user', 'message', ?, 'pending', ?)",
+    )
+    .run(session.id, content, attachmentsJson);
   const row = db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(Number(info.lastInsertRowid)) as ChatMessageRow;
-  const prompt = buildChatTurnPrompt(db, session, content, project);
+  const prompt = buildChatTurnPrompt(db, session, content, project, refs.attachments);
   return {
     ok: true,
     message: row,
-    dispatch: { agentId, frame: buildAssignFrame(session, row, prompt, project, session.session_id ?? undefined) },
+    dispatch: {
+      agentId,
+      frame: buildAssignFrame(session, row, prompt, project, session.session_id ?? undefined, refs.attachments),
+    },
   };
 }
 
@@ -244,11 +332,27 @@ function buildSourceTaskContextBlock(source: TaskRow): string {
   return lines.join('\n');
 }
 
-/** 首轮烘角色块（需求沟通助手职责与约束）；后续轮次直发用户消息（resume 会话已含上下文）。
+/** 【附带图片】说明块（本轮消息带图时烘入 prompt）：告知张数与文件名，指向执行侧 prepend 的
+ *  【参考图片】本地路径块（agent chat-runner 下载 chat_assign.images 后拼接），要求逐一 Read 查看 */
+function buildImageNoteBlock(attachments: readonly ChatImageAttachment[]): string | null {
+  if (attachments.length === 0) return null;
+  const names = attachments.map((a) => a.filename).join('、');
+  return `【附带图片】本条消息附有用户上传的 ${attachments.length} 张图片（${names}）。执行侧已下载到本地路径（见 prompt 开头【参考图片】块），请用 Read 工具逐张查看后再回复；图片是需求讨论的重要依据，回复须结合图片内容。`;
+}
+
+/** 首轮烘角色块（需求沟通助手职责与约束）；后续轮次直发用户消息（resume 会话已含上下文；
+ *  带图轮次仍 prepend【附带图片】说明——resume 会话不含本轮新图信息）。
  *  接续场景（session.source_task_id 非空且源任务在库）：角色块改「创建接续任务（接续自 T-n『标题』）」
  *  并烘入【源任务上下文】块——Agent 首轮即掌握源任务信息；悬空 id（任务已不存在）防御性回落普通块 */
-export function buildChatTurnPrompt(db: Database.Database, session: ChatSessionRow, content: string, project: ProjectRow | null): string {
-  if (session.session_id) return content;
+export function buildChatTurnPrompt(
+  db: Database.Database,
+  session: ChatSessionRow,
+  content: string,
+  project: ProjectRow | null,
+  attachments: readonly ChatImageAttachment[] = [],
+): string {
+  const imageNote = buildImageNoteBlock(attachments);
+  if (session.session_id) return imageNote ? `${imageNote}\n\n${content}` : content;
   const projectName = project?.name ?? `#${session.project_id}`;
   const source = session.source_task_id !== null ? getTask(db, session.source_task_id, session.user_id) : null;
   const roleLine = source
@@ -262,23 +366,32 @@ export function buildChatTurnPrompt(db: Database.Database, session: ChatSessionR
     '2. 可以阅读项目代码辅助判断可行性，但不要修改任何文件、不要执行 git 提交；',
     '3. 不要输出 TASK_RELAY_FILE / TASK_RELAY_ASK 等平台标记行（本通道为纯对话）；',
     '4. 当需求足够明确时，主动给出方案要点总结（目标/范围/验收标准），供用户确认后创建任务。',
-    '',
-    '【用户消息】',
-    content,
+    '5. 需要对比多个方案或说明布局/结构时，可用 ```svg 围栏代码块输出简单线框示意图（前端会将其渲染为图片；线框级即可，注明方案名与关键区块，不必追求视觉精细）。',
   );
+  if (imageNote) parts.push('', imageNote);
+  parts.push('', '【用户消息】', content);
   return parts.join('\n');
+}
+
+/** 转写行格式化：文本 + 图片注记（带图消息标注文件名，纯图消息不再为空行——总结/沟通记录不失真） */
+function formatTranscriptLine(role: string, content: string, attachments: readonly ChatImageAttachment[]): string {
+  const who = role === 'user' ? '用户' : 'Agent';
+  if (attachments.length === 0) return `[${who}] ${content}`;
+  const note = `（附图片：${attachments.map((a) => a.filename).join('、')}）`;
+  const text = content.trim();
+  return text ? `[${who}] ${text} ${note}` : `[${who}] ${note}`;
 }
 
 /** 总结回合 prompt：对话转写（最近 N 条）+ 结构化 JSON 输出指令 */
 export function buildSummarizePrompt(db: Database.Database, session: ChatSessionRow): string {
   const rows = db
     .prepare(
-      "SELECT role, content FROM chat_messages WHERE chat_session_id = ? AND kind = 'message' ORDER BY id DESC LIMIT ?",
+      "SELECT role, content, attachments_json FROM chat_messages WHERE chat_session_id = ? AND kind = 'message' ORDER BY id DESC LIMIT ?",
     )
-    .all(session.id, CHAT_SUMMARY_TRANSCRIPT_MESSAGES) as Array<{ role: string; content: string }>;
+    .all(session.id, CHAT_SUMMARY_TRANSCRIPT_MESSAGES) as Array<{ role: string; content: string; attachments_json: string | null }>;
   const transcript = rows
     .reverse()
-    .map((r) => `[${r.role === 'user' ? '用户' : 'Agent'}] ${r.content.slice(0, CHAT_SUMMARY_TRANSCRIPT_MSG_MAX)}`)
+    .map((r) => formatTranscriptLine(r.role, r.content.slice(0, CHAT_SUMMARY_TRANSCRIPT_MSG_MAX), parseChatAttachments(r.attachments_json)))
     .join('\n');
   return [
     '【对话总结 · 平台自动追加】',
@@ -417,14 +530,17 @@ export function handleChatFail(
 
 /* ---------- assign prompt 烘入（task-service.buildAssignPrompt 调用） ---------- */
 
-/** 需求沟通记录块：总结（如有）+ 最近 N 条对话（每条截断）；无会话/无消息 → null */
+/** 需求沟通记录块：总结（如有）+ 最近 N 条对话（每条截断；带图消息注记文件名——图片已完整
+ *  转存为任务附件，执行 Agent 经 assign 帧 attachments 直接可见）；无会话/无消息 → null */
 export function buildChatContextBlock(db: Database.Database, chatSessionId: number | null, userId: number): string | null {
   if (chatSessionId === null) return null;
   const session = getChatSessionRow(db, chatSessionId, userId);
   if (!session) return null;
   const rows = db
-    .prepare("SELECT role, content FROM chat_messages WHERE chat_session_id = ? AND kind = 'message' ORDER BY id DESC LIMIT ?")
-    .all(session.id, CHAT_CONTEXT_MAX_MESSAGES) as Array<{ role: string; content: string }>;
+    .prepare(
+      "SELECT role, content, attachments_json FROM chat_messages WHERE chat_session_id = ? AND kind = 'message' ORDER BY id DESC LIMIT ?",
+    )
+    .all(session.id, CHAT_CONTEXT_MAX_MESSAGES) as Array<{ role: string; content: string; attachments_json: string | null }>;
   const summary = session.summary_json ? parseSummaryJson(session.summary_json) : null;
   if (rows.length === 0 && !summary) return null;
   const parts: string[] = ['【需求沟通记录 · 自动生成】', '本任务创建前与 Agent 的需求沟通（方案以上方任务描述为准，以下为对话细节供参考）：'];
@@ -434,7 +550,8 @@ export function buildChatContextBlock(db: Database.Database, chatSessionId: numb
   }
   if (rows.length > 0) {
     for (const r of rows.reverse()) {
-      parts.push(`- [${r.role === 'user' ? '用户' : 'Agent'}] ${r.content.slice(0, CHAT_CONTEXT_MSG_MAX)}`);
+      const line = formatTranscriptLine(r.role, r.content.slice(0, CHAT_CONTEXT_MSG_MAX), parseChatAttachments(r.attachments_json));
+      parts.push(`- ${line}`);
     }
   }
   return parts.join('\n');

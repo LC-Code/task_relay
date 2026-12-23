@@ -1330,6 +1330,17 @@ input[type='radio'] {
 .markdown-link-inert {
   color: inherit;
 }
+/* ```svg 围栏线框图（Markdown.tsx 渲染为 data-URI <img>——DOM 零 svg 节点；
+   SVG 在 <img> 安全静态模式下脚本不执行/事件不触发/外部资源禁止） */
+.markdown-body img.svg-wireframe {
+  display: block;
+  max-width: 100%;
+  margin: 0 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  /* 线框图默认浅色系绘制：固定白底保证深色主题下可读 */
+  background: #fff;
+}
 
 .chat-msg-error {
   display: flex;
@@ -1344,6 +1355,46 @@ input[type='radio'] {
   gap: 4px;
   padding: 2px 8px;
   font-size: 12px;
+}
+
+/* 聊天消息图片缩略图（用户随消息发送；点击灯箱放大——复用 .lightbox 样式族，见 ImageLightbox） */
+.chat-msg-images {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.chat-thumb-btn {
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: zoom-in;
+  line-height: 0;
+}
+.chat-thumb {
+  height: 72px;
+  width: auto;
+  max-width: 140px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+.chat-thumb-loading {
+  font-size: 12px;
+}
+
+/* 输入区操作行（选图 + 发送）：右对齐；选图按钮与发送按钮同族 */
+.chat-input-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.chat-image-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .chat-input-row {

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  CHAT_IMAGE_MAX_PER_MSG,
   CHAT_MESSAGE_KINDS,
   CHAT_ROLES,
   CHAT_SESSION_STATUSES,
@@ -168,8 +169,30 @@ export const CreateChatSessionRequestSchema = z
   .object({ project_id: z.number().int().min(0), followup_of: PublicId.optional() })
   .strict();
 
-/** POST /api/chat/sessions/:id/messages 请求 */
-export const ChatMessagePostSchema = z.object({ content: z.string().min(1).max(CHAT_TEXT_MAX) }).strict();
+/**
+ * 聊天图片附件元数据（chat_messages.attachments_json 解析 / chat_assign.images 下发同形）。
+ * 仅元数据不含内容：Web 经 GET /api/uploads/:id（JWT）取 blob 显示，Agent 经
+ * GET /api/agent/uploads/:id（agent key + 归属校验）下载到仓库外临时目录供 Read 查看。
+ */
+export const ChatImageAttachmentSchema = z
+  .object({
+    id: z.number().int().min(1),
+    filename: z.string().min(1).max(500),
+    mime_type: z.string().min(1).max(200),
+    size: z.number().int().nonnegative(),
+  })
+  .strict();
+export type ChatImageAttachment = z.infer<typeof ChatImageAttachmentSchema>;
+
+/** POST /api/chat/sessions/:id/messages 请求；
+ *  image_ids 可选（≤ CHAT_IMAGE_MAX_PER_MSG 张，POST /api/uploads 预上传返回的 id）：
+ *  归属校验违者 404 upload_not_found、单张超 CHAT_IMAGE_MAX_BYTES → 400 image_too_large、超限 400 */
+export const ChatMessagePostSchema = z
+  .object({
+    content: z.string().max(CHAT_TEXT_MAX),
+    image_ids: z.array(z.number().int().min(1)).max(CHAT_IMAGE_MAX_PER_MSG).optional(),
+  })
+  .strict();
 
 /** 「从对话生成」产物：总结对话得到的任务标题 + 描述（回填新建任务表单） */
 export const ChatSummarySchema = z
@@ -189,7 +212,8 @@ export const ChatSessionSchema = z
   })
   .strict();
 
-/** 聊天消息 DTO（status 跟踪 Agent 回合：pending 等待回复 / failed 时 error 存原因） */
+/** 聊天消息 DTO（status 跟踪 Agent 回合：pending 等待回复 / failed 时 error 存原因；
+ *  attachments = 用户随消息上传的图片元数据，无图为空数组） */
 export const ChatMessageSchema = z
   .object({
     id: z.number().int(),
@@ -198,6 +222,7 @@ export const ChatMessageSchema = z
     content: z.string().max(TEXT_MAX),
     status: z.enum(CHAT_TURN_STATUSES),
     error: z.string().nullable(),
+    attachments: z.array(ChatImageAttachmentSchema),
     created_at: z.string(),
   })
   .strict();

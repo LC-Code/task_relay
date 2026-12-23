@@ -395,3 +395,93 @@ describe('handleChatAssign（独立聊天线程派发）', () => {
     expect(h.ended).toEqual(['chat-7']);
   });
 });
+
+describe('chat_assign 图片附件（下载 → prompt 烘入本地路径 → 回合末清理）', () => {
+  const imgFrame: ChatAssignFrame = {
+    ...baseFrame,
+    images: [{ id: 3, filename: 'ref.png', mime_type: 'image/png', size: 10 }],
+  };
+
+  it('带图成功：downloadImages 收 chatId/messageId/images；prompt prepend【参考图片】路径块；回合结束 cleanup', async () => {
+    const downloaded: Array<{ chatId: number; messageId: number; images: unknown }> = [];
+    const cleaned: Array<[number, number]> = [];
+    const h = handlerHarness({
+      downloadImages: async (input) => {
+        downloaded.push(input);
+        return { ok: true, paths: ['/conf/chat-inputs/7-42/ref.png'] };
+      },
+      cleanupImages: (chatId, messageId) => {
+        cleaned.push([chatId, messageId]);
+      },
+    });
+    await handleChatAssign(h.conn, imgFrame, h.deps);
+    await drain();
+
+    expect(downloaded).toHaveLength(1);
+    expect(downloaded[0]).toMatchObject({ chatId: 7, messageId: 42 });
+    expect(downloaded[0]!.images).toEqual(imgFrame.images);
+    const prompt = String(h.seen[0].prompt);
+    expect(prompt).toContain('【参考图片】已下载到本地路径，用 Read 工具查看');
+    expect(prompt).toContain('- /conf/chat-inputs/7-42/ref.png');
+    expect(prompt).toContain(baseFrame.prompt); // 原 prompt 保留在后
+    expect(h.frames).toHaveLength(1);
+    expect(h.frames[0]).toMatchObject({ type: 'chat_reply', chat_id: 7, message_id: 42 });
+    expect(h.started).toEqual(['chat-7']);
+    expect(h.ended).toEqual(['chat-7']);
+    expect(cleaned).toEqual([[7, 42]]); // 回合结束清理（在 runChat finally）
+  });
+
+  it('下载失败 → chat_fail{executor_error, image_download_failed}；cleanup 清残留；不起跑不登记', async () => {
+    const cleaned: Array<[number, number]> = [];
+    const h = handlerHarness({
+      downloadImages: async () => ({ ok: false, code: 'http_404' }),
+      cleanupImages: (chatId, messageId) => {
+        cleaned.push([chatId, messageId]);
+      },
+    });
+    await handleChatAssign(h.conn, imgFrame, h.deps);
+    expect(h.frames).toEqual([
+      { type: 'chat_fail', chat_id: 7, message_id: 42, reason: 'executor_error', detail: 'image_download_failed: http_404' },
+    ]);
+    expect(h.keys).toEqual([]);
+    expect(h.started).toEqual([]);
+    expect(cleaned).toEqual([[7, 42]]);
+  });
+
+  it('downloadImages 未注入（旧接线兼容）→ 跳过快照直跑；帧无 images → 不触发下载', async () => {
+    const h = handlerHarness(); // 无 downloadImages
+    await handleChatAssign(h.conn, imgFrame, h.deps);
+    await drain();
+    expect(h.frames[0]).toMatchObject({ type: 'chat_reply' });
+    expect(String(h.seen[0].prompt)).toBe(baseFrame.prompt);
+
+    let called = 0;
+    const h2 = handlerHarness({
+      downloadImages: async () => {
+        called += 1;
+        return { ok: true, paths: [] };
+      },
+    });
+    await handleChatAssign(h2.conn, baseFrame, h2.deps); // 无图帧
+    await drain();
+    expect(called).toBe(0);
+    expect(String(h2.seen[0].prompt)).toBe(baseFrame.prompt);
+  });
+
+  it('runChat 失败路径同样 cleanup（临时目录不泄漏）', async () => {
+    const cleaned: Array<[number, number]> = [];
+    const h = handlerHarness({
+      downloadImages: async () => ({ ok: true, paths: ['/conf/chat-inputs/7-42/ref.png'] }),
+      cleanupImages: (chatId, messageId) => {
+        cleaned.push([chatId, messageId]);
+      },
+      makeQuery: () => async function* (): AsyncGenerator<unknown> {
+        throw new Error('spawn boom');
+      },
+    });
+    await handleChatAssign(h.conn, imgFrame, h.deps);
+    await drain();
+    expect(h.frames[0]).toMatchObject({ type: 'chat_fail', reason: 'executor_error', detail: 'spawn boom' });
+    expect(cleaned).toEqual([[7, 42]]);
+  });
+});

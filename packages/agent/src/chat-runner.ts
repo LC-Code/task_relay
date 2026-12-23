@@ -1,9 +1,12 @@
+import type { ChatImageAttachment } from '@taskrelay/shared';
 import type { SentFrame } from './runner.js';
 
 /**
  * 聊天回合执行封装（需求沟通，独立于任务 runner）：
  * 只收集最终文本回传 chat_reply——不做标记行解析/产物上传/成果裁定/git 提交（纯对话通道）。
  * session_id 回传供 Hub 存会话，下一轮 resume 接续多轮上下文。
+ * 图片附件（chat_assign.images）：下载到仓库外临时目录、本地路径烘入 prompt 供 Read 查看
+ * （Read 在只读白名单内，T-54 只读硬约束与并发安全不受影响）；回合结束清理临时文件。
  */
 
 export interface ChatAssignFrame {
@@ -13,6 +16,8 @@ export interface ChatAssignFrame {
   workdir: string;
   session_id?: string;
   timeout_s?: number;
+  /** 用户随消息上传的图片元数据（≤3；hub 不内联 base64——按 id 经 GET /api/agent/uploads/:id 下载） */
+  images?: ChatImageAttachment[];
 }
 
 /**
@@ -51,6 +56,13 @@ export interface ChatRunnerDeps {
  * handleChatAssign 从 cli.ts 抽出为本模块可测单元——「任务持锁时聊天仍执行」
  * 与「deny 清单注入」在此断言（cli.ts 在覆盖率排除清单，接线不可测）。
  */
+export interface ChatImageDownloadInput {
+  chatId: number;
+  messageId: number;
+  images: readonly ChatImageAttachment[];
+}
+export type ChatImageDownloadResult = { ok: true; paths: string[] } | { ok: false; code: string };
+
 export interface ChatAssignHandlerDeps {
   /** 升级 drain 门禁（§10）：待升级期间聊天回 busy（唯一合法 busy 来源） */
   isDraining: () => boolean;
@@ -68,14 +80,21 @@ export interface ChatAssignHandlerDeps {
   sdkOptions?: Record<string, unknown>;
   /** 帧未带 timeout_s 时的缺省超时（机器级 task_timeout_s） */
   defaultTimeoutS: number;
+  /** 图片附件下载（chat_assign.images 非空时调用；cli.ts 接线 GET /api/agent/uploads/:id →
+   *  仓库外临时目录）。失败 → chat_fail{executor_error, image_download_failed: …}；未注入 → 跳过快过（测试替身） */
+  downloadImages?: (input: ChatImageDownloadInput) => Promise<ChatImageDownloadResult>;
+  /** 回合结束清理临时图片目录（与 downloadImages 配对；成功/失败/下载半途路径均达） */
+  cleanupImages?: (chatId: number, messageId: number) => void;
 }
 
 /**
- * chat_assign 帧派发（独立聊天线程，T-54 方案 A）：drain 门禁 → workdir 白名单 → 起跑。
+ * chat_assign 帧派发（独立聊天线程，T-54 方案 A）：drain 门禁 → workdir 白名单 →
+ * 图片下载（可选）→ 起跑。
  * **不取 per-workdir 文件锁**——聊天与同仓库任务执行并发（串行语义收敛为「每会话串行」，
- * Hub chatTurnGuard 已保证）；安全兜底 = CHAT_DISALLOWED_TOOLS 只读硬约束。
+ * Hub chatTurnGuard 已保证）；安全兜底 = CHAT_DISALLOWED_TOOLS 只读硬约束
+ * （图片下载落仓库外临时目录 + Read 只读查看，不破坏该约束）。
  */
-export function handleChatAssign(conn: ChatConn, frame: ChatAssignFrame, deps: ChatAssignHandlerDeps): void {
+export async function handleChatAssign(conn: ChatConn, frame: ChatAssignFrame, deps: ChatAssignHandlerDeps): Promise<void> {
   const chatId = Number(frame.chat_id);
   const messageId = Number(frame.message_id);
   const failChat = (reason: string, detail?: string): void => {
@@ -92,13 +111,27 @@ export function handleChatAssign(conn: ChatConn, frame: ChatAssignFrame, deps: C
     failChat('workdir_not_allowed');
     return;
   }
+  // 图片附件：下载至仓库外临时目录，本地路径 prepend 进 prompt（与任务通道 task-inputs 同构）
+  let prompt = String(frame.prompt ?? '');
+  const images = Array.isArray(frame.images) ? frame.images.filter((im) => im && typeof im.id === 'number' && im.id > 0) : [];
+  if (images.length > 0 && deps.downloadImages) {
+    const dl = await deps.downloadImages({ chatId, messageId, images });
+    if (!dl.ok) {
+      deps.cleanupImages?.(chatId, messageId); // 下载半途失败的残留一并清理
+      failChat('executor_error', `image_download_failed: ${dl.code}`);
+      return;
+    }
+    if (dl.paths.length > 0) {
+      prompt = `【参考图片】已下载到本地路径，用 Read 工具查看：\n${dl.paths.map((p) => `- ${p}`).join('\n')}\n\n${prompt}`;
+    }
+  }
   const key = `chat-${chatId}`;
   deps.onRunStart(key); // drain 门禁：在跑聊天轮次登记
   void runChat(
     conn,
     {
       ...frame,
-      prompt: String(frame.prompt ?? ''),
+      prompt,
       workdir: chatWorkdir,
       session_id: typeof frame.session_id === 'string' ? frame.session_id : undefined,
       timeout_s: typeof frame.timeout_s === 'number' ? frame.timeout_s : deps.defaultTimeoutS,
@@ -112,6 +145,7 @@ export function handleChatAssign(conn: ChatConn, frame: ChatAssignFrame, deps: C
     },
   ).finally(() => {
     deps.onRunEnd(key);
+    deps.cleanupImages?.(chatId, messageId); // 回合结束清理临时图片（无论成败）
   });
 }
 

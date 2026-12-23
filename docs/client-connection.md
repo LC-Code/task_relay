@@ -113,11 +113,22 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
 - 场景：创建任务前与 Agent 对话澄清需求（Web 新建任务对话框「聊一聊」侧栏）；独立于任务管道
   （不建任务行、不进状态机/看板/通知/执行记录），Agent 侧纯对话执行——**无标记行解析、无产物上传、
   无成果裁定、无 git 提交**（chat-runner 与 runTask 分离）
-- 派发：Hub `chat_assign {chat_id, message_id, prompt, workdir, session_id?, timeout_s?}` →
+- 派发：Hub `chat_assign {chat_id, message_id, prompt, workdir, session_id?, timeout_s?, images?}` →
   Agent 校验 workdir（不允许→chat_fail{workdir_not_allowed}）+ 升级 drain 门禁（待升级→chat_fail{busy}，
   §1.9）→ CLI/SDK 执行（`--resume session_id` 多轮接续）→
   `chat_reply {chat_id, message_id, session_id, result, cost_usd?, num_turns?}` /
   `chat_fail {chat_id, message_id, reason(timeout/executor_error/workdir_not_allowed/busy), detail?}`
+- **图片收发**（聊一聊传图 + SVG 线框回复）：用户随消息上传图片（POST /api/uploads 预上传 →
+  message POST 带 `image_ids` ≤3 张/条、单张 ≤5MB——归属违者 404 upload_not_found、超限 400
+  image_too_large；纯图消息合法：content 空 + 带图）→ 落 `chat_messages.attachments_json`
+  （元数据数组 [{id,filename,mime_type,size}]）→ `chat_assign.images?` 只带元数据**不内联 base64**
+  （绕开 1MB WS 帧上限）→ Agent 按 id 经 `GET /api/agent/uploads/:id`（X-Agent-Key + 属主校验）
+  下载至**仓库外**临时目录（confDir/chat-inputs/<chat_id>-<message_id>）、本地路径 prepend 进回合
+  prompt（【参考图片】块）供 Read 查看——Read 在只读白名单内，T-54 只读硬约束与并发安全不变；
+  回合结束（无论成败）清理临时目录。Agent 回复可用 ```svg 围栏输出线框示意图（角色块引导，纯文本
+  透传零改动），Web 在 Markdown 组件将其渲染为 **data-URI `<img>`**（SVG 在 `<img>` 安全静态模式下
+  脚本不执行；DOM 零 svg 节点，兼容第三方 XSS 审计）。Web 侧气泡缩略图经 `GET /api/uploads/:id`
+  （用户 JWT）取 blob 显示、点击入灯箱；建任务转存后 uploads 行删除 → 404 回落文件名占位
 - **独立聊天线程（T-54）**：聊天回合**不取 per-workdir 文件锁**——与同仓库任务执行并发（T-53 之前
   二者共锁，任务执行期内所有沟通消息 chat_fail{busy} 红字失败）。串行语义收敛为**每会话串行**
   （Hub `turn_in_progress` 守卫已保证，跨会话天然独立），不新增任何锁。安全兜底从锁改为
@@ -144,12 +155,19 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
   悬空 id 防御性回落普通角色块）——Web 接续入口预填与手动填编号统一随会话下发）·
   GET /api/chat/sessions/:id · DELETE /api/chat/sessions/:id（对话框放弃路径关闭会话，幂等 204；
   Web 端对话框卸载时尽力调用）· POST …/messages（无在线 Agent→409 no_agent_online；回合未消→
-  409 turn_in_progress；会话关闭→409 session_closed；纯空白 content→400）·
+  409 turn_in_progress；会话关闭→409 session_closed；纯空白 content 且无图→400；可选 `image_ids`
+  ≤3：归属违者 404 upload_not_found、单张 >5MB/超张数→400 image_too_large）·
   POST …/summarize（409 no_messages；产物 {"title","description"} 解析失败→请求行 failed{parse_failed}）
+- 图片下载端点：`GET /api/uploads/:id`（用户 JWT，Web 缩略图/灯箱；IDOR 非属主 404）·
+  `GET /api/agent/uploads/:id`（X-Agent-Key，聊天回合拉图；upload.user_id 须与 agent 属主一致，
+  违者 404——先例 /api/agent/artifacts）；均仅图片魔数入库（POST /api/uploads 校验）→ inline + nosniff
 - 回传消解语义：回合已消解后的迟到/重复回传 → 服务层返回 stale（gateway 降为 info 日志；
   not_found 仅归属不符/会话缺失 → warn）；updated_at 统一 SQL datetime('now') 格式
 - 任务联动：POST /api/tasks 带 chat_session_id（归属+同项目校验，违者 404 chat_session_not_found——
-  防错误仓库上下文烘入）→ 沟通记录烘入 assign prompt【需求沟通记录】块 → 会话即关闭（closed 历史只读）
+  防错误仓库上下文烘入）→ 沟通记录烘入 assign prompt【需求沟通记录】块（带图消息注记文件名）→
+  **图片完整转存**：会话消息引用的 uploads 自动并入 image_ids（去重、上限 20 与任务附件 schema 对齐）
+  转写为任务 screenshot 附件（执行 Agent 经 assign 帧 attachments 直接可见；uploads 行随即删除）→
+  会话即关闭（closed 历史只读）
 
 ### 1.9 升级通道与取消回滚（upgrade / upgrade_* 帧 + cancel.rollback；docs/agent-upgrade.md）
 - **能力声明（caps）**：hello 可选字段 `caps:[…]`（现枚举 `["upgrade"]`，shared AGENT_CAPS）——
@@ -236,7 +254,7 @@ Web: 「下达接续」→POST tasks{followup_of}→新任务注入前情→闭�
 
 ## 6. shared 协议 schema 交付清单（Phase 0）
 - **迁移主表**（architecture §3 全枚举）+终止态守卫常量+单测
-- WS 帧穷举：下行 hello_ok/assign/chat_assign/cancel(rollback?)/answer/pong/reconcile_reject/upgrade；
+- WS 帧穷举：下行 hello_ok/assign/chat_assign(images? 图片元数据≤3，不内联 base64)/cancel(rollback?)/answer/pong/reconcile_reject/upgrade；
   上行 hello(caps?)/started/event_batch/complete/fail/question/cancelled_ack/ignored/ping/agent_ready/flush_done/reconcile/chat_reply/chat_fail/
   upgrade_accepted/upgrade_deferred/upgrade_done/upgrade_failed；
   关闭码 4401/4403/4409/4410/4429（聊天/升级通道无独立关闭码：聊天断线由 Hub 懒过期兜底 §1.8，

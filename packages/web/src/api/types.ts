@@ -240,6 +240,15 @@ export interface ChatSession {
   updated_at: string;
 }
 
+/** 聊天图片附件元数据（shared ChatImageAttachmentSchema 镜像；GET /api/uploads/:id 取 blob 显示。
+ *  可选：旧 hub 无此字段；建任务转存后 uploads 行删除 → 拉取 404 时占位回落） */
+export interface ChatImageAttachment {
+  id: number;
+  filename: string;
+  mime_type: string;
+  size: number;
+}
+
 export interface ChatMessage {
   id: number;
   role: 'user' | 'agent' | 'system';
@@ -248,6 +257,8 @@ export interface ChatMessage {
   content: string;
   status: 'pending' | 'replied' | 'failed';
   error: string | null;
+  /** 用户随消息上传的图片（≤3；无图/旧 hub 为空或缺省） */
+  attachments?: ChatImageAttachment[];
   created_at: string;
 }
 

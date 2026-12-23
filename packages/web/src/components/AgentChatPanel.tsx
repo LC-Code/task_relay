@@ -1,6 +1,15 @@
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement } from 'react';
-import { CHAT_TEXT_MAX } from '@taskrelay/shared';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+  type KeyboardEvent,
+  type ReactElement,
+} from 'react';
+import { CHAT_IMAGE_MAX_BYTES, CHAT_IMAGE_MAX_PER_MSG, CHAT_TEXT_MAX } from '@taskrelay/shared';
 import { Icon } from './Icon';
+import { ImageLightbox, type LightboxImage } from './ImageLightbox';
 import { Markdown } from './Markdown';
 import { ApiClient, ApiError, getDefaultClient } from '../api/client';
 import { chatErrorText } from '../constants';
@@ -14,9 +23,19 @@ import type { ChatMessage, ChatSession, ChatSummary } from '../api/types';
  * 总结元回合终态监测：summarizeFromId（请求行 id）之后的 summary 行 = 成功（携 session.summary）；
  * 请求行 failed = 失败（error 码转中文指引）；经 onSummarySettled 回调对话框层回填表单。
  * chat.event 不携带 session.summary → 帧到达后立即 REST 校准一轮（合并先行动，校准兜终态）。
+ * 图片收发：选图/粘贴截图 → POST /api/uploads 预上传 → 随消息 image_ids 发送（≤3 张/条）；
+ * 气泡缩略图经 GET /api/uploads/:id 取 blob 显示、点击入灯箱（复用 .lightbox 样式族）；
+ * 建任务转存后 uploads 行删除 → 拉取 404 回落文件名占位。
  */
 
 export type ChatSummarySettled = { ok: true; summary: ChatSummary } | { ok: false; error: string };
+
+/** 已预上传、待随下一条消息发送的图片（previewUrl 空 = 环境不支持 object URL，回落文件名） */
+interface PendingImage {
+  id: number;
+  filename: string;
+  previewUrl: string;
+}
 
 export interface AgentChatPanelProps {
   session: ChatSession;
@@ -50,6 +69,30 @@ export function AgentChatPanel({
   const [sendError, setSendError] = useState<string | null>(null);
   const [pollError, setPollError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  // 图片收发状态：待发送队列（已预上传）/ 上传中 / 气泡缩略图 URL / 灯箱
+  const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [attUrls, setAttUrls] = useState<Record<number, string | null>>({});
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  // 每个附件 id 只拉取一次（含发送时本地预览种子——同内容免再 fetch）
+  const attFetchRef = useRef<Set<number>>(new Set());
+  const pendingRef = useRef<PendingImage[]>([]);
+  pendingRef.current = pendingImages;
+  const attUrlsRef = useRef<Record<number, string | null>>({});
+  attUrlsRef.current = attUrls;
+  // 卸载时回收全部 object URL（缩略图/预览；removePendingImage 单独回收）
+  useEffect(
+    () => () => {
+      for (const url of Object.values(attUrlsRef.current)) {
+        if (url) URL.revokeObjectURL(url);
+      }
+      for (const im of pendingRef.current) {
+        if (im.previewUrl) URL.revokeObjectURL(im.previewUrl);
+      }
+    },
+    [],
+  );
   // 回调/追踪 id 经 ref 读取：轮询 effect 不因父层渲染频率重建（避免 setInterval 抖动）
   const summarizeFromIdRef = useRef<number | null>(summarizeFromId ?? null);
   summarizeFromIdRef.current = summarizeFromId ?? null;
@@ -129,6 +172,20 @@ export function AgentChatPanel({
     });
   }, [store, session.id]);
 
+  // 气泡缩略图 URL：消息附件 → fetchUpload blob → objectURL（null=拉取失败，如建任务转存后 404 → 占位）
+  useEffect(() => {
+    for (const m of messages) {
+      for (const a of m.attachments ?? []) {
+        if (attFetchRef.current.has(a.id)) continue;
+        attFetchRef.current.add(a.id);
+        void api
+          .fetchUpload(a.id)
+          .then((blob) => setAttUrls((prev) => (prev[a.id] !== undefined ? prev : { ...prev, [a.id]: URL.createObjectURL(blob) })))
+          .catch(() => setAttUrls((prev) => (prev[a.id] !== undefined ? prev : { ...prev, [a.id]: null })));
+      }
+    }
+  }, [messages, api]);
+
   // 新消息/思考态 → 滚到底部（chat-messages 容器内滚动）；依赖末条 id 而非长度：
   // 轮询整组替换时长度可能不变（pending→replied 同帧），长度依赖会漏滚
   const visible = messages.filter((m) => m.kind === 'message');
@@ -139,13 +196,34 @@ export function AgentChatPanel({
     if (el) el.scrollTop = el.scrollHeight;
   }, [lastVisibleId, pending]);
 
-  const send = async (content: string): Promise<void> => {
+  // 灯箱序列 = 全部可见消息中已加载 URL 的附件（按消息序；跨消息翻页）
+  const lightboxImages: LightboxImage[] = [];
+  for (const m of visible) {
+    for (const a of m.attachments ?? []) {
+      const url = attUrls[a.id];
+      if (url) lightboxImages.push({ id: a.id, url, alt: a.filename });
+    }
+  }
+
+  const send = async (content: string, imageIds?: number[]): Promise<void> => {
     if (sending || pending || sess.status === 'closed') return;
     setSending(true);
     setSendError(null);
     try {
-      const msg = await api.postChatMessage(session.id, content);
+      const msg = await api.postChatMessage(session.id, content, imageIds);
       setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+      // 发送成功 → 本地预览种子接管缩略图（同内容免再 fetch），清空待发送队列（所有权移交，不回收 URL）
+      if (imageIds && imageIds.length > 0 && pendingRef.current.length > 0) {
+        const seeds: Record<number, string> = {};
+        for (const im of pendingRef.current) {
+          if (im.previewUrl) {
+            attFetchRef.current.add(im.id);
+            seeds[im.id] = im.previewUrl;
+          }
+        }
+        if (Object.keys(seeds).length > 0) setAttUrls((prev) => ({ ...prev, ...seeds }));
+        setPendingImages([]);
+      }
     } catch (err) {
       setSendError(err instanceof ApiError ? err.code : 'send_failed');
     } finally {
@@ -155,9 +233,10 @@ export function AgentChatPanel({
 
   const submitContent = (): void => {
     const content = input.trim();
-    if (!content || sending || pending) return;
+    // 纯图消息合法（content 空 + 带图）；上传中禁发（避免漏带未完成上传的图片）
+    if ((!content && pendingImages.length === 0) || sending || pending || uploading) return;
     setInput('');
-    void send(content);
+    void send(content, pendingImages.length > 0 ? pendingImages.map((im) => im.id) : undefined);
   };
 
   const onSubmit = (e: FormEvent<HTMLFormElement>): void => {
@@ -172,7 +251,67 @@ export function AgentChatPanel({
     }
   };
 
+  /** 选图上传：客户端粗筛（类型/单张 ≤5MB/条数 ≤3 上限）→ POST /api/uploads → 缩略图队列（随消息发送） */
+  const pickImages = async (files: File[]): Promise<void> => {
+    setSendError(null);
+    const room = CHAT_IMAGE_MAX_PER_MSG - pendingImages.length;
+    const accepted: File[] = [];
+    for (const f of files) {
+      if (!f.type.startsWith('image/')) {
+        setSendError('not_image');
+        continue;
+      }
+      if (f.size > CHAT_IMAGE_MAX_BYTES) {
+        setSendError('image_too_large');
+        continue;
+      }
+      accepted.push(f);
+    }
+    if (accepted.length > room) setSendError('image_cap');
+    const batch = accepted.slice(0, Math.max(0, room));
+    if (batch.length === 0) return;
+    setUploading(true);
+    try {
+      for (const f of batch) {
+        try {
+          const up = await api.uploadImage(f, f.name || 'image.png');
+          let previewUrl = '';
+          try {
+            if (typeof URL.createObjectURL === 'function') previewUrl = URL.createObjectURL(f);
+          } catch {
+            /* jsdom 等环境不支持 object URL → 无预览回落文件名 */
+          }
+          setPendingImages((prev) => (prev.some((im) => im.id === up.id) ? prev : [...prev, { id: up.id, filename: up.filename, previewUrl }]));
+        } catch (err) {
+          setSendError(err instanceof ApiError ? err.code : 'upload_failed');
+        }
+      }
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const onFilePicked = (e: ChangeEvent<HTMLInputElement>): void => {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = ''; // 允许重选同一文件（否则 change 不再触发）
+    if (files.length > 0) void pickImages(files);
+  };
+
+  const removePendingImage = (index: number): void => {
+    setPendingImages((prev) => {
+      const target = prev[index];
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((_, i) => i !== index);
+    });
+  };
+
+  const openLightbox = (attId: number): void => {
+    const idx = lightboxImages.findIndex((im) => im.id === attId);
+    if (idx >= 0) setLightboxIndex(idx);
+  };
+
   const closed = sess.status === 'closed';
+  const canSubmit = !closed && !sending && !pending && !uploading && (input.trim() !== '' || pendingImages.length > 0);
 
   return (
     <div className="chat-panel" data-testid="chat-panel" aria-label="Agent 沟通">
@@ -182,7 +321,7 @@ export function AgentChatPanel({
             <Icon name="messages-square" />
             Agent 沟通
           </h3>
-          <p className="field-hint">与 Agent 对话澄清需求、确认方案；沟通后可用描述框上方「从对话生成」回填标题与描述，对话记录将作为任务起始上下文</p>
+          <p className="field-hint">与 Agent 对话澄清需求、确认方案（可发送图片辅助说明）；沟通后可用描述框上方「从对话生成」回填标题与描述，对话记录与图片将作为任务起始上下文</p>
         </div>
         <button type="button" className="modal-close" data-testid="chat-close" aria-label="收起沟通面板" onClick={onClose}>
           <Icon name="x" size={16} />
@@ -191,22 +330,59 @@ export function AgentChatPanel({
 
       <div className="chat-messages" data-testid="chat-messages" ref={scrollRef}>
         {visible.length === 0 ? (
-          <p className="hint chat-empty">说说你的大致想法，例如「我想给报表页加导出功能，不确定 CSV 还是 Excel 合适」，Agent 会帮你澄清需求、确认方案</p>
+          <p className="hint chat-empty">说说你的大致想法，例如「我想给报表页加导出功能，不确定 CSV 还是 Excel 合适」，Agent 会帮你澄清需求、确认方案；也可点「图片」发送截图辅助说明</p>
         ) : (
           visible.map((m) => (
             <div key={m.id} className={`chat-msg chat-msg-${m.role}`} data-testid={`chat-msg-${m.role}`}>
-              {/* Agent 回复以共享 Markdown 组件渲染（P1）；用户消息保持纯文本（保留换行原貌） */}
+              {/* Agent 回复以共享 Markdown 组件渲染（P1；```svg 围栏 → 线框图）；用户消息保持纯文本 + 图片缩略图 */}
               {m.role === 'agent' ? (
                 <div className="chat-bubble chat-bubble-md">
                   <Markdown content={m.content} />
                 </div>
               ) : (
-                <div className="chat-bubble">{m.content}</div>
+                <div className="chat-bubble">
+                  {m.content}
+                  {(m.attachments?.length ?? 0) > 0 ? (
+                    <div className="chat-msg-images" data-testid="chat-msg-images">
+                      {m.attachments?.map((a) => {
+                        const url = attUrls[a.id];
+                        if (url) {
+                          return (
+                            <button
+                              key={a.id}
+                              type="button"
+                              className="chat-thumb-btn"
+                              aria-label={`放大 ${a.filename}`}
+                              data-testid={`chat-thumb-${a.id}`}
+                              onClick={() => openLightbox(a.id)}
+                            >
+                              <img className="chat-thumb" role="img" src={url} alt={a.filename} />
+                            </button>
+                          );
+                        }
+                        return url === null ? (
+                          <span key={a.id} className="img-fallback" title={a.filename} data-testid={`chat-thumb-gone-${a.id}`}>
+                            {a.filename}
+                          </span>
+                        ) : (
+                          <span key={a.id} className="hint chat-thumb-loading">
+                            图片加载中…
+                          </span>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                </div>
               )}
               {m.status === 'failed' ? (
                 <div className="chat-msg-error" role="alert" data-testid="chat-msg-error">
                   <span>{chatErrorText(m.error)}</span>
-                  <button type="button" data-testid="chat-resend" disabled={pending || closed} onClick={() => void send(m.content)}>
+                  <button
+                    type="button"
+                    data-testid="chat-resend"
+                    disabled={pending || closed}
+                    onClick={() => void send(m.content, m.attachments?.map((a) => a.id))}
+                  >
                     <Icon name="rotate-ccw" />
                     重发
                   </button>
@@ -234,6 +410,18 @@ export function AgentChatPanel({
       ) : null}
 
       <form className="chat-input-row" onSubmit={onSubmit} data-testid="chat-form" noValidate>
+        {pendingImages.length > 0 ? (
+          <div className="img-strip" data-testid="chat-pending-images">
+            {pendingImages.map((im, i) => (
+              <span key={im.id} className="img-item">
+                {im.previewUrl ? <img src={im.previewUrl} alt={im.filename} /> : <span className="img-fallback">{im.filename}</span>}
+                <button type="button" aria-label={`移除 ${im.filename}`} data-testid={`chat-pending-remove-${i}`} onClick={() => removePendingImage(i)}>
+                  <Icon name="x" size={12} />
+                </button>
+              </span>
+            ))}
+          </div>
+        ) : null}
         <textarea
           data-testid="chat-input"
           aria-label="聊天内容"
@@ -245,11 +433,45 @@ export function AgentChatPanel({
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={onKeyDown}
         />
-        <button type="submit" data-testid="chat-send" disabled={closed || sending || pending || input.trim() === ''}>
-          <Icon name="send" />
-          {sending ? '发送中…' : '发送'}
-        </button>
+        <div className="chat-input-actions">
+          <input
+            ref={fileInputRef}
+            data-testid="chat-image-input"
+            type="file"
+            accept="image/*"
+            multiple
+            hidden
+            onChange={onFilePicked}
+          />
+          <button
+            type="button"
+            className="chat-image-btn"
+            data-testid="chat-image-pick"
+            disabled={closed || uploading || pendingImages.length >= CHAT_IMAGE_MAX_PER_MSG}
+            aria-label="发送图片"
+            title={`发送图片（每条 ≤${CHAT_IMAGE_MAX_PER_MSG} 张、单张 ≤5MB）`}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Icon name={uploading ? 'clock' : 'image-plus'} />
+            {uploading ? '上传中…' : '图片'}
+          </button>
+          <button type="submit" data-testid="chat-send" disabled={!canSubmit}>
+            <Icon name="send" />
+            {sending ? '发送中…' : '发送'}
+          </button>
+        </div>
       </form>
+
+      {lightboxIndex !== null && lightboxImages[lightboxIndex] ? (
+        <ImageLightbox
+          images={lightboxImages}
+          index={lightboxIndex}
+          onIndexChange={setLightboxIndex}
+          onClose={() => setLightboxIndex(null)}
+          testId="chat-image-lightbox"
+          label="聊天图片预览"
+        />
+      ) : null}
     </div>
   );
 }

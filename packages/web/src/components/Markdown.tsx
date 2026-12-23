@@ -1,4 +1,4 @@
-import type { ReactElement, ReactNode } from 'react';
+import { type ReactElement, type ReactNode, isValidElement } from 'react';
 import ReactMarkdown from 'react-markdown';
 
 /**
@@ -8,7 +8,8 @@ import ReactMarkdown from 'react-markdown';
  * - urlTransform 仅放行 http/https 绝对链接 → javascript: 等协议中和；
  * - 链接组件双保险：href 缺失/非 http(s) 时降级为纯文本 span（不渲染可点链接）；
  * - 外链 target=_blank + rel=noopener noreferrer（防反向 tabnabbing）；
- * - 图片不渲染（聊天/任务传图属 P2 范围）→ `![…]` 不产生 img 节点。
+ * - Markdown 语法图片不渲染（`![…]` 不产生 img 节点）；唯一例外 = ```svg 围栏线框图
+ *   （Agent 聊天 SVG 回复，见 svgFenceDataUri——data-URI <img>，DOM 零 svg 节点）。
  */
 
 const SAFE_URL_RE = /^https?:\/\//i;
@@ -16,6 +17,50 @@ const SAFE_URL_RE = /^https?:\/\//i;
 function safeUrl(url: string): string {
   const trimmed = url.trim();
   return SAFE_URL_RE.test(trimmed) ? trimmed : '';
+}
+
+/**
+ * ```svg 围栏 → data-URI 图片（Agent SVG 线框回复：纯文本输出、agent 侧零改动方案）。
+ * 安全边界：`<img src="data:image/svg+xml,…">` 按浏览器规范处于「安全静态模式」——
+ * SVG 内脚本不执行、事件处理器不触发、外部资源禁止加载；且 DOM 中不产生 <svg> 节点
+ * （兼容第三方 XSS 审计）。双保险再拒含 `<script` 的内容（回落普通代码块渲染）。
+ * 仅认 <svg 根元素文档（允许 <?xml?> 声明与前置注释），其余一律回落代码块。
+ */
+export function svgFenceDataUri(text: string): string | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  const body = trimmed
+    .replace(/^<\?xml[^?]*\?>\s*/i, '')
+    .replace(/^(<!--[\s\S]*?-->\s*)+/, '');
+  if (!/^<svg[\s>]/i.test(body)) return null;
+  if (/<script/i.test(trimmed)) return null;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(trimmed)}`;
+}
+
+/** ReactNode → 纯文本拼接（代码围栏内容；含元素节点 → null 放弃 svg 渲染） */
+function nodeText(node: ReactNode): string | null {
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) {
+    let out = '';
+    for (const child of node) {
+      const t = nodeText(child);
+      if (t === null) return null;
+      out += t;
+    }
+    return out;
+  }
+  return null;
+}
+
+/** pre 子元素中的 ```svg 围栏文本提取：pre 的唯一子元素应为 code（className=language-svg）；
+ *  非 svg 围栏/形状不合 → null（按普通代码块渲染） */
+function svgFenceFromPre(children: ReactNode): string | null {
+  const el = Array.isArray(children) ? children.find((c) => isValidElement(c)) : children;
+  if (!isValidElement(el)) return null;
+  const props = el.props as { className?: unknown; children?: ReactNode };
+  const className = typeof props.className === 'string' ? props.className : '';
+  if (!/(^|\s)language-svg(\s|$)/.test(className)) return null;
+  return nodeText(props.children);
 }
 
 export interface MarkdownProps {
@@ -45,6 +90,15 @@ export function Markdown({ content, className, testId }: MarkdownProps): ReactEl
         components={{
           a: ({ href, children }) => <SafeLink href={href}>{children}</SafeLink>,
           img: () => null,
+          // ```svg 围栏 → data-URI <img>（安全静态模式，见 svgFenceDataUri）；其余代码块原样
+          pre: ({ children }) => {
+            const svgText = svgFenceFromPre(children);
+            const uri = svgText !== null ? svgFenceDataUri(svgText) : null;
+            if (uri !== null) {
+              return <img className="svg-wireframe" role="img" aria-label="SVG 线框示意图" src={uri} />;
+            }
+            return <pre>{children}</pre>;
+          },
         }}
       >
         {content}

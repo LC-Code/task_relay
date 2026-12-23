@@ -70,6 +70,42 @@ describe('Markdown 共享组件', () => {
     expect(container.querySelector('img')).toBeNull();
   });
 
+  it('```svg 围栏 → data-URI <img> 线框图：DOM 零 svg 节点、无 pre 包裹、src 可还原原文', () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="80"><rect x="10" y="10" width="80" height="40" /></svg>';
+    const { container } = render(<Markdown content={`方案A：\n\n\`\`\`svg\n${svg}\n\`\`\`\n\n以上。`} />);
+    const img = container.querySelector('img.svg-wireframe') as HTMLImageElement | null;
+    expect(img).not.toBeNull();
+    expect(container.querySelectorAll('svg')).toHaveLength(0); // XSS 审计约束：受审树内零 svg 节点
+    expect(img?.getAttribute('src')?.startsWith('data:image/svg+xml;charset=utf-8,')).toBe(true);
+    expect(decodeURIComponent(img?.getAttribute('src')?.slice('data:image/svg+xml;charset=utf-8,'.length) ?? '')).toBe(svg);
+    expect(img?.closest('pre')).toBeNull(); // 不残留代码块包裹（无背景盒）
+    expect(container.textContent).toContain('方案A');
+  });
+
+  it('```svg 含 <?xml?> 声明/前置注释同样渲染；含 <script> 防御性回落代码块（无 img）', () => {
+    const withXml = '<?xml version="1.0"?>\n<!-- wire -->\n<svg xmlns="http://www.w3.org/2000/svg"><rect /></svg>';
+    const { container } = render(<Markdown content={`\`\`\`svg\n${withXml}\n\`\`\``} />);
+    expect(container.querySelector('img.svg-wireframe')).not.toBeNull();
+    expect(container.querySelectorAll('svg')).toHaveLength(0);
+
+    const evil = '<svg xmlns="http://www.w3.org/2000/svg"><script>window.__svgXss=1</script><rect /></svg>';
+    const { container: c2 } = render(<Markdown content={`\`\`\`svg\n${evil}\n\`\`\``} />);
+    expect(c2.querySelector('img.svg-wireframe')).toBeNull();
+    expect(c2.querySelector('pre code')?.textContent).toContain('<svg'); // 回落普通代码块（原文可见）
+    expect(c2.querySelectorAll('svg')).toHaveLength(0);
+    expect((window as unknown as Record<string, unknown>).__svgXss).toBeUndefined();
+  });
+
+  it('非 svg 语言围栏不受影响；```svg 内非 SVG 文档（纯文本）回落代码块', () => {
+    const { container } = render(<Markdown content={'```ts\nconst a = 1;\n```'} />);
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('pre code')?.textContent).toContain('const a = 1;');
+
+    const { container: c2 } = render(<Markdown content={'```svg\n这不是 svg 文档\n```'} />);
+    expect(c2.querySelector('img')).toBeNull();
+    expect(c2.querySelector('pre code')?.textContent).toContain('这不是 svg 文档');
+  });
+
   it('testId/className 透传（markdown-body 基础类恒在）', () => {
     render(<Markdown content="x" className="result-summary-md" testId="result-summary" />);
     const el = screen.getByTestId('result-summary');

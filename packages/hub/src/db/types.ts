@@ -132,6 +132,8 @@ export interface ChatMessageRow {
   content: string;
   status: 'pending' | 'replied' | 'failed';
   error: string | null;
+  /** 用户随消息上传的图片元数据 JSON 数组 [{id,filename,mime_type,size}]（无图 null） */
+  attachments_json: string | null;
   created_at: string;
 }
 

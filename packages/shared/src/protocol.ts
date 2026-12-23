@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   ARTIFACT_KINDS,
   CHAT_FAIL_REASONS,
+  CHAT_IMAGE_MAX_PER_MSG,
   EXECUTOR_TYPES,
   FAIL_REASONS,
   IGNORED_REASONS,
@@ -14,7 +15,7 @@ import {
   PERMISSION_MODES,
   UPGRADE_FAILED_STAGES,
 } from './constants.js';
-import { ChatMessageSchema } from './dto.js';
+import { ChatImageAttachmentSchema, ChatMessageSchema } from './dto.js';
 
 /**
  * WS/轮询协议 schema（client-connection.md §1.3-1.7/§6 的单一事实源）。
@@ -138,7 +139,9 @@ export const HelloPayloadSchema = HelloSchema;
  *  下行实时性：chat_reply/chat_fail 落库后 Hub 经 USER_PUSH `chat.event` 帧推给会话属主
  *  （P1 协议基线修订 7→8，已授权）；Web 端 REST 轮询保留作断线重连兜底） ---------- */
 
-/** Hub→Agent：派发一轮聊天（prompt 含角色块/总结指令；session_id 供多轮 resume 接续） */
+/** Hub→Agent：派发一轮聊天（prompt 含角色块/总结指令；session_id 供多轮 resume 接续；
+ *  images 可选=用户随消息上传的图片元数据——不内联 base64（绕开 1MB WS 帧上限），
+ *  Agent 经 GET /api/agent/uploads/:id 下载到仓库外临时目录、本地路径烘入 prompt 供 Read 查看） */
 export const ChatAssignSchema = z
   .object({
     type: z.literal('chat_assign'),
@@ -148,6 +151,7 @@ export const ChatAssignSchema = z
     workdir: z.string().min(1).max(4096),
     session_id: z.string().min(1).max(64).optional(),
     timeout_s: z.number().int().positive().optional(),
+    images: z.array(ChatImageAttachmentSchema).max(CHAT_IMAGE_MAX_PER_MSG).optional(),
   })
   .strict();
 

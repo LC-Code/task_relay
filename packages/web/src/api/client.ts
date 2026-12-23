@@ -362,9 +362,13 @@ export class ApiClient {
     return this.request<ChatSessionResponse>('GET', `/api/chat/sessions/${id}`);
   }
 
-  /** 发送用户消息（409 no_agent_online/turn_in_progress/session_closed/message_cap） */
-  async postChatMessage(id: number, content: string): Promise<ChatMessage> {
-    const res = await this.request<{ message: ChatMessage }>('POST', `/api/chat/sessions/${id}/messages`, { content });
+  /** 发送用户消息（409 no_agent_online/turn_in_progress/session_closed/message_cap；
+   *  imageIds 可选 ≤3 张预上传图片 id：404 upload_not_found / 400 image_too_large） */
+  async postChatMessage(id: number, content: string, imageIds?: number[]): Promise<ChatMessage> {
+    const res = await this.request<{ message: ChatMessage }>('POST', `/api/chat/sessions/${id}/messages`, {
+      content,
+      ...(imageIds && imageIds.length > 0 ? { image_ids: imageIds } : {}),
+    });
     return res.message;
   }
 
@@ -392,6 +396,25 @@ export class ApiClient {
     const token = getStoredToken();
     if (token) headers.Authorization = `Bearer ${token}`;
     const res = await fetch(`${this.baseUrl}/api/artifacts/${id}`, { headers });
+    if (!res.ok) {
+      let code = String(res.status);
+      try {
+        const data = (await res.json()) as { error?: unknown };
+        if (typeof data?.error === 'string' && data.error) code = data.error;
+      } catch {
+        /* ignore */
+      }
+      throw new ApiError(code, res.status, code);
+    }
+    return res.blob();
+  }
+
+  /** 聊天图片下载（同 fetchArtifact 认证模式；404=已转存删除/非属主 → 调用方占位回落） */
+  async fetchUpload(id: number): Promise<Blob> {
+    const headers: Record<string, string> = {};
+    const token = getStoredToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(`${this.baseUrl}/api/uploads/${id}`, { headers });
     if (!res.ok) {
       let code = String(res.status);
       try {

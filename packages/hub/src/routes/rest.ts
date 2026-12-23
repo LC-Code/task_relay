@@ -18,7 +18,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { signSession } from '../auth/tokens.js';
 import { generateAgentToken, hashAgentToken, encryptAgentToken, decryptAgentToken } from '../auth/tokens.js';
 import * as repo from '../db/repositories.js';
-import type { ArtifactRow, CreateScheduleInput, ScheduleRow } from '../db/types.js';
+import type { ArtifactRow, CreateScheduleInput, ScheduleRow, UploadRow } from '../db/types.js';
 import * as taskService from '../services/task-service.js';
 import { EXEC_REST_DEFAULT, EXEC_REST_MAX, listProjectExecutions } from '../services/execution-history.js';
 import { detectMime, downloadMeta, sanitizeFilename, uploadArtifact } from '../services/artifact-service.js';
@@ -658,6 +658,32 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
       upload: { id: Number(info.lastInsertRowid), filename: sanitizeFilename(filename), mime_type: detected.mime, size: fileBuf.length },
       duplicate: false,
     });
+  });
+
+  /** 预上传图片下载（用户 JWT；聊天消息图片缩略图/灯箱显示——前端取 blob 再 objectURL）。
+   *  IDOR：非属主/不存在 → 404；建任务转写后 uploads 行已删除 → 同样 404（web 侧占位回落） */
+  app.get<{ Params: { id: string } }>('/api/uploads/:id', { preHandler: pre }, async (req, reply) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return notFound(reply);
+    const row = req.server.db.prepare('SELECT * FROM uploads WHERE id = ? AND user_id = ?').get(id, req.user!.id) as UploadRow | undefined;
+    if (!row) return notFound(reply);
+    const buf = await readFile(join(req.server.dataDir, row.storage_path));
+    // 仅图片魔数入库（POST /api/uploads 校验）→ inline 渲染安全；nosniff 兜底
+    return reply.header('Content-Type', row.mime_type).header('X-Content-Type-Options', 'nosniff').send(buf);
+  });
+
+  /** 预上传图片下载（agent key；聊天回合 chat_assign.images → 本地临时目录供 Read 查看）。
+   *  归属校验：upload.user_id 须与 agent 属主一致（聊天会话派发给同用户同项目 agent，先例 /api/agent/artifacts） */
+  app.get<{ Params: { id: string } }>('/api/agent/uploads/:id', async (req, reply) => {
+    const match = /^Bearer (.+)$/.exec(String(req.headers['x-agent-key'] ?? ''));
+    const agent = match ? repo.getAgentByTokenHash(req.server.db, hashAgentToken(match[1])) : null;
+    if (!agent) return reply.code(401).send({ error: 'unauthorized' });
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return notFound(reply);
+    const row = req.server.db.prepare('SELECT * FROM uploads WHERE id = ? AND user_id = ?').get(id, agent.user_id) as UploadRow | undefined;
+    if (!row) return notFound(reply);
+    const buf = await readFile(join(req.server.dataDir, row.storage_path));
+    return reply.header('Content-Type', row.mime_type).header('X-Content-Type-Options', 'nosniff').send(buf);
   });
 
   /* ---------- agent 产物上传（X-Agent-Key + multipart） ---------- */

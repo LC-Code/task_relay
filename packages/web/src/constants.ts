@@ -54,6 +54,12 @@ export const CHAT_ERROR_LABELS: Record<string, string> = {
   busy: '该机器正在升级维护窗口，请稍后重发',
   workdir_not_allowed: 'Agent 未授权该项目的仓库目录，请检查 Agent 配置',
   missing_session_id: 'Agent 执行未返回会话标识，请重发',
+  upload_not_found: '图片不存在或无权访问，请重新上传后重试',
+  image_too_large: '单张聊天图片不能超过 5MB，请压缩后重试',
+  image_cap: '每条消息最多 3 张图片',
+  not_image: '仅支持图片文件（png/jpeg/webp/gif）',
+  upload_failed: '图片上传失败，请重试',
+  size_exceeded: '图片超过大小上限，请压缩后重试',
 };
 
 /** 聊天错误码 → 中文指引：精确匹配 → executor_error 前缀族（附细节）→ 原文回落 */

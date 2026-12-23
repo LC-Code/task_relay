@@ -16,7 +16,7 @@ import {
 import type { TaskRow, UploadRow } from '../db/types.js';
 import { buildExecutionHistoryBlock } from './execution-history.js';
 import { createTaskNotification } from './notification-service.js';
-import { buildChatContextBlock, closeChatSession, getChatSessionRow } from './chat-service.js';
+import { buildChatContextBlock, closeChatSession, collectChatImageIds, getChatSessionRow } from './chat-service.js';
 
 /**
  * 任务服务层：状态机唯一执行点（主表=shared TASK_TRANSITIONS）、终止态守卫、
@@ -80,12 +80,17 @@ export function createTaskForUser(
   }
   // 聊天会话校验（不存在/他人/跨项目 → 404 语义；跨项目拒收防错误仓库上下文烘入；
   // 与 image_ids 同批前置，避免半途失败）
+  let chatImageIds: number[] = [];
   if (input.chat_session_id !== undefined && input.chat_session_id !== null) {
     const chat = getChatSessionRow(db, input.chat_session_id, userId);
     if (!chat || chat.project_id !== input.project_id) return { ok: false, code: 'chat_session_not_found' };
+    // 完整转存：会话消息引用的图片随建任务一并转存为任务附件（screenshot 通道——执行 Agent
+    // 经 assign 帧 attachments 元数据直接可见；聊天沟通记录块中注记文件名与之呼应）
+    chatImageIds = collectChatImageIds(db, input.chat_session_id);
   }
-  // 预上传 image_ids 先全量校验归属（不存在/他人 → 404 语义），避免任务已建而图片半途失败
-  const imageIds = [...new Set(input.image_ids ?? [])];
+  // 预上传 image_ids 先全量校验归属（不存在/他人 → 404 语义），避免任务已建而图片半途失败；
+  // 聊天转存图片合并去重（显式 image_ids 在前，聊天引用按消息序补足）
+  const imageIds = [...new Set([...(input.image_ids ?? []), ...chatImageIds])];
   const uploads: UploadRow[] = [];
   for (const uid of imageIds) {
     const up = db.prepare('SELECT * FROM uploads WHERE id = ? AND user_id = ?').get(uid, userId) as UploadRow | undefined;

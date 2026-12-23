@@ -66,7 +66,11 @@ cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web
   `tasks.chat_session_id`（无 FK 同 schedule_id 先例）→ 沟通记录
   烘入 assign prompt、建任务即关会话。**独立聊天线程**（T-54）：聊天不取 per-workdir 锁、与任务
   并发，安全兜底 = 只读硬约束 `CHAT_DISALLOWED_TOOLS`（deny 写类/委派类，bypass 下仍生效）。
-  机制详解见 `docs/client-connection.md` §1.8。
+  **图片收发**：消息带 `image_ids`（≤3 张/条、单张 ≤5MB，uploads 表引用）→ `chat_messages.attachments_json`
+  + `chat_assign.images?` 元数据（不内联 base64）；agent 经 `GET /api/agent/uploads/:id` 下载到仓库外
+  临时目录供 Read（回合末清理），web 经 `GET /api/uploads/:id`（JWT）显示缩略图/灯箱；Agent 可用
+  svg 围栏代码块回复线框图（web 渲染为 data-URI `<img>`，DOM 零 svg 节点）；「从对话生成」建任务时
+  会话图片**完整转存**为任务 screenshot 附件。机制详解见 `docs/client-connection.md` §1.8。
 - **升级通道与取消回滚**（二期）：`agents.caps_json/upgrade_state/upgrade_state_json` 列 + 帧
   `upgrade`（下行）/`upgrade_accepted/deferred/done/failed`（上行）+ `cancel.rollback?`/`hello.caps?`
   可选字段；hub 基线 = 下发 tarball 的 VERSION，推送状态机 pushed→accepted→draining→done/failed，

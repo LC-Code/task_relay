@@ -27,9 +27,11 @@ function resolveChatAgent(req: FastifyRequest, projectId: number): number | null
   return agentId;
 }
 
-/** 服务层错误码 → HTTP 状态（not_found/project_not_found/source_not_found → 404；cap → 429；其余回合冲突 → 409） */
+/** 服务层错误码 → HTTP 状态（not_found/project_not_found/source_not_found/upload_not_found → 404；
+ *  image_too_large → 400；cap → 429；其余回合冲突 → 409） */
 function errorStatus(code: string): number {
-  if (code === 'not_found' || code === 'project_not_found' || code === 'source_not_found') return 404;
+  if (code === 'not_found' || code === 'project_not_found' || code === 'source_not_found' || code === 'upload_not_found') return 404;
+  if (code === 'image_too_large') return 400;
   if (code === 'chat_session_cap') return 429;
   return 409;
 }
@@ -77,18 +79,22 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
     return reply.code(204).send();
   });
 
-  /** 发送用户消息：无在线 Agent → 409 no_agent_online（不落行）；回合冲突 → 409 */
+  /** 发送用户消息：无在线 Agent → 409 no_agent_online（不落行）；回合冲突 → 409；
+   *  image_ids 可选（≤3 张预上传图片）：归属违者 404 upload_not_found、单张超 5MB → 400 image_too_large；
+   *  纯图消息合法（content 空 + 带图），空文本且无图 → 400 */
   app.post<{ Params: { id: string }; Body: unknown }>('/api/chat/sessions/:id/messages', { preHandler: pre }, async (req, reply) => {
     const id = parseSessionId(req, reply);
     if (id === null) return;
     const parsed = ChatMessagePostSchema.safeParse(req.body);
-    if (!parsed.success || parsed.data.content.trim() === '') return reply.code(400).send({ error: 'invalid_request' });
+    if (!parsed.success || (parsed.data.content.trim() === '' && (parsed.data.image_ids?.length ?? 0) === 0)) {
+      return reply.code(400).send({ error: 'invalid_request' });
+    }
     const db = req.server.db;
     const session = chatService.getChatSessionRow(db, id, req.user!.id);
     if (!session) return notFound(reply);
     const agentId = resolveChatAgent(req, session.project_id);
     if (agentId === null) return reply.code(409).send({ error: 'no_agent_online' });
-    const res = chatService.postChatMessageForUser(db, req.user!.id, id, parsed.data.content, agentId);
+    const res = chatService.postChatMessageForUser(db, req.user!.id, id, parsed.data.content, agentId, parsed.data.image_ids);
     if (!res.ok) return reply.code(errorStatus(res.code)).send({ error: res.code });
     wsHub.agentSend(agentId, res.dispatch.frame);
     return reply.code(201).send({ message: chatService.toChatMessageDTO(res.message) });

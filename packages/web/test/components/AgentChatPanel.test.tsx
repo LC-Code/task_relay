@@ -215,3 +215,167 @@ describe('AgentChatPanel 总结终态监测', () => {
     expect(onSummarySettled).not.toHaveBeenCalled();
   });
 });
+/** 图片收发测试路由表：会话轮询 + 预上传 + 图片下载 + 消息发送（回显 attachments） */
+function imageRoutes(state: { messages: ChatMessage[] }, opts: { uploadStatus?: number; blob404?: boolean } = {}) {
+  let nextId = 200;
+  return (call: { method: string; path: string; body: unknown }) => {
+    if (call.method === 'GET' && call.path === '/api/chat/sessions/1') {
+      return { status: 200, body: { session: session(), messages: state.messages, last_id: state.messages.at(-1)?.id ?? null } };
+    }
+    if (call.method === 'POST' && call.path === '/api/uploads') {
+      if (opts.uploadStatus) return { status: opts.uploadStatus, body: { error: opts.uploadStatus === 413 ? 'size_exceeded' : 'upload_failed' } };
+      nextId += 1;
+      return { status: 201, body: { upload: { id: nextId, filename: 'shot.png', mime_type: 'image/png', size: 12 }, duplicate: false } };
+    }
+    if (call.method === 'GET' && /^\/api\/uploads\/\d+$/.test(call.path)) {
+      if (opts.blob404) return { status: 404, body: { error: 'not_found' } };
+      return { raw: new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), { status: 200, headers: { 'Content-Type': 'image/png' } }) };
+    }
+    if (call.method === 'POST' && call.path === '/api/chat/sessions/1/messages') {
+      const body = call.body as { content?: string; image_ids?: number[] };
+      const m = msg({
+        id: state.messages.length + 100,
+        role: 'user',
+        content: String(body.content ?? ''),
+        status: 'pending',
+        attachments: (body.image_ids ?? []).map((id) => ({ id, filename: `img${id}.png`, mime_type: 'image/png', size: 12 })),
+      });
+      state.messages = [...state.messages, m];
+      return { status: 201, body: { message: m } };
+    }
+    return { status: 404, body: { error: 'not_found' } };
+  };
+}
+
+function pngFile(name = 'shot.png', bytes = 4): File {
+  return new File([new Uint8Array(bytes)], name, { type: 'image/png' });
+}
+
+describe('AgentChatPanel 图片收发', () => {
+  it('选图 → POST /api/uploads 预上传 → 缩略图入待发送队列；移除按钮剔除并回收 objectURL', async () => {
+    const user = userEvent.setup();
+    const state = { messages: [] as ChatMessage[] };
+    const calls: Array<{ method: string; path: string }> = [];
+    const handler = imageRoutes(state); // 单次构造：上传 id 计数跨请求连续
+    fakeApi((call) => {
+      calls.push(call as never);
+      return handler(call as never);
+    });
+    render(<AgentChatPanel session={session()} pollIntervalMs={10} onClose={() => undefined} />);
+    const input = screen.getByTestId('chat-image-input');
+    await user.upload(input, pngFile('a.png'));
+    await waitFor(() => expect(screen.getByTestId('chat-pending-images')).toBeInTheDocument());
+    expect(calls.filter((c) => c.method === 'POST' && c.path === '/api/uploads')).toHaveLength(1);
+    // 待发送缩略图（本地 objectURL 预览）
+    expect(screen.getByTestId('chat-pending-images').querySelector('img')).toBeInTheDocument();
+    await user.click(screen.getByTestId('chat-pending-remove-0'));
+    await waitFor(() => expect(screen.queryByTestId('chat-pending-images')).toBeNull());
+    expect(URL.revokeObjectURL).toHaveBeenCalled();
+  });
+
+  it('带图发送 → POST /messages 携带 image_ids；气泡缩略图（本地预览种子接管），点击入灯箱（Escape 关闭）', async () => {
+    const user = userEvent.setup();
+    const state = { messages: [] as ChatMessage[] };
+    const { calls } = (() => {
+      const r = { calls: [] as Array<{ method: string; path: string; body: unknown }> };
+      const handler = imageRoutes(state); // 单次构造：上传 id 计数跨请求连续
+      fakeApi((call) => {
+        r.calls.push(call as never);
+        return handler(call as never);
+      });
+      render(<AgentChatPanel session={session()} pollIntervalMs={10} onClose={() => undefined} />);
+      return r;
+    })();
+    await user.upload(screen.getByTestId('chat-image-input'), [pngFile('a.png'), pngFile('b.png', 8)]);
+    await waitFor(() => expect(screen.getByTestId('chat-pending-remove-1')).toBeInTheDocument());
+    await user.type(screen.getByTestId('chat-input'), '照这个布局');
+    await user.click(screen.getByTestId('chat-send'));
+    await waitFor(() => {
+      const post = calls.find((c) => c.method === 'POST' && c.path === '/api/chat/sessions/1/messages');
+      expect(post?.body).toEqual({ content: '照这个布局', image_ids: [201, 202] });
+    });
+    // 发送后待发送队列清空，气泡缩略图上屏（fetch blob → objectURL）
+    await waitFor(() => expect(screen.getByTestId('chat-thumb-201')).toBeInTheDocument());
+    expect(screen.getByTestId('chat-thumb-202')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByTestId('chat-pending-images')).toBeNull());
+    await user.click(screen.getByTestId('chat-thumb-201'));
+    expect(screen.getByTestId('chat-image-lightbox')).toBeInTheDocument();
+    expect(screen.getByTestId('chat-image-lightbox-counter')).toHaveTextContent('1 / 2');
+    await user.click(screen.getByTestId('chat-image-lightbox-next'));
+    expect(screen.getByTestId('chat-image-lightbox-counter')).toHaveTextContent('2 / 2');
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByTestId('chat-image-lightbox')).toBeNull());
+  });
+
+  it('纯图消息（content 空 + 有图）→ 发送按钮可用；文本空且无图 → 禁用', async () => {
+    const user = userEvent.setup();
+    const state = { messages: [] as ChatMessage[] };
+    fakeApi((call) => imageRoutes(state)(call as never));
+    render(<AgentChatPanel session={session()} pollIntervalMs={10} onClose={() => undefined} />);
+    expect(screen.getByTestId('chat-send')).toBeDisabled();
+    await user.upload(screen.getByTestId('chat-image-input'), pngFile());
+    await waitFor(() => expect(screen.getByTestId('chat-send')).toBeEnabled());
+  });
+
+  it('缩略图 404（建任务转存后 uploads 删除的历史消息）→ 文件名占位，不渲染 img 不报错', async () => {
+    // 历史消息（他端转存后 uploads 行已删）经轮询到达：附件拉取 404 → 占位回落
+    const state = {
+      messages: [msg({ id: 1, role: 'user', content: '', attachments: [{ id: 301, filename: 'gone.png', mime_type: 'image/png', size: 5 }] })],
+    };
+    fakeApi(imageRoutes(state, { blob404: true }));
+    render(<AgentChatPanel session={session()} pollIntervalMs={10} onClose={() => undefined} />);
+    await waitFor(() => expect(screen.getByTestId('chat-thumb-gone-301')).toBeInTheDocument());
+    expect(screen.getByTestId('chat-thumb-gone-301')).toHaveTextContent('gone.png');
+    expect(screen.queryByTestId('chat-thumb-301')).toBeNull();
+    expect(screen.queryByTestId('chat-send-error')).toBeNull(); // 静默回落，不打扰
+  });
+
+  it('上传失败（413 size_exceeded）→ 中文指引；选图按钮在上传中被禁用', async () => {
+    const user = userEvent.setup();
+    const state = { messages: [] as ChatMessage[] };
+    const handler = imageRoutes(state, { uploadStatus: 413 });
+    fakeApi((call) => handler(call as never));
+    render(<AgentChatPanel session={session()} pollIntervalMs={10} onClose={() => undefined} />);
+    await user.upload(screen.getByTestId('chat-image-input'), pngFile());
+    await waitFor(() => expect(screen.getByTestId('chat-send-error')).toHaveTextContent('图片超过大小上限'));
+    expect(screen.getByTestId('chat-image-pick')).toBeEnabled(); // 上传结束恢复
+  });
+
+  it('单张 >5MB → 客户端拦截（image_too_large），不发上传请求', async () => {
+    const user = userEvent.setup();
+    const state = { messages: [] as ChatMessage[] };
+    const handler = imageRoutes(state);
+    const { calls } = (() => {
+      const r = { calls: [] as Array<{ method: string; path: string }> };
+      fakeApi((call) => {
+        r.calls.push(call as never);
+        return handler(call as never);
+      });
+      render(<AgentChatPanel session={session()} pollIntervalMs={10} onClose={() => undefined} />);
+      return r;
+    })();
+    const big = new File([new Uint8Array(5 * 1024 * 1024 + 1)], 'big.png', { type: 'image/png' });
+    await user.upload(screen.getByTestId('chat-image-input'), big);
+    await waitFor(() => expect(screen.getByTestId('chat-send-error')).toHaveTextContent('不能超过 5MB'));
+    expect(calls.filter((c) => c.path === '/api/uploads')).toHaveLength(0);
+    expect(screen.queryByTestId('chat-pending-images')).toBeNull();
+  });
+
+  it('每条 ≤3 张：一次选 4 张 → 仅前 3 张入队 + image_cap 提示；满 3 张后选图按钮禁用', async () => {
+    const user = userEvent.setup();
+    const state = { messages: [] as ChatMessage[] };
+    const handler = imageRoutes(state);
+    fakeApi((call) => handler(call as never));
+    render(<AgentChatPanel session={session()} pollIntervalMs={10} onClose={() => undefined} />);
+    await user.upload(screen.getByTestId('chat-image-input'), [
+      pngFile('1.png', 4),
+      pngFile('2.png', 4),
+      pngFile('3.png', 4),
+      pngFile('4.png', 4),
+    ]);
+    await waitFor(() => expect(screen.getByTestId('chat-pending-remove-2')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId('chat-send-error')).toHaveTextContent('最多 3 张'));
+    expect(screen.queryByTestId('chat-pending-remove-3')).toBeNull();
+    expect(screen.getByTestId('chat-image-pick')).toBeDisabled(); // 满上限
+  });
+});

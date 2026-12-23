@@ -1,5 +1,6 @@
 import { hostname } from 'node:os';
 import { chmodSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
@@ -16,7 +17,7 @@ import { resolveNpmRoot } from './upgrade.js';
 import { WorkdirLock } from './queue.js';
 import { uploadArtifactFile } from './uploader.js';
 import { cliQuery, resolveClaudeCli } from './cli-executor.js';
-import { downloadTaskImages } from './attachments.js';
+import { downloadChatImages, downloadTaskImages } from './attachments.js';
 
 /**
  * Agent 守护进程入口（deploy/agent-install.sh 安装为 systemd 服务）。
@@ -440,9 +441,10 @@ async function main(): Promise<void> {
         return;
       }
       /* ---------- 需求沟通聊天回合（纯对话：无标记行解析/成果裁定/git 提交；独立聊天线程——
-         不取 workdir 文件锁，与同仓库任务执行并发，安全兜底 = 只读硬约束，见 handleChatAssign） ---------- */
+         不取 workdir 文件锁，与同仓库任务执行并发，安全兜底 = 只读硬约束，见 handleChatAssign；
+         图片附件下载至仓库外 chat-inputs/<chat_id>-<message_id>，回合结束清理） ---------- */
       case 'chat_assign': {
-        handleChatAssign({ send: (f) => conn.send(f) }, frame as unknown as ChatAssignFrame, {
+        void handleChatAssign({ send: (f) => conn.send(f) }, frame as unknown as ChatAssignFrame, {
           isDraining: () => channel.isDraining(),
           assertWorkdirAllowed: (dir) => assertWorkdirAllowed(dir, cfg.allowed_workdirs),
           makeQuery,
@@ -455,6 +457,14 @@ async function main(): Promise<void> {
           allowDangerouslySkipPermissions: cfg.permission_mode === 'bypass',
           sdkOptions: machineSdkOptions(),
           defaultTimeoutS: cfg.task_timeout_s,
+          downloadImages: ({ chatId, messageId, images }) =>
+            downloadChatImages(
+              { hubHttpBase: httpBase, agentToken: cfg.agent_token },
+              { images, destDir: join(confDir, 'chat-inputs', `${chatId}-${messageId}`) },
+            ),
+          cleanupImages: (chatId, messageId) => {
+            void rm(join(confDir, 'chat-inputs', `${chatId}-${messageId}`), { recursive: true, force: true }).catch(() => undefined);
+          },
         });
         return;
       }

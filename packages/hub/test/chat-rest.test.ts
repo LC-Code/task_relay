@@ -85,6 +85,15 @@ async function mkSession(token: string): Promise<number> {
   return (r.json().session as { id: number }).id;
 }
 
+/** 直接落一行 uploads（预上传图片元数据；消息带图 POST 测试用——不读文件内容，无需落盘） */
+function mkUploadRow(userId: number, filename: string, mimeType: string, size: number): number {
+  const sha = `test:${userId}:${filename}:${Math.random()}`;
+  const info = hub.db
+    .prepare('INSERT INTO uploads (user_id, filename, mime_type, size, storage_path, sha256) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(userId, filename, mimeType, size, `uploads/${userId}/${sha}.png`, sha);
+  return Number(info.lastInsertRowid);
+}
+
 describe('POST /api/chat/sessions', () => {
   it('未认证 → 401', async () => {
     const r = await app.inject({ method: 'POST', url: '/api/chat/sessions', payload: { project_id: projA.id } });
@@ -153,6 +162,72 @@ describe('POST /api/chat/sessions/:id/messages', () => {
     expect(blank.statusCode).toBe(400); // 纯空白拒收（schema min(1) 过但语义空）
     const cross = await app.inject({ method: 'POST', url: `/api/chat/sessions/${sid}/messages`, headers: auth(tokB), payload: { content: 'x' } });
     expect(cross.statusCode).toBe(404);
+  });
+
+  it('带 image_ids 发送 → 201 message.attachments + chat_assign 帧 images 元数据 + prompt【附带图片】', async () => {
+    const sid = await mkSession(tokA);
+    const up = mkUploadRow(idA, 'ref.png', 'image/png', 2048);
+    sentFrames.length = 0;
+    const r = await app.inject({
+      method: 'POST',
+      url: `/api/chat/sessions/${sid}/messages`,
+      headers: auth(tokA),
+      payload: { content: '照这个布局做', image_ids: [up] },
+    });
+    expect(r.statusCode).toBe(201);
+    expect(r.json().message).toMatchObject({ role: 'user', status: 'pending' });
+    expect(r.json().message.attachments).toEqual([{ id: up, filename: 'ref.png', mime_type: 'image/png', size: 2048 }]);
+    expect(sentFrames).toHaveLength(1);
+    expect(sentFrames[0].images).toEqual([{ id: up, filename: 'ref.png', mime_type: 'image/png', size: 2048 }]);
+    expect(String(sentFrames[0].prompt)).toContain('【附带图片】');
+    expect(String(sentFrames[0].prompt)).toContain('ref.png');
+  });
+
+  it('纯图消息（content 空 + image_ids）→ 201；空 content 且无图 → 400', async () => {
+    const sid = await mkSession(tokA);
+    const up = mkUploadRow(idA, 'only.png', 'image/png', 10);
+    const r = await app.inject({
+      method: 'POST',
+      url: `/api/chat/sessions/${sid}/messages`,
+      headers: auth(tokA),
+      payload: { content: '', image_ids: [up] },
+    });
+    expect(r.statusCode).toBe(201);
+    expect(r.json().message.content).toBe('');
+    expect(r.json().message.attachments).toHaveLength(1);
+  });
+
+  it('image_ids 校验：他人上传 → 404 upload_not_found；单张 >5MB → 400 image_too_large；>3 张 → 400（均不落行）', async () => {
+    const sid = await mkSession(tokA);
+    const otherUp = mkUploadRow(idB, 'theirs.png', 'image/png', 10);
+    const r1 = await app.inject({
+      method: 'POST',
+      url: `/api/chat/sessions/${sid}/messages`,
+      headers: auth(tokA),
+      payload: { content: 'x', image_ids: [otherUp] },
+    });
+    expect(r1.statusCode).toBe(404);
+    expect(r1.json()).toEqual({ error: 'upload_not_found' });
+    const big = mkUploadRow(idA, 'big.png', 'image/png', 5 * 1024 * 1024 + 1);
+    const r2 = await app.inject({
+      method: 'POST',
+      url: `/api/chat/sessions/${sid}/messages`,
+      headers: auth(tokA),
+      payload: { content: 'x', image_ids: [big] },
+    });
+    expect(r2.statusCode).toBe(400);
+    expect(r2.json()).toEqual({ error: 'image_too_large' });
+    const four = [1, 2, 3, 4].map((i) => mkUploadRow(idA, `m${i}.png`, 'image/png', 1));
+    const r3 = await app.inject({
+      method: 'POST',
+      url: `/api/chat/sessions/${sid}/messages`,
+      headers: auth(tokA),
+      payload: { content: 'x', image_ids: four },
+    });
+    expect(r3.statusCode).toBe(400); // schema max(3) → invalid_request
+    expect(r3.json()).toEqual({ error: 'invalid_request' });
+    const listed = await app.inject({ method: 'GET', url: `/api/chat/sessions/${sid}`, headers: auth(tokA) });
+    expect(listed.json().messages).toHaveLength(0); // 校验失败不落行
   });
 
   it('agent 回复（chat_reply 服务层模拟）→ 轮询可见 agent 消息且用户行 replied', async () => {

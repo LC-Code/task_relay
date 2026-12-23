@@ -1,9 +1,10 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type Database from 'better-sqlite3';
-import { CHAT_MESSAGE_CAP, CHAT_SESSION_CAP, CHAT_TIMEOUT_S } from '@taskrelay/shared';
+import { CHAT_IMAGE_MAX_BYTES, CHAT_MESSAGE_CAP, CHAT_SESSION_CAP, CHAT_TIMEOUT_S } from '@taskrelay/shared';
 import {
   createAgent,
   createProject,
@@ -21,7 +22,9 @@ import {
 import {
   buildChatContextBlock,
   buildChatTurnPrompt,
+  buildSummarizePrompt,
   closeChatSession,
+  collectChatImageIds,
   createChatSessionForUser,
   expireStaleChatTurns,
   findOnlineChatAgent,
@@ -29,9 +32,11 @@ import {
   handleChatFail,
   handleChatReply,
   listChatSessionForUser,
+  parseChatAttachments,
   parseSummaryJson,
   postChatMessageForUser,
   requestChatSummaryForUser,
+  resolveChatImageRefs,
   toChatMessageDTO,
   toChatSessionDTO,
 } from '../src/services/chat-service.js';
@@ -83,6 +88,23 @@ function mkMessage(sessionId: number, role: string, kind: string, content: strin
        VALUES (?, ?, ?, ?, ?, datetime('now', ?))`,
     )
     .run(sessionId, role, kind, content, status, `-${ageSeconds} seconds`);
+  return Number(info.lastInsertRowid);
+}
+
+/** 直接落一条带图消息行（attachments_json 元数据数组；转写/记录块测试用） */
+function mkMessageWithImages(sessionId: number, role: string, content: string, attachments: Array<{ id: number; filename: string; mime_type: string; size: number }>): number {
+  const info = db
+    .prepare("INSERT INTO chat_messages (chat_session_id, role, kind, content, status, attachments_json) VALUES (?, ?, 'message', ?, 'replied', ?)")
+    .run(sessionId, role, content, JSON.stringify(attachments));
+  return Number(info.lastInsertRowid);
+}
+
+/** 直接落一行 uploads（预上传图片；聊天引用/完整转存测试用。sha256 随机防 UNIQUE 冲突） */
+function mkUpload(userId: number, filename: string, mimeType: string, size: number): number {
+  const sha = createHash('sha256').update(`${filename}:${size}:${Math.random()}`).digest('hex');
+  const info = db
+    .prepare('INSERT INTO uploads (user_id, filename, mime_type, size, storage_path, sha256) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(userId, filename, mimeType, size, `uploads/${userId}/${sha}.png`, sha);
   return Number(info.lastInsertRowid);
 }
 
@@ -206,6 +228,67 @@ describe('postChatMessageForUser', () => {
     for (let i = existing; i < CHAT_MESSAGE_CAP; i += 1) stmt.run(sid);
     expect(postChatMessageForUser(db, u.id, sid, '溢出', agent.id)).toEqual({ ok: false, code: 'message_cap' });
   });
+
+  it('带图消息：attachments_json 落库 + 帧 images 元数据 + prompt【附带图片】说明 + 角色块 SVG 线框引导', () => {
+    const { u, p, agent } = stack();
+    const sid = mkSession(u.id, p.id);
+    const up = mkUpload(u.id, 'shot.png', 'image/png', 1024);
+    const res = postChatMessageForUser(db, u.id, sid, '照这个做', agent.id, [up, up]); // 去重
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.message.role).toBe('user');
+    expect(parseChatAttachments(res.message.attachments_json)).toEqual([{ id: up, filename: 'shot.png', mime_type: 'image/png', size: 1024 }]);
+    const frame = res.dispatch.frame;
+    expect(frame.images).toEqual([{ id: up, filename: 'shot.png', mime_type: 'image/png', size: 1024 }]);
+    const prompt = String(frame.prompt);
+    expect(prompt).toContain('【附带图片】');
+    expect(prompt).toContain('shot.png');
+    expect(prompt).toContain('1 张图片');
+    expect(prompt).toContain('```svg'); // 角色块线框图引导
+    expect(prompt).toContain('照这个做');
+  });
+
+  it('无图消息：帧不含 images 键、prompt 无【附带图片】；纯图消息（content 空）合法落库', () => {
+    const { u, p, agent } = stack();
+    const sid = mkSession(u.id, p.id);
+    const plain = postChatMessageForUser(db, u.id, sid, '纯文本', agent.id);
+    expect(plain.ok && plain.dispatch.frame.images).toBeUndefined();
+    expect(plain.ok && String(plain.dispatch.frame.prompt)).not.toContain('【附带图片】');
+    db.prepare("UPDATE chat_messages SET status = 'replied' WHERE chat_session_id = ?").run(sid);
+    const up = mkUpload(u.id, 'only.png', 'image/png', 5);
+    const imgOnly = postChatMessageForUser(db, u.id, sid, '', agent.id, [up]);
+    expect(imgOnly.ok).toBe(true);
+    if (!imgOnly.ok) return;
+    expect(imgOnly.message.content).toBe('');
+    expect(imgOnly.dispatch.frame.images).toHaveLength(1);
+    expect(String(imgOnly.dispatch.frame.prompt)).toContain('only.png');
+  });
+
+  it('带图校验失败前置：他人上传/超限 → 错误码且消息不落库（防半途失败）', () => {
+    const { u, other, p, agent } = stack();
+    const sid = mkSession(u.id, p.id);
+    const otherUp = mkUpload(other.id, 'o.png', 'image/png', 10);
+    expect(postChatMessageForUser(db, u.id, sid, 'x', agent.id, [otherUp])).toEqual({ ok: false, code: 'upload_not_found' });
+    const big = mkUpload(u.id, 'big.png', 'image/png', CHAT_IMAGE_MAX_BYTES + 1);
+    expect(postChatMessageForUser(db, u.id, sid, 'x', agent.id, [big])).toEqual({ ok: false, code: 'image_too_large' });
+    expect((db.prepare('SELECT COUNT(*) AS n FROM chat_messages WHERE chat_session_id = ?').get(sid) as { n: number }).n).toBe(0);
+  });
+
+  it('resume 轮带图：prompt = 【附带图片】说明 + 裸消息（无角色块，帧仍带 images）', () => {
+    const { u, p, agent } = stack();
+    const sid = mkSession(u.id, p.id);
+    db.prepare('UPDATE chat_sessions SET session_id = ? WHERE id = ?').run('cli-sess-1', sid);
+    const up = mkUpload(u.id, 'a.png', 'image/png', 5);
+    const res = postChatMessageForUser(db, u.id, sid, '第二问', agent.id, [up]);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const prompt = String(res.dispatch.frame.prompt);
+    expect(prompt).toContain('【附带图片】');
+    expect(prompt).toContain('第二问');
+    expect(prompt).not.toContain('【需求沟通 · 平台自动追加】');
+    expect(res.dispatch.frame.session_id).toBe('cli-sess-1');
+    expect(res.dispatch.frame.images).toHaveLength(1);
+  });
 });
 
 describe('requestChatSummaryForUser', () => {
@@ -239,6 +322,16 @@ describe('requestChatSummaryForUser', () => {
     mkMessage(sid, 'user', 'message', 'q');
     postChatMessageForUser(db, u.id, sid, 'q2', agent.id);
     expect(requestChatSummaryForUser(db, u.id, sid, agent.id)).toEqual({ ok: false, code: 'turn_in_progress' });
+  });
+
+  it('总结转写：带图消息注记文件名（buildSummarizePrompt 直测——纯图消息不为空行）', () => {
+    const { u, p } = stack();
+    const sid = mkSession(u.id, p.id);
+    mkMessageWithImages(sid, 'user', '照这个布局', [{ id: 4, filename: 'layout.png', mime_type: 'image/png', size: 8 }]);
+    mkMessageWithImages(sid, 'user', '', [{ id: 5, filename: 'only.png', mime_type: 'image/png', size: 8 }]);
+    const prompt = buildSummarizePrompt(db, db.prepare('SELECT * FROM chat_sessions WHERE id = ?').get(sid) as never);
+    expect(prompt).toContain('[用户] 照这个布局 （附图片：layout.png）');
+    expect(prompt).toContain('[用户] （附图片：only.png）');
   });
 });
 
@@ -444,7 +537,7 @@ describe('DTO 映射', () => {
     expect(toChatSessionDTO(getChatSessionRow(db, sid, u.id)!).summary).toBeNull();
   });
 
-  it('toChatMessageDTO：字段直映射', () => {
+  it('toChatMessageDTO：字段直映射（无图 attachments=[]）；attachments_json 解析为元数据数组', () => {
     const { u, p } = stack();
     const sid = mkSession(u.id, p.id);
     const id = mkMessage(sid, 'user', 'message', 'hi');
@@ -456,8 +549,61 @@ describe('DTO 映射', () => {
       content: 'hi',
       status: 'replied',
       error: null,
+      attachments: [],
       created_at: (row as { created_at: string }).created_at,
     });
+    const withImg = mkMessageWithImages(sid, 'user', '照这个做', [{ id: 3, filename: 'a.png', mime_type: 'image/png', size: 9 }]);
+    const row2 = db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(withImg)!;
+    expect(toChatMessageDTO(row2 as never).attachments).toEqual([{ id: 3, filename: 'a.png', mime_type: 'image/png', size: 9 }]);
+  });
+
+  it('parseChatAttachments：坏 JSON/非数组/元素形状不合 → 丢弃（读取路径不 500）', () => {
+    expect(parseChatAttachments(null)).toEqual([]);
+    expect(parseChatAttachments('{bad')).toEqual([]);
+    expect(parseChatAttachments('{"a":1}')).toEqual([]);
+    expect(parseChatAttachments('[null, 3, "x"]')).toEqual([]);
+    expect(parseChatAttachments('[{"id":"3","filename":"a"}]')).toEqual([]);
+    expect(parseChatAttachments('[{"id":3,"filename":"a.png","mime_type":"image/png","size":1}]')).toEqual([
+      { id: 3, filename: 'a.png', mime_type: 'image/png', size: 1 },
+    ]);
+  });
+});
+
+describe('resolveChatImageRefs / collectChatImageIds（聊天图片引用）', () => {
+  it('归属校验：他人上传 → upload_not_found；去重后元数据与 uploads 行同源', () => {
+    const { u, other } = stack();
+    const up = mkUpload(u.id, 'mine.png', 'image/png', 100);
+    const otherUp = mkUpload(other.id, 'theirs.png', 'image/png', 100);
+    expect(resolveChatImageRefs(db, u.id, [otherUp])).toEqual({ ok: false, code: 'upload_not_found' });
+    expect(resolveChatImageRefs(db, u.id, [999999])).toEqual({ ok: false, code: 'upload_not_found' });
+    expect(resolveChatImageRefs(db, u.id, [up, up])).toEqual({ ok: true, attachments: [{ id: up, filename: 'mine.png', mime_type: 'image/png', size: 100 }] });
+    expect(resolveChatImageRefs(db, u.id, [])).toEqual({ ok: true, attachments: [] });
+  });
+
+  it('大小/张数上限：单张 >5MB → image_too_large；去重后 >3 张 → image_too_large', () => {
+    const { u } = stack();
+    const big = mkUpload(u.id, 'big.png', 'image/png', CHAT_IMAGE_MAX_BYTES + 1);
+    expect(resolveChatImageRefs(db, u.id, [big])).toEqual({ ok: false, code: 'image_too_large' });
+    const exact = mkUpload(u.id, 'exact.png', 'image/png', CHAT_IMAGE_MAX_BYTES);
+    expect(resolveChatImageRefs(db, u.id, [exact]).ok).toBe(true);
+    const ids = [1, 2, 3, 4].map((i) => mkUpload(u.id, `a${i}.png`, 'image/png', 1));
+    expect(resolveChatImageRefs(db, u.id, ids)).toEqual({ ok: false, code: 'image_too_large' });
+  });
+
+  it('collectChatImageIds：消息序去重收集；超上限截断（与任务 image_ids max=20 对齐）', () => {
+    const { u, p } = stack();
+    const sid = mkSession(u.id, p.id);
+    mkMessageWithImages(sid, 'user', '', [
+      { id: 11, filename: 'a.png', mime_type: 'image/png', size: 1 },
+      { id: 12, filename: 'b.png', mime_type: 'image/png', size: 1 },
+    ]);
+    mkMessage(sid, 'user', 'message', '无图消息');
+    mkMessageWithImages(sid, 'user', '', [{ id: 11, filename: 'a.png', mime_type: 'image/png', size: 1 }]); // 重复 id
+    expect(collectChatImageIds(db, sid)).toEqual([11, 12]);
+    const many = Array.from({ length: 25 }, (_, i) => 100 + i);
+    mkMessageWithImages(sid, 'user', '', many.map((id) => ({ id, filename: `x${id}.png`, mime_type: 'image/png', size: 1 })));
+    expect(collectChatImageIds(db, sid)).toHaveLength(20);
+    expect(collectChatImageIds(db, 99999)).toEqual([]);
   });
 });
 
@@ -525,6 +671,48 @@ describe('createTaskForUser × 聊天会话集成', () => {
     // 无聊天任务不含该块
     const plain = createTaskForUser(db, u.id, { project_id: p.id, title: 'plain' });
     if (plain.ok) expect(buildAssignPrompt(db, plain.task)).not.toContain('【需求沟通记录');
+  });
+
+  it('完整转存：会话引用图片随建任务转写为 screenshot 附件（uploads 行删除）；沟通记录块注记文件名', () => {
+    const { u, p } = stack();
+    const sid = mkSession(u.id, p.id);
+    const chatUp = mkUpload(u.id, 'ref.png', 'image/png', 100);
+    const dialogUp = mkUpload(u.id, 'extra.jpg', 'image/jpeg', 200);
+    mkMessageWithImages(sid, 'user', '', [{ id: chatUp, filename: 'ref.png', mime_type: 'image/png', size: 100 }]);
+    mkMessage(sid, 'agent', 'message', '明白，按参考图实现');
+    const res = createTaskForUser(db, u.id, { project_id: p.id, title: '照做', chat_session_id: sid, image_ids: [dialogUp] });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const arts = db.prepare('SELECT * FROM artifacts WHERE task_id = ? ORDER BY id ASC').all(res.task.id) as Array<{
+      kind: string;
+      filename: string;
+      mime_type: string;
+    }>;
+    // 显式 image_ids 在前、聊天引用在后；均转写为 screenshot 附件（dispatchNext 图片通道可见）
+    expect(arts.map((a) => a.filename)).toEqual(['extra.jpg', 'ref.png']);
+    expect(arts.every((a) => a.kind === 'screenshot' && a.mime_type.startsWith('image/'))).toBe(true);
+    // 转写后 uploads 行删除（释放 50 张 pending 配额）
+    expect((db.prepare('SELECT COUNT(*) AS n FROM uploads WHERE user_id = ?').get(u.id) as { n: number }).n).toBe(0);
+    // 沟通记录块：纯图消息注记文件名（不为空行）
+    const prompt = buildAssignPrompt(db, res.task);
+    expect(prompt).toContain('- [用户] （附图片：ref.png）');
+    expect(prompt).toContain('- [Agent] 明白，按参考图实现');
+  });
+
+  it('完整转存上限：会话引用超 20 张截断（与任务 image_ids schema max 对齐）', () => {
+    const { u, p } = stack();
+    const sid = mkSession(u.id, p.id);
+    const ups = Array.from({ length: 25 }, (_, i) => mkUpload(u.id, `img${i}.png`, 'image/png', 10));
+    mkMessageWithImages(
+      sid,
+      'user',
+      '',
+      ups.map((id, i) => ({ id, filename: `img${i}.png`, mime_type: 'image/png', size: 10 })),
+    );
+    const res = createTaskForUser(db, u.id, { project_id: p.id, title: '多图', chat_session_id: sid });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect((db.prepare('SELECT COUNT(*) AS n FROM artifacts WHERE task_id = ?').get(res.task.id) as { n: number }).n).toBe(20);
   });
 
   it('聊天会话不存在/他人 → chat_session_not_found（任务不建）', () => {

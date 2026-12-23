@@ -143,7 +143,16 @@ describe('用户推送判别联合', () => {
   });
 
   it('chat.event：落库消息行载荷可解析；缺消息/非法 role/多余键拒绝（P1 第 8 帧）', () => {
-    const message = { id: 9, role: 'agent', kind: 'message', content: '回复', status: 'replied', error: null, created_at: '2026-12-22 08:00:00' };
+    const message = {
+      id: 9,
+      role: 'agent',
+      kind: 'message',
+      content: '回复',
+      status: 'replied',
+      error: null,
+      attachments: [],
+      created_at: '2026-12-22 08:00:00',
+    };
     expect(USER_PUSH.safeParse({ type: 'chat.event', session_id: 3, message }).success).toBe(true);
     expect(USER_PUSH.safeParse({ type: 'chat.event', session_id: 3, message: { ...message, kind: 'summary', role: 'system' } }).success).toBe(true);
     expect(USER_PUSH.safeParse({ type: 'chat.event', session_id: 3, message: { ...message, status: 'failed', error: 'timeout' } }).success).toBe(true);

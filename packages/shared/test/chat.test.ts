@@ -51,6 +51,22 @@ describe('聊天 WS 帧（chat_assign 下行 / chat_reply+chat_fail 上行）', 
     expect(ChatAssignSchema.safeParse({ ...assignMinimal, junk: 1 }).success).toBe(false);
   });
 
+  it('chat_assign images：可选图片元数据（≤3 张，仅元数据不内联内容——绕开 1MB WS 帧上限）', () => {
+    const images = [{ id: 1, filename: 'a.png', mime_type: 'image/png', size: 123 }];
+    expect(ChatAssignSchema.safeParse({ ...assignMinimal, images }).success).toBe(true);
+    expect(ChatAssignSchema.safeParse({ ...assignMinimal, images: [] }).success).toBe(true);
+    expect(
+      ChatAssignSchema.safeParse({
+        ...assignMinimal,
+        images: [1, 2, 3, 4].map((id) => ({ id, filename: 'a.png', mime_type: 'image/png', size: 1 })),
+      }).success,
+    ).toBe(false);
+    expect(ChatAssignSchema.safeParse({ ...assignMinimal, images: [{ id: 1, filename: 'a.png', data: 'base64…' }] }).success).toBe(false);
+    expect(ChatAssignSchema.safeParse({ ...assignMinimal, images: [{ id: 0, filename: 'a.png', mime_type: 'image/png', size: 1 }] }).success).toBe(
+      false,
+    );
+  });
+
   it('chat_reply 边界：session_id/result 必填非空、result ≤TEXT_MAX、cost_usd/num_turns 可选', () => {
     expect(ChatReplySchema.safeParse({ ...replyMinimal, result: '' }).success).toBe(false);
     expect(ChatReplySchema.safeParse({ ...replyMinimal, session_id: '' }).success).toBe(false);
@@ -96,11 +112,18 @@ describe('聊天 REST DTO', () => {
     expect(CreateChatSessionRequestSchema.safeParse({ project_id: 1 }).success).toBe(true);
   });
 
-  it('ChatMessagePost：content 1..CHAT_TEXT_MAX', () => {
+  it('ChatMessagePost：content ≤CHAT_TEXT_MAX（空文本 schema 层放行——纯图消息合法，路由层组合校验）；image_ids 可选 ≤3 正整数', () => {
     expect(ChatMessagePostSchema.safeParse({ content: 'a' }).success).toBe(true);
-    expect(ChatMessagePostSchema.safeParse({ content: '' }).success).toBe(false);
+    expect(ChatMessagePostSchema.safeParse({ content: '' }).success).toBe(true);
     expect(ChatMessagePostSchema.safeParse({ content: 'a'.repeat(CHAT_TEXT_MAX + 1) }).success).toBe(false);
     expect(ChatMessagePostSchema.safeParse({ content: 'a'.repeat(CHAT_TEXT_MAX) }).success).toBe(true);
+    expect(ChatMessagePostSchema.safeParse({ content: 'a', image_ids: [1, 2, 3] }).success).toBe(true);
+    expect(ChatMessagePostSchema.safeParse({ content: '', image_ids: [1] }).success).toBe(true);
+    expect(ChatMessagePostSchema.safeParse({ content: 'a', image_ids: [1, 2, 3, 4] }).success).toBe(false);
+    expect(ChatMessagePostSchema.safeParse({ content: 'a', image_ids: [0] }).success).toBe(false);
+    expect(ChatMessagePostSchema.safeParse({ content: 'a', image_ids: [-1] }).success).toBe(false);
+    expect(ChatMessagePostSchema.safeParse({ content: 'a', image_ids: 'x' }).success).toBe(false);
+    expect(ChatMessagePostSchema.safeParse({ content: 'a', junk: 1 }).success).toBe(false);
   });
 
   it('ChatSummary：title 1..TITLE_MAX、description ≤TEXT_MAX、多余键拒绝', () => {
@@ -126,11 +149,32 @@ describe('聊天 REST DTO', () => {
     expect(
       ChatSessionSchema.safeParse({ ...session, summary: { title: 't', description: 'd' }, session_id: 'sid' }).success,
     ).toBe(true);
-    const msg = { id: 5, role: 'user', kind: 'message', content: 'hi', status: 'pending', error: null, created_at: 'x' };
+    const msg = {
+      id: 5,
+      role: 'user',
+      kind: 'message',
+      content: 'hi',
+      status: 'pending',
+      error: null,
+      attachments: [],
+      created_at: 'x',
+    };
     expect(ChatMessageSchema.safeParse(msg).success).toBe(true);
     expect(ChatMessageSchema.safeParse({ ...msg, role: 'bot' }).success).toBe(false);
     expect(ChatMessageSchema.safeParse({ ...msg, kind: 'memo' }).success).toBe(false);
     expect(ChatMessageSchema.safeParse({ ...msg, status: 'waiting' }).success).toBe(false);
+    // attachments：图片附件元数据数组（缺省拒收——hub 恒填充；元素形状钉死）
+    expect(
+      ChatMessageSchema.safeParse({
+        ...msg,
+        attachments: [{ id: 1, filename: 'a.png', mime_type: 'image/png', size: 123 }],
+      }).success,
+    ).toBe(true);
+    expect(ChatMessageSchema.safeParse({ ...msg, attachments: [{ id: 0, filename: 'a.png', mime_type: 'image/png', size: 1 }] }).success).toBe(false);
+    expect(
+      ChatMessageSchema.safeParse({ ...msg, attachments: [{ id: 1, filename: 'a.png', mime_type: 'image/png', size: -1 }] }).success,
+    ).toBe(false);
+    expect(ChatMessageSchema.safeParse({ ...msg, attachments: [{ id: 1, filename: 'a.png', junk: 1 }] }).success).toBe(false);
     expect(
       ChatSessionResponseSchema.safeParse({ session, messages: [msg], last_id: 5 }).success,
     ).toBe(true);

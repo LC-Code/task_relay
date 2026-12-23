@@ -114,6 +114,11 @@ export type ChatFailReason = (typeof CHAT_FAIL_REASONS)[number];
 
 /** 单条聊天消息内容上限 */
 export const CHAT_TEXT_MAX = 10_000;
+/** 单条聊天消息图片附件上限（超限 400；图片经 POST /api/uploads 预上传后以 image_ids 引用） */
+export const CHAT_IMAGE_MAX_PER_MSG = 3;
+/** 聊天图片单张大小上限（字节；引用时校验 uploads.size，超限 400 image_too_large。
+ *  上传端点本身沿用 LIMITS.ATTACHMENT_MAX_BYTES=20MB 通用上限，聊天语义在引用处收紧） */
+export const CHAT_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 /** 聊天回合 Agent 执行超时（秒，chat_assign.timeout_s 下发）；Hub 懒过期宽限 = 该值 + 60s */
 export const CHAT_TIMEOUT_S = 300;
 /** 每用户活跃聊天会话上限（防孤儿会话堆积） */
