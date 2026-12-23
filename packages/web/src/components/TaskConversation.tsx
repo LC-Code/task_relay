@@ -1,20 +1,29 @@
 import { useEffect, useMemo, useState, type ReactElement } from 'react';
 import { Icon } from './Icon';
 import { isInlineArtifact } from './ArtifactsGallery';
+import { DiffCommitsPanel, parseDiffFiles } from './DiffCommitsPanel';
 import { ImageLightbox, type LightboxImage } from './ImageLightbox';
-import { formatDateTime, parseDbTimestamp } from '../format';
+import { Markdown } from './Markdown';
+import { formatDateTime, parseDbTimestamp, parseJsonSafe } from '../format';
 import { summarizeProgress, type ProgressGroup } from './progress';
 import { MessageBubble } from './MessageThread';
 import { ProgressBubble } from './EventsPanel';
 import type { ApiClient } from '../api/client';
-import type { Artifact, Message } from '../api/types';
+import type { Artifact, Message, Task } from '../api/types';
 import type { NormalizedTaskEvent } from '../ws/useTaskEvents';
 
+/** 结果摘要超过该长度折叠为可展开块（沿用原成果区阈值） */
+const RESULT_COLLAPSE_LEN = 300;
+/** 首条任务消息（用户气泡）超过该行数折叠，提供「展开全文」 */
+const PROMPT_COLLAPSE_LINES = 10;
+
 export interface TaskConversationProps {
+  /** 任务本体：首条任务消息（description + 参考图附图）与末条结果消息（summary/error/diff/commits）数据源 */
+  task: Task;
   messages: Message[];
   /** 归一化实时事件流（REST 初始 + WS 增量；useTaskEvents 产出） */
   events: NormalizedTaskEvent[];
-  /** 用户参考图（kind=screenshot 内联图）：作为我方气泡进入对话首位 */
+  /** 用户参考图（kind=screenshot 内联图）：作首条任务消息气泡的附图 */
   referenceImages: Artifact[];
   /** 效果图（kind=effect 内联图）：作为 Agent 气泡按回传时间进入对话流执行末期 */
   effectImages: Artifact[];
@@ -30,15 +39,16 @@ export interface TaskConversationProps {
 }
 
 /**
- * 对话流条目：参考图（我方）/ 效果图（Agent）/ 任务消息（按 author_type 定角色）/
- * 实时进度分组（Agent 角色气泡）。at = 排序时间戳（ms）；构建顺序 = 参考图 → 消息 → 进度组，
- * 稳定排序后同刻保持该插入序。效果图按 artifact.created_at 时间序自然落在执行末期
- * ——「Agent 交付成果图」的语义位置。
+ * 对话流条目（详情页全对话化）：首条任务消息（我）/ 效果图（Agent）/ 任务消息（按 author_type 定角色）/
+ * 实时进度分组（Agent 角色气泡）/ 末条结果消息（Agent 收尾）。at = 排序时间戳（ms）；
+ * 构建顺序 = 任务消息 → 效果图 → 消息 → 进度组 → 结果消息，稳定排序后同刻保持该插入序。
  */
 export type ConversationItem =
+  | { kind: 'prompt'; at: number }
   | { kind: 'image'; at: number; artifact: Artifact; author: 'user' | 'agent' }
   | { kind: 'message'; at: number; message: Message }
-  | { kind: 'progress'; at: number; group: ProgressGroup };
+  | { kind: 'progress'; at: number; group: ProgressGroup }
+  | { kind: 'result'; at: number };
 
 /**
  * 时间戳 → ms 排序键（parseDbTimestamp 口径：REST 落库的无时区标记 UTC 串按 UTC 解析、
@@ -50,8 +60,19 @@ function timeOf(iso: string | null | undefined): number {
   return Number.isNaN(t) ? Number.POSITIVE_INFINITY : t;
 }
 
-/** 合并参考图/消息/进度分组为按时间序的对话流（稳定排序：同刻按 图→消息→进度 插入序） */
+/** 末条结果消息是否成立：摘要 / 失败错误 / diff / 提交记录任一存在 */
+function taskOutcomeExists(task: Task): boolean {
+  const commits = parseJsonSafe<unknown[]>(task.commits_json, []);
+  return Boolean(task.result_summary || task.error || task.diff_snapshot) || (Array.isArray(commits) && commits.length > 0);
+}
+
+/**
+ * 合并任务消息/效果图/消息/进度分组为按时间序的对话流（稳定排序：同刻按 任务消息→图→消息→进度→结果 插入序）。
+ * 首条任务消息 = task.description（用户原文）+ 参考图附图，created_at 缺失时 -∞ 抢占流首；
+ * 末条结果消息 = summary/error/diff/commits，finished_at 缺失时 +∞ 沉底收尾。
+ */
 export function buildConversationItems(
+  task: Task,
   messages: Message[],
   events: NormalizedTaskEvent[],
   referenceImages: Artifact[],
@@ -60,24 +81,135 @@ export function buildConversationItems(
   const groups = summarizeProgress(events).groups;
   // 分组 seq = 组内首个事件的 seq → 取该事件时间作为分组排序键
   const atOfSeq = new Map(events.map((e) => [e.seq, timeOf(e.createdAt)]));
+  const promptAt = parseDbTimestamp(task.created_at);
   const items: ConversationItem[] = [
-    ...referenceImages.map((a): ConversationItem => ({ kind: 'image', at: timeOf(a.created_at), artifact: a, author: 'user' })),
+    ...(task.description || referenceImages.length > 0
+      ? [{ kind: 'prompt' as const, at: Number.isNaN(promptAt) ? Number.NEGATIVE_INFINITY : promptAt }]
+      : []),
     ...effectImages.map((a): ConversationItem => ({ kind: 'image', at: timeOf(a.created_at), artifact: a, author: 'agent' })),
     ...messages.map((m): ConversationItem => ({ kind: 'message', at: timeOf(m.created_at), message: m })),
     ...groups.map((g): ConversationItem => ({ kind: 'progress', at: atOfSeq.get(g.seq) ?? Number.POSITIVE_INFINITY, group: g })),
+    ...(taskOutcomeExists(task) ? [{ kind: 'result' as const, at: timeOf(task.finished_at) }] : []),
   ];
   return items.sort((a, b) => a.at - b.at);
 }
 
+/** 首条任务消息（用户气泡）：任务描述原文保留换行（纯文本，不接 Markdown——用户随手写的 #/- 不意外渲染），
+ *  超 PROMPT_COLLAPSE_LINES 行折叠并提供「展开全文」；参考图作气泡附图（点击灯箱放大）。 */
+function TaskPromptBubble({
+  task,
+  images,
+  imgUrls,
+  onImageClick,
+}: {
+  task: Task;
+  images: Artifact[];
+  imgUrls: Record<number, string>;
+  onImageClick: (artifact: Artifact) => void;
+}): ReactElement {
+  const [expanded, setExpanded] = useState(false);
+  const lines = task.description ? task.description.split('\n') : [];
+  const overLimit = lines.length > PROMPT_COLLAPSE_LINES;
+  const visibleText = overLimit && !expanded ? lines.slice(0, PROMPT_COLLAPSE_LINES).join('\n') : (task.description ?? '');
+  return (
+    <div className="msg msg-user kind-task-prompt" data-testid="msg-task-prompt" data-author="user">
+      <div className="msg-head">
+        <span className="msg-author">我</span>
+        <span className="msg-time">{formatDateTime(task.created_at)}</span>
+      </div>
+      {task.description ? <div className="msg-content msg-prompt-text">{visibleText}</div> : null}
+      {overLimit ? (
+        <button type="button" className="msg-expand" data-testid="prompt-expand" onClick={() => setExpanded((v) => !v)}>
+          {expanded ? '收起' : `展开全文（共 ${lines.length} 行）`}
+        </button>
+      ) : null}
+      {images.length > 0 ? (
+        <div className="msg-attachments">
+          {images.map((a) => (
+            <span key={a.id} data-testid={`prompt-img-${a.id}`}>
+              {imgUrls[a.id] !== undefined ? (
+                <button
+                  type="button"
+                  className="conv-img-btn"
+                  aria-label={`放大查看 ${a.filename}`}
+                  onClick={() => onImageClick(a)}
+                >
+                  <img
+                    className="conv-img"
+                    role="img"
+                    data-testid={`artifact-img-${a.id}`}
+                    src={imgUrls[a.id]}
+                    alt={a.filename}
+                  />
+                </button>
+              ) : (
+                <span className="hint">预览加载中…</span>
+              )}
+            </span>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** 末条结果消息（Agent 气泡收尾）：失败任务 error 红色错误块 + 结果摘要（Markdown，
+ *  超 RESULT_COLLAPSE_LEN 字折叠）+ 变更/提交记录折叠卡（点开查看 DiffCommitsPanel）。 */
+function TaskResultBubble({ task }: { task: Task }): ReactElement {
+  const commits = parseJsonSafe<Array<{ sha: string; message: string }>>(task.commits_json, []);
+  const commitList = Array.isArray(commits) ? commits : [];
+  const fileCount = task.diff_snapshot ? parseDiffFiles(task.diff_snapshot).length : 0;
+  const hasDiff = Boolean(task.diff_snapshot);
+  const hasCommits = commitList.length > 0;
+  const counts = [
+    ...(fileCount > 0 ? [`${fileCount} 文件`] : []),
+    ...(hasCommits ? [`${commitList.length} 提交`] : []),
+  ].join(' · ');
+  return (
+    <div
+      className={`msg msg-agent kind-result${task.error ? ' msg-result-error' : ''}`}
+      data-testid="msg-result"
+      data-author="agent"
+    >
+      <div className="msg-head">
+        <span className="msg-author">Agent</span>
+        {task.finished_at ? <span className="msg-time">{formatDateTime(task.finished_at)}</span> : null}
+      </div>
+      {task.error ? (
+        <div className="msg-error" data-testid="result-error">
+          错误：{task.error}
+        </div>
+      ) : null}
+      {task.result_summary ? (
+        task.result_summary.length > RESULT_COLLAPSE_LEN ? (
+          <details className="result-summary" data-testid="result-summary">
+            <summary>结果摘要（展开查看全文）</summary>
+            {/* 结果摘要经共享 Markdown 组件渲染（XSS 安全：raw HTML 丢弃/链接限 http(s)/图片不渲染） */}
+            <Markdown content={task.result_summary} className="result-summary-md" />
+          </details>
+        ) : (
+          <Markdown content={task.result_summary} className="result-summary-md" testId="result-summary" />
+        )
+      ) : null}
+      {hasDiff || hasCommits ? (
+        <details className="result-diff-card" data-testid="result-diff-card">
+          <summary>变更与提交{counts ? `（${counts}）` : ''}</summary>
+          <DiffCommitsPanel task={task} />
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
 /**
- * 任务对话流（T-45）：两个对话角色（我=右侧 / Agent=左侧 / 系统注记=居中）——
- * 用户参考图、任务消息、实时进度（text 叙述 / 连续工具调用合并组 / 状态注记）按时间序合并为
- * 「发送消息」形态的气泡流，写入框固定在对话底部（终止态移除）；progress-stats 统计行保留。
- * 效果图消息化（T-58 重构）：Agent 可视化验收回传图作为 Agent 气泡进入对话流（灯箱放大），
- * 页面不再单独渲染效果图 gallery。
+ * 任务对话流（T-45 起进度并入对话；详情页全对话化后为页面主体唯一动线）——
+ * 两个对话角色（我=右侧 / Agent=左侧 / 系统注记=居中），一场完整对话：
+ * 首条任务消息（我，描述+参考图）→ 实时进度/消息/效果图 → 末条结果消息（Agent，摘要+错误+变更卡）。
+ * 写入框固定在对话底部（终止态移除）；progress-stats 统计行保留。
  * 气泡原语复用 MessageBubble / ProgressBubble（与独立区块形态共用渲染）。
  */
 export function TaskConversation({
+  task,
   messages,
   events,
   referenceImages,
@@ -92,15 +224,15 @@ export function TaskConversation({
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [imgUrls, setImgUrls] = useState<Record<number, string>>({});
-  /** 对话图灯箱：index 指向 lightboxImages（参考图在前、效果图在后） */
+  /** 对话图灯箱：index 指向 lightboxImages（首条消息附图在前、效果图在后） */
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const view = useMemo(() => summarizeProgress(events), [events]);
   const items = useMemo(
-    () => buildConversationItems(messages, events, referenceImages, effectImages),
-    [messages, events, referenceImages, effectImages],
+    () => buildConversationItems(task, messages, events, referenceImages, effectImages),
+    [task, messages, events, referenceImages, effectImages],
   );
 
-  // 对话图预览（参考图 + 效果图）：认证取回 blob → objectURL（与附件画廊同机制；下载端点需 Authorization 头）
+  // 对话图预览（首条消息附图 + 效果图）：认证取回 blob → objectURL（与附件画廊同机制；下载端点需 Authorization 头）
   const conversationImages = useMemo(() => [...referenceImages, ...effectImages], [referenceImages, effectImages]);
   useEffect(() => {
     let cancelled = false;
@@ -120,10 +252,15 @@ export function TaskConversation({
     };
   }, [conversationImages, client, imgUrls]);
 
-  // 灯箱可导航序列 = 已加载预览的对话图（参考图在前、效果图在后，与打开位置一致）
+  // 灯箱可导航序列 = 已加载预览的对话图（附图在前、效果图在后，与打开位置一致）
   const lightboxImages: LightboxImage[] = conversationImages
     .filter((a) => imgUrls[a.id] !== undefined)
     .map((a) => ({ id: a.id, url: imgUrls[a.id] as string, alt: a.filename }));
+
+  const openLightbox = (a: Artifact): void => {
+    const idx = lightboxImages.findIndex((im) => im.id === a.id);
+    setLightboxIndex(idx >= 0 ? idx : null);
+  };
 
   const send = async (): Promise<void> => {
     const content = draft.trim();
@@ -143,8 +280,8 @@ export function TaskConversation({
       <h3>对话</h3>
       {/* 分区说明（T-40/T-45）：对话流内容与读法 */}
       <p className="field-hint">
-        我与 Agent 的实时对话：执行进度按时间序以消息形式进入对话；执行期间可发消息向 Agent 补充指令；Agent
-        提问时点选选项或在下方输入框答复；效果图在执行末期以 Agent 消息回传
+        这场对话即任务全程：任务内容为首条消息，执行进度与效果图按时间序跟进，结果与变更为末条 Agent
+        消息；执行期间可发消息向 Agent 补充指令；Agent 提问时点选选项或在下方输入框答复
       </p>
       {loading ? <p className="hint">加载进度…</p> : null}
       {error ? <p className="form-error">进度加载失败：{error}</p> : null}
@@ -158,9 +295,22 @@ export function TaskConversation({
       <div className="message-thread" data-testid="message-thread">
         {items.length === 0 ? <p className="empty">暂无消息</p> : null}
         {items.map((it) => {
+          if (it.kind === 'prompt') {
+            return (
+              <TaskPromptBubble
+                key="task-prompt"
+                task={task}
+                images={referenceImages}
+                imgUrls={imgUrls}
+                onImageClick={openLightbox}
+              />
+            );
+          }
+          if (it.kind === 'result') {
+            return <TaskResultBubble key="task-result" task={task} />;
+          }
           if (it.kind === 'image') {
             const a = it.artifact;
-            const idx = lightboxImages.findIndex((im) => im.id === a.id);
             return (
               <div
                 key={`img-${a.id}`}
@@ -177,7 +327,7 @@ export function TaskConversation({
                     type="button"
                     className="conv-img-btn"
                     aria-label={`放大查看 ${a.filename}`}
-                    onClick={() => setLightboxIndex(idx >= 0 ? idx : null)}
+                    onClick={() => openLightbox(a)}
                   >
                     <img
                       className="conv-img"

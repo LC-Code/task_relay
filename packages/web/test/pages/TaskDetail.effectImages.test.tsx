@@ -65,13 +65,15 @@ describe('TaskDetailPage 效果图消息化', () => {
     expect(screen.queryByRole('region', { name: /效果图/ })).toBeNull();
   });
 
-  it('用户参考图（kind=screenshot）进入对话流，其他产物留右栏附件区，不混入对话', async () => {
+  it('用户参考图（kind=screenshot）作首条任务消息附图，其他产物留右栏附件区，不混入对话', async () => {
     const ref = artifact({ id: 311, filename: 'ref.png', kind: 'screenshot', mime_type: 'image/png', created_at: '2026-12-18T07:00:00.000Z' });
     const pdf = artifact({ id: 312, filename: 'report.pdf', kind: 'document', mime_type: 'application/pdf' });
     const effect = artifact({ id: 313, filename: 'ui.png', kind: 'effect', mime_type: 'image/png', created_at: '2026-12-18T09:30:00.000Z' });
     renderDetail([ref, pdf, effect]);
     const convo = await screen.findByRole('region', { name: '对话' });
-    expect(await within(convo).findByAltText('ref.png')).toBeTruthy();
+    const refImg = await within(convo).findByAltText('ref.png');
+    // 参考图 = 首条任务消息（用户气泡）附图，不再是独立图气泡
+    expect(refImg.closest('.msg')).toBe(within(convo).getByTestId('msg-task-prompt'));
     expect(await within(convo).findByAltText('ui.png')).toBeTruthy();
     const aside = screen.getByTestId('detail-aside');
     const attachSection = within(aside).getByRole('region', { name: '附件' });
@@ -80,12 +82,12 @@ describe('TaskDetailPage 效果图消息化', () => {
     expect(within(attachSection).getByTestId('artifact-download-312')).toBeTruthy();
   });
 
-  it('无 effect 产物 → 对话流无 Agent 图气泡（附件区行为不变）', async () => {
+  it('无 effect 产物 → 对话流无独立图气泡，参考图挂在首条任务消息内（附件区行为不变）', async () => {
     renderDetail([artifact({ id: 314, filename: 'ref.png', kind: 'screenshot', mime_type: 'image/png' })]);
     const convo = await screen.findByRole('region', { name: '对话' });
-    expect(await within(convo).findByAltText('ref.png')).toBeTruthy();
-    const imgBubbles = within(convo).getAllByTestId(/msg-img-/);
-    expect(imgBubbles.every((el) => el.getAttribute('data-author') === 'user')).toBe(true);
+    const refImg = await within(convo).findByAltText('ref.png');
+    expect(refImg.closest('.msg')).toBe(within(convo).getByTestId('msg-task-prompt'));
+    expect(within(convo).queryAllByTestId(/msg-img-/)).toHaveLength(0);
     expect(screen.getByRole('region', { name: '附件' })).toBeTruthy();
   });
 });

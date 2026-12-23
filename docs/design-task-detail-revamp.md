@@ -136,3 +136,20 @@
 ## 7. 建任务引用
 
 建任务时 description 可直接写：「按 `docs/design-task-detail-revamp.md` 执行任务详情页阅读体验重构（含 T-58 闭环）」，源任务可挂 T-58。
+
+## 8. 增补：详情页全对话化（T-62，2026-12-24）
+
+> 上述 v2 交付后（commit 840ad0b）的后续收敛：页面主体只剩「一场对话」。
+
+- **首条任务消息（用户气泡）**：`task.description` 原文（用户输入，不含执行纪律块）纯文本渲染
+  （保留换行、不接 Markdown——沿用「用户内容不做格式解释」先例）；超 10 行折叠为前 10 行 +
+  「展开全文（共 N 行）/收起」；创建任务时的参考图（kind=screenshot）作气泡附图（非独立图气泡），
+  点击灯箱放大。描述与参考图均缺 → 不渲染该消息。
+- **末条结果消息（Agent 气泡收尾）**：`result_summary` 沿用共享 Markdown 渲染与 300 字折叠阈值；
+  失败任务 `error` 作红色错误块（气泡红调边框）收尾；`DiffCommitsPanel` 整体收进消息内折叠卡
+  「变更与提交（N 文件 · M 提交）」。摘要/错误/diff/提交全缺 → 不渲染该消息。
+- **移除区块**：原「任务内容」（`task-content`）、「成果」（`result-section`）独立区块及顶部错误横幅
+  `错误：<error>` 全部移除；页头信息带、横向谱系带与右栏（里程碑时间线/信息卡/产物画廊）不动。
+- **结构映射**：`buildConversationItems(task, …)` 新增 `prompt`（`created_at` 缺失 → -∞ 抢占流首）与
+  `result`（`finished_at` 缺失 → +∞ 沉底收尾）两类条目；参考图不再是独立 `image` 条目（仅效果图保留，
+  author=agent）。渲染集中在 `TaskConversation` 内 `TaskPromptBubble` / `TaskResultBubble`。

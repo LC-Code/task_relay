@@ -1,5 +1,6 @@
 /**
- * TaskConversation 单元面：加载态 / 终止态写入框移除 / 空态 / 参考图与效果图气泡角色 /
+ * TaskConversation 单元面：加载态 / 终止态写入框移除 / 空态 / 首条任务消息（描述+参考图附图，
+ * 超长折叠）/ 末条结果消息（摘要 Markdown + 失败错误 + 变更折叠卡）/ 效果图气泡角色 /
  * 对话图灯箱 / agent 消息 Markdown。集成面（与消息交错排序等）见 pages/TaskDetail.conversation.test.tsx。
  */
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -7,12 +8,13 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { TaskConversation, buildConversationItems, type TaskConversationProps } from '../../src/components/TaskConversation';
 import { fakeApi } from '../helpers/fakeApi';
-import { artifact, message } from '../helpers/fixtures';
+import { artifact, message, task as taskFixture } from '../helpers/fixtures';
 
 const client = { fetchArtifact: async () => new Blob([new Uint8Array([1, 2, 3])]) } as unknown as TaskConversationProps['client'];
 
 function renderConversation(over: Partial<TaskConversationProps> = {}) {
   const {
+    task = taskFixture({ description: '示例任务描述', created_at: '2026-12-18T07:00:00.000Z' }),
     messages = [],
     events = [],
     referenceImages = [],
@@ -23,6 +25,7 @@ function renderConversation(over: Partial<TaskConversationProps> = {}) {
   } = over;
   return render(
     <TaskConversation
+      task={task}
       messages={messages}
       events={events}
       referenceImages={referenceImages}
@@ -53,12 +56,143 @@ describe('TaskConversation', () => {
     expect(screen.getByTestId('terminal-hint')).toBeInTheDocument();
   });
 
-  it('参考图以我方角色气泡渲染并取认证 blob 预览', async () => {
-    fakeApi(() => ({ status: 200, body: {} }));
-    renderConversation({ referenceImages: [artifact({ id: 400, kind: 'screenshot', mime_type: 'image/png' })] });
-    const img = await screen.findByTestId('artifact-img-400');
-    expect(img.closest('.msg-user')).not.toBeNull();
-    expect(within(screen.getByTestId('message-thread')).getByTestId('artifact-img-400')).toBeInTheDocument();
+  describe('首条任务消息（用户气泡）', () => {
+    it('任务描述作首条用户消息：保留换行纯文本，不接 Markdown（# 不渲染成标题）', () => {
+      renderConversation({ task: taskFixture({ description: '# 不是标题\n第二行', created_at: '2026-12-18T07:00:00.000Z' }) });
+      const prompt = screen.getByTestId('msg-task-prompt');
+      expect(prompt).toHaveAttribute('data-author', 'user');
+      expect(prompt.classList.contains('msg-user')).toBe(true);
+      expect(prompt.querySelector('h1,h2,h3,h4,h5,h6')).toBeNull();
+      expect(prompt.textContent).toContain('# 不是标题');
+      expect(prompt.textContent).toContain('第二行');
+    });
+
+    it('短描述（≤10 行）直接展示，无折叠按钮', () => {
+      renderConversation({ task: taskFixture({ description: '一二三\n四', created_at: '2026-12-18T07:00:00.000Z' }) });
+      expect(screen.getByTestId('msg-task-prompt').textContent).toContain('四');
+      expect(screen.queryByTestId('prompt-expand')).toBeNull();
+    });
+
+    it('超长描述（>10 行）折叠：默认截断 + 展开全文 → 完整内容 + 收起 → 再折叠', async () => {
+      const user = userEvent.setup();
+      const long = Array.from({ length: 15 }, (_, i) => `第${i + 1}行`).join('\n');
+      renderConversation({ task: taskFixture({ description: long, created_at: '2026-12-18T07:00:00.000Z' }) });
+      const prompt = screen.getByTestId('msg-task-prompt');
+      // 折叠态：仅前 10 行，缺第 15 行
+      expect(prompt.textContent).toContain('第10行');
+      expect(prompt.textContent).not.toContain('第15行');
+      const expand = screen.getByTestId('prompt-expand');
+      expect(expand).toHaveTextContent('展开全文（共 15 行）');
+      await user.click(expand);
+      expect(prompt.textContent).toContain('第15行');
+      // 收起 → 回到折叠态
+      await user.click(screen.getByTestId('prompt-expand'));
+      expect(prompt.textContent).not.toContain('第15行');
+    });
+
+    it('参考图作首条任务消息附图（非独立气泡），点击 → 灯箱放大', async () => {
+      fakeApi(() => ({ status: 200, body: {} }));
+      const user = userEvent.setup();
+      renderConversation({
+        referenceImages: [artifact({ id: 400, kind: 'screenshot', mime_type: 'image/png', filename: 'ref.png', created_at: '2026-12-18T07:00:00.000Z' })],
+      });
+      const img = await screen.findByTestId('artifact-img-400');
+      // 附图在首条任务消息气泡内（用户角色），不再是独立 msg-img 气泡
+      const prompt = screen.getByTestId('msg-task-prompt');
+      expect(img.closest('.msg')).toBe(prompt);
+      expect(screen.queryByTestId('msg-img-400')).toBeNull();
+      await user.click(img);
+      expect(screen.getByTestId('conv-image-lightbox')).toBeInTheDocument();
+    });
+
+    it('无描述且无参考图 → 不渲染首条任务消息', () => {
+      renderConversation({ task: taskFixture({ description: null, created_at: '2026-12-18T07:00:00.000Z' }) });
+      expect(screen.queryByTestId('msg-task-prompt')).toBeNull();
+    });
+  });
+
+  describe('末条结果消息（Agent 气泡收尾）', () => {
+    it('结果摘要以 Agent 气泡收尾：Markdown 渲染 + 变更折叠卡（文件/提交）', async () => {
+      renderConversation({
+        task: taskFixture({
+          status: 'done',
+          description: '任务描述',
+          result_summary: '## 完成\n- 项A',
+          diff_snapshot: 'diff --git a/x.ts b/x.ts\n+line',
+          commits_json: JSON.stringify([{ sha: 'abc1234', message: 'feat: x' }]),
+          created_at: '2026-12-18T07:00:00.000Z',
+          finished_at: '2026-12-18T10:00:00.000Z',
+        }),
+        messages: [message({ id: 500, author_type: 'agent', content: '叙述', created_at: '2026-12-18T08:00:00.000Z' })],
+      });
+      const result = await screen.findByTestId('msg-result');
+      expect(result).toHaveAttribute('data-author', 'agent');
+      expect(result.classList.contains('msg-agent')).toBe(true);
+      // 摘要 Markdown（标题成块级节点；li 范围限定摘要容器——变更卡内也有 li）
+      expect(result.querySelector('h2')?.textContent).toBe('完成');
+      expect(within(within(result).getByTestId('result-summary')).getAllByText('项A')).toHaveLength(1);
+      // 变更折叠卡：默认收起，含 DiffCommitsPanel（文件/提交数据在 DOM）
+      const card = within(result).getByTestId('result-diff-card');
+      expect(card.tagName).toBe('DETAILS');
+      expect(card).toHaveTextContent('变更与提交（1 文件 · 1 提交）');
+      expect(within(card).getByTestId('changed-files')).toHaveTextContent('x.ts');
+      expect(within(card).getByTestId('commits-list')).toHaveTextContent('abc1234');
+      // 收尾位置：结果消息在普通消息之后（对话流最后一条）
+      const msg = screen.getByTestId('msg-500');
+      expect(msg.compareDocumentPosition(result) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it('超长结果摘要折叠为可展开块；短摘要直接展示', async () => {
+      const first = renderConversation({
+        task: taskFixture({ status: 'done', result_summary: '行内容。\n'.repeat(200), finished_at: '2026-12-18T10:00:00.000Z' }),
+      });
+      const collapsed = await within(first.baseElement).findByTestId('result-summary');
+      expect(collapsed.tagName).toBe('DETAILS');
+      expect(collapsed).toHaveTextContent('结果摘要');
+      first.unmount();
+
+      const second = renderConversation({
+        task: taskFixture({ status: 'done', result_summary: '简短结果', finished_at: '2026-12-18T10:00:00.000Z' }),
+      });
+      const plain = await within(second.baseElement).findByTestId('result-summary');
+      expect(plain.tagName).toBe('DIV');
+      expect(plain).toHaveTextContent('简短结果');
+    });
+
+    it('失败任务：error 作红色错误块收尾（含摘要时摘要仍渲染）', () => {
+      renderConversation({
+        task: taskFixture({
+          status: 'failed',
+          result_summary: null,
+          error: 'executor crashed',
+          finished_at: '2026-12-18T09:00:00.000Z',
+        }),
+      });
+      const result = screen.getByTestId('msg-result');
+      expect(result.classList.contains('msg-result-error')).toBe(true);
+      const err = within(result).getByTestId('result-error');
+      expect(err).toHaveTextContent('错误：executor crashed');
+      expect(within(result).queryByTestId('result-summary')).toBeNull();
+      expect(within(result).queryByTestId('result-diff-card')).toBeNull();
+    });
+
+    it('无摘要/错误/变更 → 不渲染末条结果消息', () => {
+      renderConversation({ task: taskFixture({ status: 'pending' }) });
+      expect(screen.queryByTestId('msg-result')).toBeNull();
+    });
+
+    it('仅 diff/提交（无摘要）→ 结果消息只含变更折叠卡', () => {
+      renderConversation({
+        task: taskFixture({
+          status: 'done',
+          diff_snapshot: 'diff --git a/y.ts b/y.ts\n+line',
+          finished_at: '2026-12-18T10:00:00.000Z',
+        }),
+      });
+      const result = screen.getByTestId('msg-result');
+      expect(within(result).queryByTestId('result-summary')).toBeNull();
+      expect(within(result).getByTestId('result-diff-card')).toBeInTheDocument();
+    });
   });
 
   it('效果图以 Agent 角色气泡渲染；点击缩略图 → 灯箱放大', async () => {
@@ -72,9 +206,11 @@ describe('TaskConversation', () => {
     expect(bubble).not.toBeNull();
     expect(bubble?.classList.contains('msg-agent')).toBe(true);
     expect(bubble).toHaveAttribute('data-author', 'agent');
-    // 时间序：效果图（09:30）落在用户消息（08:00）之后（执行末期）
+    // 时间序：首条任务消息(07:00) → 用户消息(08:00) → 效果图(09:30)
+    const prompt = screen.getByTestId('msg-task-prompt');
     const userMsg = screen.getByTestId('msg-500');
-    expect(img.closest('.msg')!.compareDocumentPosition(userMsg) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    expect(prompt.compareDocumentPosition(userMsg) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(userMsg.compareDocumentPosition(bubble as Element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await user.click(img);
     expect(screen.getByTestId('conv-image-lightbox')).toBeInTheDocument();
     expect(within(screen.getByTestId('conv-image-lightbox')).getByRole('img')).toHaveAttribute('src', 'blob:mock-object-url');
@@ -101,7 +237,7 @@ describe('TaskConversation', () => {
   });
 
   it('空对话占位提示', () => {
-    renderConversation({});
+    renderConversation({ task: taskFixture({ description: null }) });
     expect(within(screen.getByTestId('message-thread')).getByText('暂无消息')).toBeInTheDocument();
   });
 
@@ -117,33 +253,47 @@ describe('TaskConversation', () => {
     expect(screen.getByTestId('group-summary')).toHaveTextContent('Grep · Read');
   });
 
-  it('buildConversationItems：参考图(user) 与效果图(agent) 的 author 维度与时间序', () => {
+  it('buildConversationItems：首条任务消息/效果图/结果消息的构成与时间序', () => {
     const items = buildConversationItems(
+      taskFixture({
+        description: '任务描述',
+        result_summary: '结果',
+        created_at: '2026-12-18T06:00:00.000Z',
+        finished_at: '2026-12-18T11:00:00.000Z',
+      }),
       [message({ id: 500, author_type: 'user', content: 'x', created_at: '2026-12-18T08:00:00.000Z' })],
       [],
       [artifact({ id: 1, kind: 'screenshot', mime_type: 'image/png', created_at: '2026-12-18T07:00:00.000Z' })],
       [artifact({ id: 2, kind: 'effect', mime_type: 'image/png', created_at: '2026-12-18T10:00:00.000Z' })],
     );
     expect(items.map((it) => (it.kind === 'image' ? `img:${it.artifact.id}:${it.author}` : it.kind))).toEqual([
-      'img:1:user',
+      'prompt', // 参考图并入首条任务消息，不再是独立 img 条目
       'message',
       'img:2:agent',
+      'result',
+    ]);
+    expect(items.map((it) => it.at)).toEqual([
+      Date.parse('2026-12-18T06:00:00Z'),
+      Date.parse('2026-12-18T08:00:00Z'),
+      Date.parse('2026-12-18T10:00:00Z'),
+      Date.parse('2026-12-18T11:00:00Z'),
     ]);
   });
 
   describe('时区回归（T-61：REST 落库无时区标记 UTC 串不再被按本地时区解析）', () => {
     it('排序键：无标记 UTC 串按 UTC 解析，与 WS ISO Z 串按真实时刻混排', () => {
       // 旧 bug：Date.parse('2026-12-23 17:21:58') 在东八区被当本地墙钟（= 09:21:58Z）→ 排序键早 8h，
-      // 与 WS 事件/消息错序。真实时刻序：参考图(11:00Z) → 消息(12:00Z) → 进度(17:21:58Z) → 效果图(18:00Z)。
+      // 与 WS 事件/消息错序。真实时刻序：任务消息(10:00Z) → 消息(12:00Z) → 进度(17:21:58Z) → 效果图(18:00Z)。
       const items = buildConversationItems(
+        taskFixture({ description: '描述', created_at: '2026-12-23 10:00:00' }),
         [message({ id: 500, author_type: 'agent', content: '叙述', created_at: '2026-12-23T12:00:00.000Z' })],
         [{ seq: 9, type: 'text', payload: { text: '进度叙述' }, createdAt: '2026-12-23 17:21:58' }],
-        [artifact({ id: 1, kind: 'screenshot', mime_type: 'image/png', created_at: '2026-12-23 11:00:00' })],
+        [],
         [artifact({ id: 2, kind: 'effect', mime_type: 'image/png', created_at: '2026-12-23 18:00:00' })],
       );
-      expect(items.map((it) => it.kind)).toEqual(['image', 'message', 'progress', 'image']);
+      expect(items.map((it) => it.kind)).toEqual(['prompt', 'message', 'progress', 'image']);
       expect(items.map((it) => it.at)).toEqual([
-        Date.parse('2026-12-23T11:00:00Z'),
+        Date.parse('2026-12-23T10:00:00Z'),
         Date.parse('2026-12-23T12:00:00.000Z'),
         Date.parse('2026-12-23T17:21:58Z'),
         Date.parse('2026-12-23T18:00:00Z'),
@@ -152,6 +302,7 @@ describe('TaskConversation', () => {
 
     it('进度气泡头部时间：无标记 UTC 串按 UTC 时刻本地化显示（东八区次日 01:21，不再显示 17:21）', () => {
       renderConversation({
+        task: taskFixture({ description: null }),
         events: [{ seq: 9, type: 'text', payload: { text: '执行中' }, createdAt: '2026-12-23 17:21:58' }],
       });
       expect(screen.getByTestId('event-9').querySelector('.msg-time')?.textContent).toBe(
@@ -159,21 +310,22 @@ describe('TaskConversation', () => {
       );
     });
 
-    it('图片气泡排序与时间：无标记 UTC 串的参考图/效果图按真实时刻落位并显示', async () => {
+    it('首条任务消息与效果图排序：无标记 UTC 串按真实时刻落位并显示', async () => {
       renderConversation({
+        task: taskFixture({ description: '描述', created_at: '2026-12-23 10:00:00' }),
         messages: [message({ id: 500, author_type: 'user', content: '补充', created_at: '2026-12-23T12:00:00.000Z' })],
         referenceImages: [artifact({ id: 300, kind: 'screenshot', mime_type: 'image/png', created_at: '2026-12-23 11:00:00' })],
         effectImages: [artifact({ id: 410, kind: 'effect', mime_type: 'image/png', created_at: '2026-12-23 18:00:00' })],
       });
-      const ref = screen.getByTestId('msg-img-300');
+      const prompt = screen.getByTestId('msg-task-prompt');
       const userMsg = screen.getByTestId('msg-500');
       const effect = await screen.findByTestId('msg-img-410');
-      // 排序：参考图(11:00Z) → 消息(12:00Z) → 效果图(18:00Z)
-      expect(ref.compareDocumentPosition(userMsg) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      // 排序：任务消息(10:00Z，含参考图附图) → 消息(12:00Z) → 效果图(18:00Z)
+      expect(prompt.compareDocumentPosition(userMsg) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(userMsg.compareDocumentPosition(effect) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      // 显示：图片气泡头时间 = UTC 时刻的本地化显示
-      expect(ref.querySelector('.msg-time')?.textContent).toBe(
-        new Date(Date.parse('2026-12-23T11:00:00Z')).toLocaleString(),
+      // 显示：首条任务消息气泡头时间 = created_at 的 UTC 时刻本地化显示
+      expect(prompt.querySelector('.msg-time')?.textContent).toBe(
+        new Date(Date.parse('2026-12-23T10:00:00Z')).toLocaleString(),
       );
     });
   });

@@ -36,16 +36,18 @@ describe('TaskDetailPage 阅读体验重构（双栏/属性行/里程碑）', ()
     localStorage.clear();
   });
 
-  it('双栏结构：detail-columns 主栏含任务内容/对话/成果，右栏含里程碑/信息卡/附件', async () => {
-    renderDetail({ status: 'done', result_summary: 'R', agent_id: 10 });
+  it('双栏结构：主栏 = 单一对话流（首条任务消息 → … → 末条结果消息），右栏含里程碑/信息卡/附件', async () => {
+    renderDetail({ status: 'done', description: '任务描述', result_summary: 'R', agent_id: 10 });
     await screen.findByTestId('detail-columns');
     const main = screen.getByTestId('detail-columns').querySelector('.detail-main');
     const aside = screen.getByTestId('detail-aside');
     expect(main).not.toBeNull();
-    // 主栏阅读动线：任务内容 → 对话 → 成果
-    expect(within(main as HTMLElement).getByTestId('task-content')).toBeInTheDocument();
+    // 主栏全对话化：对话流内首条任务消息 + 末条结果消息（原任务内容/成果独立区块移除）
     expect(within(main as HTMLElement).getByTestId('message-thread')).toBeInTheDocument();
-    expect(within(main as HTMLElement).getByTestId('result-section')).toBeInTheDocument();
+    expect(within(main as HTMLElement).getByTestId('msg-task-prompt')).toBeInTheDocument();
+    expect(within(main as HTMLElement).getByTestId('msg-result')).toBeInTheDocument();
+    expect(screen.queryByTestId('task-content')).toBeNull();
+    expect(screen.queryByTestId('result-section')).toBeNull();
     // 右栏：里程碑时间线 + 信息卡
     expect(within(aside).getByTestId('status-timeline')).toBeInTheDocument();
     expect(within(aside).getByTestId('task-info-card')).toBeInTheDocument();

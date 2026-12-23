@@ -8,8 +8,6 @@ import { navigate } from '../router';
 import { useAuth } from '../state/auth';
 import { ArtifactsGallery, isInlineArtifact } from '../components/ArtifactsGallery';
 import { CancelTaskDialog, ROLLBACK_ELIGIBLE_STATUSES } from '../components/CancelTaskDialog';
-import { Markdown } from '../components/Markdown';
-import { DiffCommitsPanel } from '../components/DiffCommitsPanel';
 import { EditTaskDialog } from '../components/EditTaskDialog';
 import { TaskConversation } from '../components/TaskConversation';
 import { NewTaskDialog } from '../components/NewTaskDialog';
@@ -19,9 +17,6 @@ import { TaskInfoCard } from '../components/TaskInfoCard';
 import { useWsStore } from '../ws/context';
 import { useTaskEvents } from '../ws/useTaskEvents';
 import type { Agent, Message, Project, TaskDetail, UserPushFrame } from '../api/types';
-
-/** 结果摘要超过该长度折叠为可展开块（避免成果区被长文淹没） */
-const RESULT_COLLAPSE_LEN = 300;
 
 function errText(err: unknown): string {
   return err instanceof ApiError ? err.code : 'request_failed';
@@ -57,10 +52,10 @@ export interface TaskDetailPageProps {
 }
 
 /**
- * 任务详情（阅读体验重构）：页头信息带（标题/动作/属性行）+ 横向谱系带 + 双栏布局——
- * 左主栏 = 任务描述(Markdown) → 对话流（question 选项答复 + 实时进度气泡 + 参考图/效果图气泡）→
- * 成果区（result_summary Markdown + diff/commits）；右栏 sticky = 里程碑时间线 + 信息卡 + 产物画廊。
- * 效果图（可视化验收回传）消息化进对话流（不再独立 gallery）；cancel/requeue/followup + WS 实时刷新/重连校准。
+ * 任务详情（全对话化）：页头信息带（标题/动作/属性行）+ 横向谱系带 + 双栏布局——
+ * 左主栏 = 单一对话流（首条任务消息(描述+参考图) → question 选项答复/实时进度/消息/效果图 →
+ * 末条结果消息(result_summary/error/diff/commits)）；右栏 sticky = 里程碑时间线 + 信息卡 + 产物画廊。
+ * 原「任务内容」「成果」独立区块已收敛为对话流首尾消息；cancel/requeue/followup + WS 实时刷新/重连校准。
  */
 export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement {
   const { client } = useAuth();
@@ -128,9 +123,8 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
 
   const task = detail?.task ?? null;
   const terminal = task ? isTerminal(task.status) : false;
-  const hasOutcome = task ? Boolean(task.result_summary || task.diff_snapshot || task.commits_json) : false;
   // 效果图消息化：Agent 可视化验收回传（kind=effect 内联图）以 Agent 气泡进对话流执行末期；
-  // 用户参考图（kind=screenshot 内联图）作我方气泡进对话流；其余产物走右栏附件画廊
+  // 用户参考图（kind=screenshot 内联图）作首条任务消息气泡附图；其余产物走右栏附件画廊
   const effectImages = detail ? detail.artifacts.filter((a) => a.kind === 'effect' && isInlineArtifact(a)) : [];
   const referenceImages = detail ? detail.artifacts.filter((a) => a.kind === 'screenshot' && isInlineArtifact(a)) : [];
   const otherArtifacts = detail
@@ -335,22 +329,13 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
         </p>
       ) : null}
 
-      {task.error ? <p className="form-error">错误：{task.error}</p> : null}
-
-      {/* 双栏布局（≥1440px）：左主栏 = 阅读动线（任务描述 → 对话流 → 成果区）；
-          右栏 sticky = 里程碑时间线 + 信息卡 + 文档产物 gallery。<1440px 单栏堆叠（CSS 断点控制）。 */}
+      {/* 双栏布局（≥1440px）：左主栏 = 单一对话流（首条任务消息 → 过程 → 末条结果消息，
+          原「任务内容」「成果」区块已消息化）；右栏 sticky = 里程碑时间线 + 信息卡 + 文档产物
+          gallery。<1440px 单栏堆叠（CSS 断点控制）。 */}
       <div className="detail-columns" data-testid="detail-columns">
         <div className="detail-main">
-          <section className="task-content" data-testid="task-content" aria-label="任务内容">
-            <h3>任务内容</h3>
-            {task.description ? (
-              <Markdown content={task.description} className="detail-description-md" />
-            ) : (
-              <p className="hint">未填写任务描述</p>
-            )}
-          </section>
-
           <TaskConversation
+            task={task}
             messages={detail.messages}
             events={events}
             referenceImages={referenceImages}
@@ -362,26 +347,6 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
             onAnswer={handleAnswer}
             onSend={handleSend}
           />
-
-          {hasOutcome ? (
-            <section className="result-section" data-testid="result-section" aria-label="成果">
-              <h3>成果</h3>
-              {/* 分区说明（T-40）：成果区内容与读法 */}
-              <p className="field-hint">Agent 执行完成后回传的成果：结果摘要、变更文件与 diff、提交记录</p>
-              {task.result_summary ? (
-                task.result_summary.length > RESULT_COLLAPSE_LEN ? (
-                  <details className="result-summary" data-testid="result-summary">
-                    <summary>结果摘要（展开查看全文）</summary>
-                    {/* P1：结果摘要以共享 Markdown 组件渲染（XSS 安全：raw HTML 丢弃/链接限 http(s)/图片不渲染） */}
-                    <Markdown content={task.result_summary} className="result-summary-md" />
-                  </details>
-                ) : (
-                  <Markdown content={task.result_summary} className="result-summary-md" testId="result-summary" />
-                )
-              ) : null}
-              <DiffCommitsPanel task={task} />
-            </section>
-          ) : null}
         </div>
 
         <aside className="detail-aside" data-testid="detail-aside" aria-label="任务信息区">

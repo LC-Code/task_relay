@@ -1932,6 +1932,87 @@ input[type='radio'] {
   border-radius: var(--radius);
   object-fit: contain;
 }
+
+/* 全对话化：首条任务消息（用户气泡）——描述原文保留换行；超长折叠按钮；参考图附图 */
+.msg-prompt-text {
+  margin-top: 4px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.msg-expand {
+  margin-top: 6px;
+  padding: 2px 10px;
+  font-size: 12px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.msg-expand:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+.msg-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.msg-attachments .conv-img {
+  max-width: 200px;
+  max-height: 150px;
+  margin-top: 0;
+}
+
+/* 全对话化：末条结果消息（Agent 气泡收尾）——失败错误红色块 + 摘要折叠 + 变更/提交折叠卡 */
+.msg-result-error {
+  border-color: var(--danger);
+}
+.msg-error {
+  margin-top: 4px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: rgba(248, 113, 113, 0.1); /* color-mix 不支持的浏览器回退：--danger #f87171 同色淡底 */
+  border: 1px solid rgba(248, 113, 113, 0.35);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+  color: var(--danger);
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 13px;
+}
+.kind-result .result-summary {
+  margin-top: 6px;
+}
+.kind-result .result-summary summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+}
+.kind-result .result-summary-md {
+  margin-top: 6px;
+}
+.result-diff-card {
+  margin-top: 8px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 10px;
+}
+.result-diff-card > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+}
+.result-diff-card[open] > summary {
+  margin-bottom: 4px;
+}
+/* 折叠卡内的变更面板去外层盒（卡片本身已是盒） */
+.result-diff-card .diff-commits {
+  padding: 0;
+  margin: 0;
+}
 /* 对话容器：随页面自然铺开（阅读动线，T-58：不再 52vh 小窗内部滚动） */
 .tool-call {
   display: flex;
@@ -1948,8 +2029,6 @@ input[type='radio'] {
 }
 
 /* 详情区块卡面（主栏 + 右栏共用）；区块间距由父容器 gap 统一控制 */
-.task-content,
-.result-section,
 .task-chain,
 .task-conversation,
 .status-timeline,
@@ -1960,8 +2039,6 @@ input[type='radio'] {
   border-radius: var(--radius);
   padding: 10px 14px;
 }
-.task-content h3,
-.result-section h3,
 .task-chain h3,
 .task-conversation h3,
 .status-timeline h3,

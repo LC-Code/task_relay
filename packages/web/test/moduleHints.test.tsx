@@ -5,7 +5,7 @@
  * 本测试只断言「说明存在 + 关键语义关键词」，不锁死完整文案（文案可微调）。
  */
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactElement } from 'react';
 import type { TaskStatus } from '@taskrelay/shared';
@@ -308,12 +308,13 @@ describe('任务详情分区说明', () => {
     });
   }
 
-  it('done 任务：成果区/对话流有说明 + 动作按钮图例', async () => {
+  it('done 任务：对话流说明（全对话化后成果并入末条消息，无独立成果区）+ 动作按钮图例', async () => {
     fakeApi(detailRoutes('done', { result_summary: '已完成全部工作' }));
     const { container } = renderWith(<TaskDetailPage publicId="T-1" />);
-    await waitFor(() => expect(screen.getByTestId('result-section')).toBeInTheDocument());
-    // 成果区说明
-    expect(within(screen.getByTestId('result-section')).getByText(/回传的成果/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('msg-result')).toBeInTheDocument());
+    // 全对话化：成果为对话流末条消息，原成果区及其说明移除
+    expect(screen.queryByTestId('result-section')).toBeNull();
+    expect(screen.queryByText(/回传的成果/)).toBeNull();
     // 对话流区说明
     expect(container.querySelector('.task-conversation .field-hint')).toBeInTheDocument();
     // 对话流：可见标题 + 说明

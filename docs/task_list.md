@@ -151,6 +151,13 @@
       灯箱复用 ImageLightbox；独立效果图 gallery 移除）+ 信息卡 TaskInfoCard（费用/tokens 汇总/
       轮次/session/自动提交）；仅 packages/web，tp 审计与全量测试绿，覆盖率 91/82/91/93
 
+## 任务详情页全对话化（2026-12-24，design-task-detail-revamp.md §8；T-62 交付）
+- [x] 主体收敛为单一对话流：首条任务消息（用户气泡 = description 原文纯文本保留换行 + 参考图作
+      气泡附图；超 10 行折叠「展开全文/收起」）→ 执行过程（事件/进度/消息/效果图）→ 末条结果消息
+      （Agent 收尾 = result_summary Markdown 沿用 300 字折叠 + 失败 error 红色错误块 +
+      DiffCommitsPanel 收进消息内「变更与提交」折叠卡）；移除原「任务内容」「成果」独立区块与顶部
+      错误横幅；页头信息带/谱系带/右栏不动；仅 packages/web，全量测试绿（566 用例），覆盖率 91/83/92/93
+
 ## 里程碑验收
 - M1（P0-P1）：Hub 启动；主表/对账全分支/守卫/IDOR(body 引用)/审计/DST 测试全绿
 - M2（P2）：真机 Agent 跑通 SDK 任务（ASK 答复恢复/abort 取消/sandbox 硬门/洁净检查/降级切换）
