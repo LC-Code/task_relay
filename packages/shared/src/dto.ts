@@ -198,7 +198,8 @@ export const ChatMessageSchema = z
   })
   .strict();
 
-/** GET /api/chat/sessions/:id 响应：全量消息列表（USER_PUSH 钉死 7 个 → 聊天实时性走 REST 轮询） */
+/** GET /api/chat/sessions/:id 响应：全量消息列表（实时性主通道 = USER_PUSH `chat.event` 帧；
+ *  本端点为断线重连校准 + 轮询降级兜底） */
 export const ChatSessionResponseSchema = z
   .object({
     session: ChatSessionSchema,

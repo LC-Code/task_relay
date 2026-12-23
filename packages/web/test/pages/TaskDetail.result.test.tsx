@@ -58,8 +58,21 @@ describe('TaskDetailPage 成果聚焦', () => {
 
     const second = renderDetail({ result_summary: '简短结果' });
     const plain = await within(second.baseElement).findByTestId('result-summary');
-    expect(plain.tagName).toBe('P');
+    // P1：结果摘要经共享 Markdown 组件渲染（div.markdown-body，非纯文本 <p>）
+    expect(plain.tagName).toBe('DIV');
     expect(plain).toHaveTextContent('简短结果');
+  });
+
+  it('P1：结果摘要以 Markdown 渲染（标题/列表/代码块为块级节点；raw HTML 丢弃不执行）', async () => {
+    renderDetail({
+      result_summary: '## 完成\n- 项A\n\n```ts\nconst a = 1;\n```\n\n<script>window.__mdResultXss=1</script>',
+    });
+    const result = await screen.findByTestId('result-section');
+    expect(result.querySelector('h2')?.textContent).toBe('完成');
+    expect(result.querySelectorAll('li')).toHaveLength(1);
+    expect(result.querySelector('pre code')?.textContent).toContain('const a = 1;');
+    expect(result.querySelector('script')).toBeNull();
+    expect((window as unknown as Record<string, unknown>).__mdResultXss).toBeUndefined();
   });
 
   it('执行中且无成果数据 → 不渲染成果区', async () => {

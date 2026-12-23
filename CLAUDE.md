@@ -60,8 +60,10 @@ cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web
   session_id/started_at/finished_at`；Hub 级执行记录 = 按项目聚合这些列（不另建表）。
 - 迁移方式：`openDatabase` 每次启动全量幂等 DDL（IF NOT EXISTS）+ PRAGMA 列迁移（agents/tasks 表）。
 - **需求沟通聊天**（建任务「聊一聊」侧栏）：`chat_sessions/chat_messages` 表 + Agent 帧
-  `chat_assign/chat_reply/chat_fail`（纯对话通道：无标记行/产物/git）+ REST 轮询取更新
-  （USER_PUSH 钉死 7 帧不新增）；`tasks.chat_session_id`（无 FK 同 schedule_id 先例）→ 沟通记录
+  `chat_assign/chat_reply/chat_fail`（纯对话通道：无标记行/产物/git）+ 用户推送第 8 帧
+  `chat.event{session_id,message}` 实时下行（回传落库后 hub 推会话属主；REST 轮询保留作
+  断线重连兜底；协议基线 7→8 修订经批准，tp conform/doc-alignment 已同步）；
+  `tasks.chat_session_id`（无 FK 同 schedule_id 先例）→ 沟通记录
   烘入 assign prompt、建任务即关会话。**独立聊天线程**（T-54）：聊天不取 per-workdir 锁、与任务
   并发，安全兜底 = 只读硬约束 `CHAT_DISALLOWED_TOOLS`（deny 写类/委派类，bypass 下仍生效）。
   机制详解见 `docs/client-connection.md` §1.8。

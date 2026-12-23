@@ -129,8 +129,11 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
 - 会话接续：Hub 存 chat_sessions.session_id（chat_reply 回传值）；常规回合 executor_error 失败→
   清空 session_id（resume 死会话自愈启发式）；「从对话生成」总结回合为独立新会话（对话转写直入
   prompt，不依赖 resume，不更新 session_id）
-- Web 实时性：**USER_PUSH 钉死 7 事件名不新增推送帧** → 聊天更新走 REST 轮询
-  `GET /api/chat/sessions/:id`（全量消息列表；懒过期：Hub 无定时器，读取/新发时把超宽限期
+- Web 实时性（P1 基线修订 7→8，经需求方批准）：**USER_PUSH 新增第 8 帧 `chat.event`**
+  `{session_id, message=落库消息行 DTO}`——chat_reply/chat_fail 落库后 Hub 推给会话属主
+  （推送对象=回传 agent 的 user_id，服务层已校验归属一致）；Web 面板按消息 id 去重合并，
+  亚秒级到达。REST 轮询 `GET /api/chat/sessions/:id` 保留作断线重连校准/降级兜底
+  （全量消息列表；懒过期：Hub 无定时器，读取/新发时把超宽限期
   （CHAT_EXPIRE_S=超时+60s）的 pending 回合置 failed{timeout}）
 - REST 端点（用户 JWT；IDOR：非属主一律 404）：POST /api/chat/sessions（绑定项目，活跃上限
   CHAT_SESSION_CAP=20→429；超 24h 无活动的孤儿 active 会话在下次创建时自动回收关闭——防 cap 死路）·
@@ -181,7 +184,7 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
   30s 单次原子→wss://…/api/ws?ticket=；nginx 日志脱敏；timingSafeEqual）
 - **用户 WS 吊销：Hub 维护 user_id→连接映射；token_version 变更（登出/改密/禁用）主动关闭
   全部连接(4401)；另设 WS 最大寿命（24h）强制重取 ticket**
-- 推送 7 事件名统一（shared）；断线重连退避 1s→30s+REST 校准+after_seq 补传
+- 推送 8 事件名统一（shared；P1 起 +chat.event 聊天实时下行）；断线重连退避 1s→30s+REST 校准+after_seq 补传
 - 订阅模型：推送该用户全部实时事件，前端过滤
 
 ## 3. 微信小程序预留契约（Phase 5）
@@ -234,7 +237,9 @@ Web: 「下达接续」→POST tasks{followup_of}→新任务注入前情→闭�
   关闭码 4401/4403/4409/4410/4429（聊天/升级通道无独立关闭码：聊天断线由 Hub 懒过期兜底 §1.8，
   升级断线由 outbox 补传 + hello 对账兜底 §1.9）
 - 轮询降级 DTO（12 端点含 reconcile/state/context）
-- 用户推送 union（7 事件名）
+- 用户推送 union（8 事件名：task.created/task.status/task.message/task.event/task.artifact/
+  agent.status/schedule.fired + P1 新增 chat.event{session_id,message}——聊天 reply/failed/summary
+  均以落库消息行为载荷，仅 Hub→Web 下行）
 - 标记行解析 parseMarkers(text)→{ask?,options[],files[],splits[]}（三层共用+去重键+顺序保证）
 - fail 原因枚举：workdir_not_allowed/workdir_dirty/timeout/budget_exceeded/resume_not_found/split_failed/executor_error/internal_error（与 shared FAIL_REASONS 一致）
 - API DTO：CreateTask(来源任务/timeout/priority/auto_commit_push/max_budget_usd)、Followup、

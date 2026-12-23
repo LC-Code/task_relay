@@ -8,6 +8,7 @@ import { navigate } from '../router';
 import { useAuth } from '../state/auth';
 import { ArtifactsGallery, isInlineArtifact } from '../components/ArtifactsGallery';
 import { CancelTaskDialog, ROLLBACK_ELIGIBLE_STATUSES } from '../components/CancelTaskDialog';
+import { Markdown } from '../components/Markdown';
 import { DiffCommitsPanel } from '../components/DiffCommitsPanel';
 import { EditTaskDialog } from '../components/EditTaskDialog';
 import { TaskConversation } from '../components/TaskConversation';
@@ -324,12 +325,11 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
             task.result_summary.length > RESULT_COLLAPSE_LEN ? (
               <details className="result-summary" data-testid="result-summary">
                 <summary>结果摘要（展开查看全文）</summary>
-                <p className="detail-description">{task.result_summary}</p>
+                {/* P1：结果摘要以共享 Markdown 组件渲染（XSS 安全：raw HTML 丢弃/链接限 http(s)/图片不渲染） */}
+                <Markdown content={task.result_summary} className="result-summary-md" />
               </details>
             ) : (
-              <p className="detail-description result-summary" data-testid="result-summary">
-                {task.result_summary}
-              </p>
+              <Markdown content={task.result_summary} className="result-summary-md" testId="result-summary" />
             )
           ) : null}
           <DiffCommitsPanel task={task} />

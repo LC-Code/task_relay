@@ -5,7 +5,7 @@ import type { Notification } from '../api/types';
 
 /**
  * 悬浮通知（右下方 toast）：与通知中心同源（useNotificationCenter 的帧驱动校准刷新），
- * 不新增 WS 推送帧（用户推送事件钉死 7 个的约束不变）。
+ * 不新增通知专用 WS 推送帧。
  *
  * 行为语义：
  * - 多条通知同到 → 冒泡形式向上顶（容器 column 布局，新通知追加在底部把旧的往上顶）；

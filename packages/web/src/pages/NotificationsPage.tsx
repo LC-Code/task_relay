@@ -13,8 +13,8 @@ export interface NotificationsPageProps {
 /**
  * 系统通知页（通知中心模块）：任务完成/失败/待确认通知列表。
  * 点击通知 → 置读 + 跳转任务详情（#/task/:publicId）；悬空引用退化为纯文本置读。
- * 实时性：无通知专用 WS 帧（用户推送事件钉死 7 个）——Shell 层 hook 由既有
- * task.status / task.message(question) 帧驱动防抖校准刷新，本页只消费状态。
+ * 实时性：无通知专用 WS 帧——Shell 层 hook 由既有 task.status / task.message(question)
+ * 帧驱动防抖校准刷新，本页只消费状态。
  */
 export function NotificationsPage({ center }: NotificationsPageProps): ReactElement {
   const { items, unreadCount, error } = center;

@@ -8,7 +8,8 @@ import { wsHub } from '../ws/gateway.js';
  * 需求沟通聊天 REST 端点（创建任务前与 Agent 澄清需求）。
  * IDOR 总规则：:id 资源路由与 body 引用一律按调用者归属校验，违者 404（not_found 语义）。
  * 派发编排：路由层选 agent（DB online）→ wsHub.agentConnected 复核活连接 → 服务层落库组帧 → agentSend。
- * 实时性：USER_PUSH 钉死 7 个不新增推送帧 → Web 端轮询 GET /api/chat/sessions/:id。
+ * 实时性：Agent 回传落库后 gateway 推 USER_PUSH `chat.event` 帧（P1 第 8 帧）；
+ * GET /api/chat/sessions/:id 轮询保留作断线重连校准/降级兜底。
  */
 
 const pre = async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {

@@ -125,6 +125,19 @@
 - [ ] 实操验收：Agent #1 经一期手动路径升级（解锁需求沟通聊天）；二期看板取消回滚实测在跑任务
       （工作区干净恢复 + 已推送提交 revert）；带 agent 改动的发版 → 在线 agent 自动升级重连上报
 
+## 聊天功能优化四期（2026-12-22 需求沟通定稿）
+- [x] P1 — 聊天实时推送 + 共享 Markdown 组件（2026-12-23 落地）：用户推送第 8 帧
+      `chat.event{session_id,message=落库消息行}`（协议基线修订 7→8 经需求方批准；tp conform /
+      doc-alignment 基线同步修订）；hub chat_reply/chat_fail 落库后推会话属主（归属校验在服务层）；
+      web 面板按消息 id 去重合并 + 帧到达即时 REST 校准（summary 终态判定依赖 session.summary），
+      轮询保留作断线重连兜底；共享 Markdown 组件 `components/Markdown.tsx`（react-markdown：
+      raw HTML 丢弃 / 链接仅 http(s)+target=_blank rel=noopener / 图片不渲染属 P2）接入
+      AgentChatPanel（Agent 回复）与任务详情 result_summary；过第三方 XSS 审计；
+      agent 包 0.3.2 → 0.3.3（shared 变更 bump 纪律）
+- [ ] P2 — 聊天传图：复用 uploads 通道，聊天消息带图片引用，面板缩略图预览（shared DTO + hub + web）
+- [ ] P3 — 历史会话：会话列表接口 + 入口页，已关闭会话可回看/续聊（hub + web）
+- [ ] P4 — 多 Agent 指派：项目多在线 Agent 时手动指派（hub + web，帧不改）
+
 ## 里程碑验收
 - M1（P0-P1）：Hub 启动；主表/对账全分支/守卫/IDOR(body 引用)/审计/DST 测试全绿
 - M2（P2）：真机 Agent 跑通 SDK 任务（ASK 答复恢复/abort 取消/sandbox 硬门/洁净检查/降级切换）

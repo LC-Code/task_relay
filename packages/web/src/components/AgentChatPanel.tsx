@@ -1,15 +1,19 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement } from 'react';
 import { CHAT_TEXT_MAX } from '@taskrelay/shared';
 import { Icon } from './Icon';
+import { Markdown } from './Markdown';
 import { ApiClient, ApiError, getDefaultClient } from '../api/client';
 import { chatErrorText } from '../constants';
+import { useWsStore } from '../ws/context';
 import type { ChatMessage, ChatSession, ChatSummary } from '../api/types';
 
 /**
  * Agent 沟通面板（需求沟通聊天）：新建任务对话框侧栏。
- * 实时性：USER_PUSH 钉死 7 个无聊天帧 → REST 全量轮询（会话消息量小，2s 间隔足够）。
+ * 实时性（P1）：`chat.event` 帧（USER_PUSH 第 8 帧）→ 按消息 id 去重合并，亚秒级到达；
+ * REST 全量轮询保留作断线重连校准/降级兜底（会话消息量小，2s 间隔）。
  * 总结元回合终态监测：summarizeFromId（请求行 id）之后的 summary 行 = 成功（携 session.summary）；
  * 请求行 failed = 失败（error 码转中文指引）；经 onSummarySettled 回调对话框层回填表单。
+ * chat.event 不携带 session.summary → 帧到达后立即 REST 校准一轮（合并先行动，校准兜终态）。
  */
 
 export type ChatSummarySettled = { ok: true; summary: ChatSummary } | { ok: false; error: string };
@@ -52,6 +56,8 @@ export function AgentChatPanel({
   const settledRef = useRef(false);
   const onSummarySettledRef = useRef(onSummarySettled);
   onSummarySettledRef.current = onSummarySettled;
+  // 轮询 tick 句柄（chat.event 帧到达后触发一轮校准；卸载/重建时复位为 no-op）
+  const tickRef = useRef<() => void>(() => undefined);
   // 新的总结请求 → 重置终态监测（同一请求只回调一次）
   useEffect(() => {
     settledRef.current = false;
@@ -85,6 +91,9 @@ export function AgentChatPanel({
         if (alive) setPollError(err instanceof ApiError ? err.code : 'poll_failed');
       }
     };
+    tickRef.current = () => {
+      void tick();
+    };
     void tick();
     const timer = setInterval(() => {
       void tick();
@@ -92,8 +101,33 @@ export function AgentChatPanel({
     return () => {
       alive = false;
       clearInterval(timer);
+      tickRef.current = () => undefined;
     };
   }, [api, session.id, pollIntervalMs]);
+
+  // chat.event 实时帧（P1 第 8 帧）：按消息 id 去重合并（已存在=状态推进替换，不存在=追加排序），
+  // 随后立即 REST 校准一轮（summary 终态判定依赖 session.summary，帧载荷不携带）
+  const store = useWsStore();
+  useEffect(() => {
+    if (!store) return;
+    return store.onFrame((frame) => {
+      if (typeof frame !== 'object' || frame === null) return;
+      const f = frame as { type?: unknown; session_id?: unknown; message?: unknown };
+      if (f.type !== 'chat.event' || f.session_id !== session.id) return;
+      const msg = f.message as ChatMessage | undefined;
+      if (!msg || typeof msg.id !== 'number') return;
+      setMessages((prev) => {
+        const idx = prev.findIndex((m) => m.id === msg.id);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = msg;
+          return next;
+        }
+        return [...prev, msg].sort((a, b) => a.id - b.id);
+      });
+      tickRef.current();
+    });
+  }, [store, session.id]);
 
   // 新消息/思考态 → 滚到底部（chat-messages 容器内滚动）；依赖末条 id 而非长度：
   // 轮询整组替换时长度可能不变（pending→replied 同帧），长度依赖会漏滚
@@ -161,7 +195,14 @@ export function AgentChatPanel({
         ) : (
           visible.map((m) => (
             <div key={m.id} className={`chat-msg chat-msg-${m.role}`} data-testid={`chat-msg-${m.role}`}>
-              <div className="chat-bubble">{m.content}</div>
+              {/* Agent 回复以共享 Markdown 组件渲染（P1）；用户消息保持纯文本（保留换行原貌） */}
+              {m.role === 'agent' ? (
+                <div className="chat-bubble chat-bubble-md">
+                  <Markdown content={m.content} />
+                </div>
+              ) : (
+                <div className="chat-bubble">{m.content}</div>
+              )}
               {m.status === 'failed' ? (
                 <div className="chat-msg-error" role="alert" data-testid="chat-msg-error">
                   <span>{chatErrorText(m.error)}</span>

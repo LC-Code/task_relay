@@ -244,6 +244,8 @@ describe('handleChatReply', () => {
       p.id,
     );
     expect(res.ok).toBe(true);
+    // P1：返回落库消息行（gateway 据此推 chat.event）
+    if (res.ok) expect(res.message).toMatchObject({ role: 'agent', kind: 'message', content: '回答内容', status: 'replied', error: null });
     const listed = listChatSessionForUser(db, u.id, sid);
     if (!listed.ok) throw new Error('list failed');
     expect(listed.messages.map((m) => [m.role, m.kind, m.status, m.content])).toEqual([
@@ -266,6 +268,7 @@ describe('handleChatReply', () => {
       p.id,
     );
     expect(res.ok).toBe(true);
+    if (res.ok) expect(res.message).toMatchObject({ role: 'system', kind: 'summary', status: 'replied' });
     const row = getChatSessionRow(db, sid, u.id);
     expect(row?.summary_json).toBe(JSON.stringify({ title: '任务X', description: '描述X' }));
     expect(row?.session_id).toBeNull(); // 总结为独立会话，不回写聊天接续 id
@@ -282,7 +285,9 @@ describe('handleChatReply', () => {
     mkMessage(sid, 'user', 'message', '需求X');
     const req = requestChatSummaryForUser(db, u.id, sid, agent.id);
     if (!req.ok) throw new Error('summary request failed');
-    handleChatReply(db, { chat_id: sid, message_id: req.message.id, session_id: 's', result: '这不是 JSON' }, u.id, p.id);
+    const res = handleChatReply(db, { chat_id: sid, message_id: req.message.id, session_id: 's', result: '这不是 JSON' }, u.id, p.id);
+    // 解析失败载荷 = failed 请求行（chat.event 推送让面板即时浮出错误）
+    if (res.ok) expect(res.message).toMatchObject({ id: req.message.id, kind: 'summarize_request', status: 'failed', error: 'parse_failed' });
     const listed = listChatSessionForUser(db, u.id, sid);
     if (!listed.ok) throw new Error('list failed');
     const reqRow = listed.messages.find((m) => m.kind === 'summarize_request');
@@ -326,7 +331,9 @@ describe('handleChatFail', () => {
     db.prepare('UPDATE chat_sessions SET session_id = ? WHERE id = ?').run('cli-old', sid);
     const post = postChatMessageForUser(db, u.id, sid, 'q', agent.id);
     if (!post.ok) throw new Error('post failed');
-    handleChatFail(db, { chat_id: sid, message_id: post.message.id, reason: 'executor_error', detail: 'boom' }, u.id, p.id);
+    const res = handleChatFail(db, { chat_id: sid, message_id: post.message.id, reason: 'executor_error', detail: 'boom' }, u.id, p.id);
+    // P1：返回 failed 回合行（gateway 据此推 chat.event）
+    if (res.ok) expect(res.message).toMatchObject({ id: post.message.id, status: 'failed', error: 'executor_error: boom' });
     const listed = listChatSessionForUser(db, u.id, sid);
     if (!listed.ok) throw new Error('list failed');
     expect(listed.messages[0].status).toBe('failed');

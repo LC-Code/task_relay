@@ -154,10 +154,12 @@ POST tasks/:pubId/messages · POST tasks/:pubId/attachments · POST tasks/:pubId
 **/context 注入机制：WS 主路径由 Hub 烘进 assign.prompt；/context 仅轮询降级拉取**。
 
 ### 4.3 用户 WS 推送（统一命名）
-task.created|task.status|task.message|task.event|task.artifact|agent.status|schedule.fired
-（事件名钉死 7 个——doc-alignment 漂移锁；**系统通知模块不新增帧**：通知落库后，
+task.created|task.status|task.message|task.event|task.artifact|agent.status|schedule.fired|chat.event
+（事件名钉死 8 个——doc-alignment 漂移锁；**系统通知模块不新增帧**：通知落库后，
 Web 端由既有 task.status / task.message(question) 帧驱动防抖 REST 校准刷新通知中心；
-**需求沟通聊天同理不新增帧**：面板轮询 GET /api/chat/sessions/:id 取更新。）
+**需求沟通聊天（P1 基线修订 7→8，经需求方批准）**：chat_reply/chat_fail 落库后 Hub 推
+`chat.event {session_id, message=落库消息行}` → 面板亚秒级合并去重（按消息 id）；
+轮询 GET /api/chat/sessions/:id 保留作断线重连校准/降级兜底。）
 
 ## 5. Agent 执行设计（SDK）
 

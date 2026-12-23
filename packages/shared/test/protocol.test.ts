@@ -134,12 +134,24 @@ describe('Agent 下行帧', () => {
 });
 
 describe('用户推送判别联合', () => {
-  it('7 个事件名各可解析；未知类型拒绝', () => {
+  it('8 个事件名各可解析；未知类型拒绝', () => {
     expect(USER_PUSH.safeParse({ type: 'task.status', task_id: 'T-1', status: 'running' }).success).toBe(true);
     expect(USER_PUSH.safeParse({ type: 'task.event', task_id: 'T-1', seq: 3, event_type: 'text', payload: { text: 'x' } }).success).toBe(true);
     expect(USER_PUSH.safeParse({ type: 'agent.status', agent_id: 'a1', status: 'offline', last_seen_at: null }).success).toBe(true);
     expect(USER_PUSH.safeParse({ type: 'task.bogus' }).success).toBe(false);
     expect(USER_PUSH.safeParse({ type: 'task.status', task_id: 'T-1', status: 'bogus' }).success).toBe(false);
+  });
+
+  it('chat.event：落库消息行载荷可解析；缺消息/非法 role/多余键拒绝（P1 第 8 帧）', () => {
+    const message = { id: 9, role: 'agent', kind: 'message', content: '回复', status: 'replied', error: null, created_at: '2026-12-22 08:00:00' };
+    expect(USER_PUSH.safeParse({ type: 'chat.event', session_id: 3, message }).success).toBe(true);
+    expect(USER_PUSH.safeParse({ type: 'chat.event', session_id: 3, message: { ...message, kind: 'summary', role: 'system' } }).success).toBe(true);
+    expect(USER_PUSH.safeParse({ type: 'chat.event', session_id: 3, message: { ...message, status: 'failed', error: 'timeout' } }).success).toBe(true);
+    expect(USER_PUSH.safeParse({ type: 'chat.event', session_id: 3 }).success).toBe(false);
+    expect(USER_PUSH.safeParse({ type: 'chat.event', session_id: 0, message }).success).toBe(false);
+    expect(USER_PUSH.safeParse({ type: 'chat.event', session_id: 3, message: { ...message, role: 'bot' } }).success).toBe(false);
+    expect(USER_PUSH.safeParse({ type: 'chat.event', session_id: 3, message: { ...message, extra: 1 } }).success).toBe(false);
+    expect(USER_PUSH.safeParse({ type: 'chat.event', session_id: 3, message, extra: 1 }).success).toBe(false);
   });
 });
 

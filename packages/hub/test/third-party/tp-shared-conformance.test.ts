@@ -1,7 +1,8 @@
 /**
  * 第三方验收 A：shared 协议常量 ↔ 文档规格对拍（独立重建期望值，不复用实现者测试）。
  * 规格来源：architecture §3 迁移主表/看板映射（M8）、§6；client-connection §6（关闭码语义表、
- * wire↔列映射、命名统一）；PRD F3（可取消集合/终止态）、F4（fail 原因）、§4.3（推送 7 事件）。
+ * wire↔列映射、命名统一）；PRD F3（可取消集合/终止态）、F4（fail 原因）、§4.3（推送事件；
+ * P1 基线修订 7→8：+chat.event 聊天实时下行，经需求方批准）。
  */
 import { describe, expect, it } from 'vitest';
 import {
@@ -173,9 +174,9 @@ describe('A4 命名统一与帧形状（client-connection §6 / L2；architectur
     expect(StateProbeResponseSchema.safeParse({ public_id: 'T-1', status: 'queued' }).success).toBe(false);
   });
 
-  it('推送 7 事件名与 fail 原因枚举 = 文档清单', () => {
+  it('推送 8 事件名与 fail 原因枚举 = 文档清单（P1 基线修订 +chat.event，经需求方批准）', () => {
     expect(sortedSet(USER_PUSH_EVENTS)).toEqual(
-      sortedSet(['task.created', 'task.status', 'task.message', 'task.event', 'task.artifact', 'agent.status', 'schedule.fired']),
+      sortedSet(['task.created', 'task.status', 'task.message', 'task.event', 'task.artifact', 'agent.status', 'schedule.fired', 'chat.event']),
     );
     expect(sortedSet(FAIL_REASONS)).toEqual(
       sortedSet([

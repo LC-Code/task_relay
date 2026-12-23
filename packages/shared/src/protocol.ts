@@ -14,6 +14,7 @@ import {
   PERMISSION_MODES,
   UPGRADE_FAILED_STAGES,
 } from './constants.js';
+import { ChatMessageSchema } from './dto.js';
 
 /**
  * WS/轮询协议 schema（client-connection.md §1.3-1.7/§6 的单一事实源）。
@@ -134,7 +135,8 @@ export const ReconcileFrameSchema = ReconcilePayloadSchema.extend({ type: z.lite
 export const HelloPayloadSchema = HelloSchema;
 
 /* ---------- 需求沟通聊天帧（独立于任务管道：chat_id/message_id 关联回合；
- *  USER_PUSH 钉死 7 个不新增推送帧 → Web 端聊天更新走 REST 轮询） ---------- */
+ *  下行实时性：chat_reply/chat_fail 落库后 Hub 经 USER_PUSH `chat.event` 帧推给会话属主
+ *  （P1 协议基线修订 7→8，已授权）；Web 端 REST 轮询保留作断线重连兜底） ---------- */
 
 /** Hub→Agent：派发一轮聊天（prompt 含角色块/总结指令；session_id 供多轮 resume 接续） */
 export const ChatAssignSchema = z
@@ -346,6 +348,8 @@ export const USER_PUSH = z.discriminatedUnion('type', [
   z.object({ type: z.literal('task.artifact'), task_id: PublicId, artifact: ArtifactSummary }).strict(),
   z.object({ type: z.literal('agent.status'), agent_id: z.string().min(1).max(64), status: z.enum(['online', 'offline']), last_seen_at: z.string().nullable() }).strict(),
   z.object({ type: z.literal('schedule.fired'), schedule_id: z.number().int(), task_id: PublicId }).strict(),
+  /** 聊天消息实时下行（P1 第 8 帧）：reply/failed/summary 均以落库消息行为载荷；仅 Hub→Web */
+  z.object({ type: z.literal('chat.event'), session_id: z.number().int().min(1), message: ChatMessageSchema }).strict(),
 ]);
 
 /* ---------- 轮询降级端点 DTO（与 v8 同构，状态名用规范枚举） ---------- */

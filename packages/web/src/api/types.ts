@@ -319,7 +319,9 @@ export type UserPushFrame =
   | { type: 'task.event'; task_id: string; seq: number; event_type: string; payload: Record<string, unknown> }
   | { type: 'task.artifact'; task_id: string; artifact: { id: number; filename: string; kind: string; size: number } }
   | { type: 'agent.status'; agent_id: string; status: 'online' | 'offline'; last_seen_at: string | null }
-  | { type: 'schedule.fired'; schedule_id: number; task_id: string };
+  | { type: 'schedule.fired'; schedule_id: number; task_id: string }
+  /** 聊天消息实时下行（P1 第 8 帧）：载荷=落库消息行；REST 轮询保留作断线重连兜底 */
+  | { type: 'chat.event'; session_id: number; message: ChatMessage };
 
 export interface WsTicket {
   ticket: string;

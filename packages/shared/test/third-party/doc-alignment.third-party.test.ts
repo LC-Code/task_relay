@@ -88,9 +88,10 @@ describe('WS 关闭码（client-connection §6 语义表）', () => {
 });
 
 describe('推送事件名与帧原因枚举', () => {
-  it('USER_PUSH_EVENTS 恰好 7 个（architecture §4.3 统一命名）', () => {
+  it('USER_PUSH_EVENTS 恰好 8 个（architecture §4.3 统一命名；P1 基线修订 +chat.event，经需求方批准）', () => {
     expect([...USER_PUSH_EVENTS].sort()).toEqual([
       'agent.status',
+      'chat.event',
       'schedule.fired',
       'task.artifact',
       'task.created',

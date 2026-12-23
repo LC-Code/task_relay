@@ -18,6 +18,7 @@ import {
   updateTaskStatus,
   type HubDb,
 } from '../src/db/index.js';
+import * as chatService from '../src/services/chat-service.js';
 
 const SECRET = 'integration-secret-integration-secret-1';
 let hub: HubDb;
@@ -417,4 +418,103 @@ describe('assigned 僵尸根治（bugreport-assigned-zombie-stuck §6）：对�
     expect(row.requeue_attempts).toBe(1);
     agentWs2.close();
   }, 20000);
+});
+/* ---------- chat.event 聊天实时推送（P1 第 8 帧：chat_reply/chat_fail 落库 → 会话属主 user WS） ---------- */
+
+describe('chat.event 聊天实时推送', () => {
+  const openUserWs = async (jwt: string): Promise<WSClient> => {
+    const ticket = (await app.inject({ method: 'POST', url: '/api/ws/ticket', headers: { authorization: `Bearer ${jwt}` } })).json().ticket as string;
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/api/ws?ticket=${ticket}`);
+    await new Promise((r) => ws.once('open', r));
+    return ws;
+  };
+
+  it('chat_reply 落库 → 属主收 chat.event（载荷=落库 agent 消息行）', async () => {
+    const { userId, jwt } = await seedUser('chat-push-reply@b.co');
+    const { p, agent, token } = stack(userId);
+    const created = chatService.createChatSessionForUser(db, userId, p.id);
+    if (!created.ok) throw new Error('session create failed');
+    const post = chatService.postChatMessageForUser(db, userId, created.session.id, '问题', agent.id);
+    if (!post.ok) throw new Error('post failed');
+
+    const userWs = await openUserWs(jwt);
+    const agentWs = await connectAgent(token);
+    const frameP = once(userWs, (m) => m.type === 'chat.event', 'chat-event');
+    agentWs.send(
+      JSON.stringify({ type: 'chat_reply', chat_id: created.session.id, message_id: post.message.id, session_id: 'cli-1', result: '回答内容' }),
+    );
+    const frame = await frameP;
+    expect(frame.session_id).toBe(created.session.id);
+    expect(frame.message).toMatchObject({ role: 'agent', kind: 'message', content: '回答内容', status: 'replied', error: null });
+    expect(typeof (frame.message as { id: unknown }).id).toBe('number');
+    userWs.close();
+    agentWs.close();
+  });
+
+  it('chat_fail 落库 → chat.event 载荷=failed 回合行（error=reason[:detail]）', async () => {
+    const { userId, jwt } = await seedUser('chat-push-fail@b.co');
+    const { p, agent, token } = stack(userId);
+    const created = chatService.createChatSessionForUser(db, userId, p.id);
+    if (!created.ok) throw new Error('session create failed');
+    const post = chatService.postChatMessageForUser(db, userId, created.session.id, '问题', agent.id);
+    if (!post.ok) throw new Error('post failed');
+
+    const userWs = await openUserWs(jwt);
+    const agentWs = await connectAgent(token);
+    const frameP = once(userWs, (m) => m.type === 'chat.event', 'chat-event');
+    agentWs.send(JSON.stringify({ type: 'chat_fail', chat_id: created.session.id, message_id: post.message.id, reason: 'timeout', detail: '慢' }));
+    const frame = await frameP;
+    expect(frame.session_id).toBe(created.session.id);
+    expect(frame.message).toMatchObject({ id: post.message.id, role: 'user', status: 'failed', error: 'timeout: 慢' });
+    userWs.close();
+    agentWs.close();
+  });
+
+  it('总结回合解析失败 → chat.event 载荷=failed 请求行（parse_failed，面板即时浮出错误）', async () => {
+    const { userId, jwt } = await seedUser('chat-push-summary@b.co');
+    const { p, agent, token } = stack(userId);
+    const created = chatService.createChatSessionForUser(db, userId, p.id);
+    if (!created.ok) throw new Error('session create failed');
+    const post = chatService.postChatMessageForUser(db, userId, created.session.id, '问题', agent.id);
+    if (!post.ok) throw new Error('post failed');
+    // 先消解首轮（服务层直落，不经 WS → 不产生推送），再发起总结回合
+    chatService.handleChatReply(db, { chat_id: created.session.id, message_id: post.message.id, session_id: 's', result: '回答' }, userId, p.id);
+    const req = chatService.requestChatSummaryForUser(db, userId, created.session.id, agent.id);
+    if (!req.ok) throw new Error('summary request failed');
+
+    const userWs = await openUserWs(jwt);
+    const agentWs = await connectAgent(token);
+    const frameP = once(userWs, (m) => m.type === 'chat.event', 'chat-event');
+    agentWs.send(JSON.stringify({ type: 'chat_reply', chat_id: created.session.id, message_id: req.message.id, session_id: 'cli-sum', result: '这不是 JSON' }));
+    const frame = await frameP;
+    expect(frame.message).toMatchObject({ id: req.message.id, kind: 'summarize_request', status: 'failed', error: 'parse_failed' });
+    userWs.close();
+    agentWs.close();
+  });
+
+  it('他人 agent 回传 → 归属不符不推帧（IDOR；回合保持 pending）', async () => {
+    const owner = await seedUser('chat-push-owner@b.co');
+    const { p, agent } = stack(owner.userId);
+    const other = await seedUser('chat-push-intruder@b.co');
+    const { token: intruderToken, hash } = generateAgentToken();
+    createAgent(hub.db, {
+      user_id: other.userId, project_id: p.id, name: 'intruder', token_hash: hash, key_mask: 'm', allowed_workdirs: ['/home/u'], max_concurrency: 1,
+    });
+    const created = chatService.createChatSessionForUser(db, owner.userId, p.id);
+    if (!created.ok) throw new Error('session create failed');
+    const post = chatService.postChatMessageForUser(db, owner.userId, created.session.id, '问题', agent.id);
+    if (!post.ok) throw new Error('post failed');
+
+    const userWs = await openUserWs(owner.jwt);
+    const agentWs = await connectAgent(intruderToken);
+    const frameP = once(userWs, (m) => m.type === 'chat.event', 'chat-event', 500);
+    agentWs.send(
+      JSON.stringify({ type: 'chat_reply', chat_id: created.session.id, message_id: post.message.id, session_id: 's', result: 'r' }),
+    );
+    await expect(frameP).rejects.toThrow(/once timeout/);
+    const turn = db.prepare('SELECT status FROM chat_messages WHERE id = ?').get(post.message.id) as { status: string };
+    expect(turn.status).toBe('pending');
+    userWs.close();
+    agentWs.close();
+  });
 });

@@ -59,7 +59,8 @@ export const CLOSE_CODE_SEMANTICS: Readonly<Record<number, string>> = {
   [CLOSE_CODES.RATE_LIMITED]: '限速',
 };
 
-/** 用户 WS 推送事件名（统一 7 个） */
+/** 用户 WS 推送事件名（统一 8 个：P1 起新增 chat.event——聊天消息实时下行，
+ *  REST 轮询降级为断线重连兜底；协议基线修订经需求方批准） */
 export const USER_PUSH_EVENTS = [
   'task.created',
   'task.status',
@@ -68,6 +69,7 @@ export const USER_PUSH_EVENTS = [
   'task.artifact',
   'agent.status',
   'schedule.fired',
+  'chat.event',
 ] as const;
 export type UserPushEventType = (typeof USER_PUSH_EVENTS)[number];
 
@@ -159,8 +161,8 @@ export type ArtifactKind = (typeof ARTIFACT_KINDS)[number];
 
 /**
  * 系统通知类型（通知中心模块）：任务关键状态事件 → 用户通知。
- * 用户 WS 推送事件钉死 7 个（doc-alignment 漂移锁），通知实时性由既有
- * task.status / task.message 帧驱动 Web 端 REST 校准刷新，不新增推送帧。
+ * 无通知专用推送帧，通知实时性由既有 task.status / task.message 帧驱动
+ * Web 端 REST 校准刷新（chat.event 属聊天通道，与通知无关）。
  */
 export const NOTIFICATION_TYPES = ['task_done', 'task_failed', 'task_waiting_confirm'] as const;
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];

@@ -17,7 +17,8 @@ import type { ChatMessageRow, ChatSessionRow, ProjectRow } from '../db/types.js'
 
 /**
  * 需求沟通聊天服务层：创建任务前与 Agent 对话澄清需求（T-41 聊天功能）。
- * 独立于任务状态机（不动 TASK_TRANSITIONS）；USER_PUSH 钉死 7 个 → Web 端经 REST 轮询取更新。
+ * 独立于任务状态机（不动 TASK_TRANSITIONS）；实时性：handleChatReply/handleChatFail 返回落库
+ * 消息行，由 gateway 经 USER_PUSH `chat.event` 帧推送会话属主（P1 第 8 帧）；REST 轮询保留作兜底。
  * IDOR：所有入口按 user 归属校验（404 语义 = not_found）。
  * 回合派发：postMessage/requestSummary 返回 dispatch（chat_assign 帧 + agentId），由路由层
  * 经 wsHub.agentSend 发出（chat-service 不 import gateway，避免循环依赖）。
@@ -305,24 +306,26 @@ function ownedPendingTurn(
   return { ok: true, session, turn };
 }
 
-/** chat_reply：常规回合 → 落 agent 消息 + 会话 session_id 接续；总结回合 → 解析产物落 summary_json（解析失败置 failed） */
+/** chat_reply：常规回合 → 落 agent 消息 + 会话 session_id 接续；总结回合 → 解析产物落 summary_json（解析失败置 failed）。
+ *  返回落库消息行（gateway 据此推 chat.event）：成功=summary/agent 新行；解析失败=failed 请求行 */
 export function handleChatReply(
   db: Database.Database,
   frame: { chat_id: number; message_id: number; session_id: string; result: string },
   agentUserId: number,
   agentProjectId: number,
-): ChatServiceResult {
+): ChatServiceResult<{ message: ChatMessageRow }> {
   const owned = ownedPendingTurn(db, frame.chat_id, frame.message_id, agentUserId, agentProjectId);
   if (!owned.ok) return { ok: false, code: owned.code };
   const { session, turn } = owned;
   if (turn.kind === 'summarize_request') {
     const summary = parseSummaryJson(frame.result);
+    let settledId = 0;
     db.transaction(() => {
       if (summary) {
-        db.prepare("INSERT INTO chat_messages (chat_session_id, role, kind, content, status) VALUES (?, 'system', 'summary', ?, 'replied')").run(
-          session.id,
-          frame.result,
-        );
+        const info = db
+          .prepare("INSERT INTO chat_messages (chat_session_id, role, kind, content, status) VALUES (?, 'system', 'summary', ?, 'replied')")
+          .run(session.id, frame.result);
+        settledId = Number(info.lastInsertRowid);
         db.prepare("UPDATE chat_messages SET status = 'replied' WHERE id = ?").run(turn.id);
         // updated_at 统一 SQL datetime('now')（与表默认格式一致，避免 ISO/空格两种格式混存）
         db.prepare("UPDATE chat_sessions SET summary_json = ?, updated_at = datetime('now') WHERE id = ?").run(
@@ -332,30 +335,37 @@ export function handleChatReply(
       } else {
         // 解析失败：请求行置 failed（UI 显示错误可重试）；不写 summary_json（保留上次成功产物）
         db.prepare("UPDATE chat_messages SET status = 'failed', error = 'parse_failed' WHERE id = ?").run(turn.id);
+        settledId = turn.id;
       }
     })();
-    return { ok: true };
+    // settledId 两分支均已指向载荷行：成功=新 summary 行；解析失败=failed 请求行
+    const message = db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(settledId) as ChatMessageRow;
+    return { ok: true, message };
   }
+  let agentRowId = 0;
   db.transaction(() => {
-    db.prepare("INSERT INTO chat_messages (chat_session_id, role, kind, content, status) VALUES (?, 'agent', 'message', ?, 'replied')").run(
-      session.id,
-      frame.result,
-    );
+    const info = db
+      .prepare("INSERT INTO chat_messages (chat_session_id, role, kind, content, status) VALUES (?, 'agent', 'message', ?, 'replied')")
+      .run(session.id, frame.result);
+    agentRowId = Number(info.lastInsertRowid);
     db.prepare("UPDATE chat_messages SET status = 'replied' WHERE id = ?").run(turn.id);
     // session_id 接续：下一轮 chat_assign 携带 → Agent resume 同一 CLI 会话（多轮上下文）
     db.prepare("UPDATE chat_sessions SET session_id = ?, updated_at = datetime('now') WHERE id = ?").run(frame.session_id, session.id);
   })();
-  return { ok: true };
+  const message = db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(agentRowId) as ChatMessageRow;
+  return { ok: true, message };
 }
 
+
 /** chat_fail：pending 回合置 failed（error=reason[:detail]）；常规回合 executor_error 清空 session_id
- *  （resume 失败自愈启发式：死会话不再卡死后续轮次；总结回合不依赖 resume 无需清理） */
+ *  （resume 失败自愈启发式：死会话不再卡死后续轮次；总结回合不依赖 resume 无需清理）。
+ *  返回 failed 回合行（gateway 据此推 chat.event） */
 export function handleChatFail(
   db: Database.Database,
   frame: { chat_id: number; message_id: number; reason: string; detail?: string },
   agentUserId: number,
   agentProjectId: number,
-): ChatServiceResult {
+): ChatServiceResult<{ message: ChatMessageRow }> {
   const owned = ownedPendingTurn(db, frame.chat_id, frame.message_id, agentUserId, agentProjectId);
   if (!owned.ok) return { ok: false, code: owned.code };
   const { session, turn } = owned;
@@ -366,7 +376,8 @@ export function handleChatFail(
       db.prepare('UPDATE chat_sessions SET session_id = NULL, updated_at = datetime(\'now\') WHERE id = ?').run(session.id);
     }
   })();
-  return { ok: true };
+  const message = db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(turn.id) as ChatMessageRow;
+  return { ok: true, message };
 }
 
 /* ---------- assign prompt 烘入（task-service.buildAssignPrompt 调用） ---------- */

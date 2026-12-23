@@ -95,9 +95,10 @@ describe('关闭码与推送事件名', () => {
     expect(CLOSE_CODES.SUPERSEDED).toBe(4410);
   });
 
-  it('用户推送事件名恰好 7 个且与文档一致', () => {
+  it('用户推送事件名恰好 8 个且与文档一致', () => {
     expect([...USER_PUSH_EVENTS].sort()).toEqual([
       'agent.status',
+      'chat.event',
       'schedule.fired',
       'task.artifact',
       'task.created',

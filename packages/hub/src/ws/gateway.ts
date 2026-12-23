@@ -480,16 +480,34 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
       case 'flush_done':
         dispatchForAgent(agentId);
         return;
-      /* ---------- 需求沟通聊天回合回传（归属校验在服务层：会话属主/项目须与 agent 一致） ---------- */
+      /* ---------- 需求沟通聊天回合回传（归属校验在服务层：会话属主/项目须与 agent 一致；
+       * 落库成功后推 chat.event（USER_PUSH 第 8 帧，P1）→ 会话属主 Web 面板亚秒级收到消息。
+       * 推送对象 = agent.user_id：服务层已校验会话属主/项目与回传 agent 一致） ---------- */
       case 'chat_reply': {
         const res = chatService.handleChatReply(db, frame as never, agent.user_id, agent.project_id);
         // stale=回合已消解（重复/迟到回传，正常降级）→ info；not_found=归属不符 → warn
-        if (!res.ok && res.code !== 'stale') app.log.warn({ frame }, 'chat_reply rejected');
+        if (!res.ok) {
+          if (res.code !== 'stale') app.log.warn({ frame }, 'chat_reply rejected');
+          return;
+        }
+        wsHub.pushUser(agent.user_id, {
+          type: 'chat.event',
+          session_id: Number(frame.chat_id),
+          message: chatService.toChatMessageDTO(res.message),
+        });
         return;
       }
       case 'chat_fail': {
         const res = chatService.handleChatFail(db, frame as never, agent.user_id, agent.project_id);
-        if (!res.ok && res.code !== 'stale') app.log.warn({ frame }, 'chat_fail rejected');
+        if (!res.ok) {
+          if (res.code !== 'stale') app.log.warn({ frame }, 'chat_fail rejected');
+          return;
+        }
+        wsHub.pushUser(agent.user_id, {
+          type: 'chat.event',
+          session_id: Number(frame.chat_id),
+          message: chatService.toChatMessageDTO(res.message),
+        });
         return;
       }
       /* ---------- 升级通道回传帧（§6；帧经本 agent 已鉴权连接送达，身份即归属。

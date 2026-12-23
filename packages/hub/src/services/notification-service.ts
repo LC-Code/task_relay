@@ -6,7 +6,7 @@ import type { NotificationRow } from '../db/types.js';
 /**
  * 系统通知服务（通知中心模块）：任务关键状态事件 → 属主通知行。
  * 创建时机与状态迁移同路径（task-service handleComplete/handleFail、gateway question），
- * 保证「状态已迁、通知必达」；实时性不加推送帧（用户 WS 事件钉死 7 个），
+ * 保证「状态已迁、通知必达」；实时性不加通知专用推送帧，
  * Web 端由既有 task.status / task.message 帧驱动 REST 校准刷新。
  */
 
