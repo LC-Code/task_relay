@@ -45,6 +45,7 @@ export const CHAT_ERROR_LABELS: Record<string, string> = {
   session_closed: '本次沟通会话已结束（已由其创建任务），请重新发起沟通',
   message_cap: '本会话消息已达上限，请先创建任务后再发起新沟通',
   not_found: '沟通会话不存在或已被删除',
+  source_not_found: '接续任务编号不存在或无权访问（须为同项目内自己的任务），请检查后重试',
   chat_session_cap: '活跃沟通会话过多，请关闭部分对话框或稍后再试（孤儿会话 24 小时后自动回收）',
   project_not_found: '项目不存在或已被删除',
   no_messages: '还没有对话内容，请先发送至少一条消息',

@@ -346,9 +346,14 @@ export class ApiClient {
 
   /* ---------- chat（需求沟通聊天；实时性=REST 轮询，USER_PUSH 无聊天帧） ---------- */
 
-  /** 创建聊天会话（绑定项目；活跃会话上限 429 chat_session_cap） */
-  async createChatSession(projectId: number): Promise<ChatSession> {
-    const res = await this.request<{ session: ChatSession }>('POST', '/api/chat/sessions', { project_id: projectId });
+  /** 创建聊天会话（绑定项目；活跃会话上限 429 chat_session_cap）。
+   *  followupOf 可选（T-编号）：接续任务场景——Hub 归属+同项目校验（违者 404 source_not_found），
+   *  首轮 prompt 烘入源任务上下文（编号/标题/描述/结果摘要/状态） */
+  async createChatSession(projectId: number, followupOf?: string): Promise<ChatSession> {
+    const res = await this.request<{ session: ChatSession }>('POST', '/api/chat/sessions', {
+      project_id: projectId,
+      ...(followupOf ? { followup_of: followupOf } : {}),
+    });
     return res.session;
   }
 

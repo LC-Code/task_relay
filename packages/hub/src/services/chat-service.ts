@@ -12,8 +12,8 @@ import {
   type ChatMessageDTO,
   type ChatSessionDTO,
 } from '@taskrelay/shared';
-import { getProject } from '../db/repositories.js';
-import type { ChatMessageRow, ChatSessionRow, ProjectRow } from '../db/types.js';
+import { getProject, getTask, getTaskByPublicId } from '../db/repositories.js';
+import type { ChatMessageRow, ChatSessionRow, ProjectRow, TaskRow } from '../db/types.js';
 
 /**
  * 需求沟通聊天服务层：创建任务前与 Agent 对话澄清需求（T-41 聊天功能）。
@@ -35,6 +35,8 @@ export interface ChatDispatch {
 const SUMMARY_TITLE_MAX = 500;
 /** 沟通总结烘入 assign prompt 的描述截断 */
 const SUMMARY_DESCRIPTION_MAX = 2000;
+/** 接续源任务上下文块字段截断（描述/结果摘要；与 task-service 源摘要 SUMMARY_MAX 同量级） */
+const SOURCE_CONTEXT_FIELD_MAX = 800;
 
 /* ---------- 行 ↔ DTO ---------- */
 
@@ -77,19 +79,33 @@ export function getChatSessionRow(db: Database.Database, id: number, userId: num
  *  浏览器崩溃/放弃对话框留下的 active 会话不阻塞新沟通） */
 const STALE_SESSION_RECLAIM_H = 24;
 
-/** 创建聊天会话（绑定项目；活跃会话上限防孤儿堆积；超窗孤儿会话先回收） */
+/** 创建聊天会话（绑定项目；活跃会话上限防孤儿堆积；超窗孤儿会话先回收）。
+ *  followupOf（T-编号，可选）：接续任务场景——归属+同项目校验（不存在/他人/跨项目 →
+ *  source_not_found，404 语义，与 project 同批前置防半途失败），通过后落库 source_task_id
+ *  （内部 id，无 FK 同 tasks.chat_session_id 先例）→ 首轮 prompt 烘入【源任务上下文】块 */
 export function createChatSessionForUser(
   db: Database.Database,
   userId: number,
   projectId: number,
+  followupOf?: string | null,
 ): ChatServiceResult<{ session: ChatSessionRow }> {
   if (!getProject(db, projectId, userId)) return { ok: false, code: 'project_not_found' };
+  let sourceTaskId: number | null = null;
+  if (followupOf) {
+    const src = getTaskByPublicId(db, followupOf);
+    if (!src || src.user_id !== userId || src.project_id !== projectId) return { ok: false, code: 'source_not_found' };
+    sourceTaskId = src.id;
+  }
   db.prepare(
     "UPDATE chat_sessions SET status = 'closed', updated_at = datetime('now') WHERE user_id = ? AND status = 'active' AND updated_at < datetime('now', ?)",
   ).run(userId, `-${STALE_SESSION_RECLAIM_H} hours`);
   const active = (db.prepare("SELECT COUNT(*) AS n FROM chat_sessions WHERE user_id = ? AND status = 'active'").get(userId) as { n: number }).n;
   if (active >= CHAT_SESSION_CAP) return { ok: false, code: 'chat_session_cap' };
-  const info = db.prepare('INSERT INTO chat_sessions (user_id, project_id) VALUES (?, ?)').run(userId, projectId);
+  const info = db.prepare('INSERT INTO chat_sessions (user_id, project_id, source_task_id) VALUES (?, ?, ?)').run(
+    userId,
+    projectId,
+    sourceTaskId,
+  );
   const row = db.prepare('SELECT * FROM chat_sessions WHERE id = ?').get(Number(info.lastInsertRowid)) as ChatSessionRow;
   return { ok: true, session: row };
 }
@@ -216,13 +232,31 @@ export function requestChatSummaryForUser(
 
 /* ---------- prompt 组装 ---------- */
 
-/** 首轮烘角色块（需求沟通助手职责与约束）；后续轮次直发用户消息（resume 会话已含上下文） */
+/** 源任务上下文块（接续场景首轮烘入）：编号/标题/描述/结果摘要/状态；描述与结果摘要按
+ *  SOURCE_CONTEXT_FIELD_MAX 截断，缺失字段省略对应行（源任务未跑过则无结果摘要属正常） */
+function buildSourceTaskContextBlock(source: TaskRow): string {
+  const lines = ['【源任务上下文 · 自动生成】', `- 编号：${source.public_id}`, `- 标题：${source.title}`];
+  const description = source.description?.trim();
+  if (description) lines.push(`- 描述：${description.slice(0, SOURCE_CONTEXT_FIELD_MAX)}`);
+  const resultSummary = source.result_summary?.trim();
+  if (resultSummary) lines.push(`- 结果摘要：${resultSummary.slice(0, SOURCE_CONTEXT_FIELD_MAX)}`);
+  lines.push(`- 状态：${source.status}`);
+  return lines.join('\n');
+}
+
+/** 首轮烘角色块（需求沟通助手职责与约束）；后续轮次直发用户消息（resume 会话已含上下文）。
+ *  接续场景（session.source_task_id 非空且源任务在库）：角色块改「创建接续任务（接续自 T-n『标题』）」
+ *  并烘入【源任务上下文】块——Agent 首轮即掌握源任务信息；悬空 id（任务已不存在）防御性回落普通块 */
 export function buildChatTurnPrompt(db: Database.Database, session: ChatSessionRow, content: string, project: ProjectRow | null): string {
   if (session.session_id) return content;
   const projectName = project?.name ?? `#${session.project_id}`;
-  return [
-    '【需求沟通 · 平台自动追加】',
-    `你是 TaskRelay 的需求沟通助手。用户正在为项目「${projectName}」创建新任务，需求尚不明确，希望通过对话明确需求、确认方案。`,
+  const source = session.source_task_id !== null ? getTask(db, session.source_task_id, session.user_id) : null;
+  const roleLine = source
+    ? `你是 TaskRelay 的需求沟通助手。用户正在为项目「${projectName}」创建接续任务（接续自 ${source.public_id}「${source.title}」），需求尚不明确，希望通过对话明确需求、确认方案。`
+    : `你是 TaskRelay 的需求沟通助手。用户正在为项目「${projectName}」创建新任务，需求尚不明确，希望通过对话明确需求、确认方案。`;
+  const parts = ['【需求沟通 · 平台自动追加】', roleLine];
+  if (source) parts.push('', buildSourceTaskContextBlock(source));
+  parts.push(
     '要求：',
     '1. 用简体中文简洁回复（一般 ≤300 字），聚焦澄清需求：信息不足时提出关键问题（一次最多 2-3 个），并给出你的建议方案；',
     '2. 可以阅读项目代码辅助判断可行性，但不要修改任何文件、不要执行 git 提交；',
@@ -231,7 +265,8 @@ export function buildChatTurnPrompt(db: Database.Database, session: ChatSessionR
     '',
     '【用户消息】',
     content,
-  ].join('\n');
+  );
+  return parts.join('\n');
 }
 
 /** 总结回合 prompt：对话转写（最近 N 条）+ 结构化 JSON 输出指令 */

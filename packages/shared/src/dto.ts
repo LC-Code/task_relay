@@ -161,8 +161,12 @@ export type NotificationsResponse = z.infer<typeof NotificationsResponseSchema>;
 
 /* ---------- 需求沟通聊天 DTO（创建任务前与 Agent 澄清需求；IDOR：会话按属主校验，违者 404） ---------- */
 
-/** POST /api/chat/sessions 请求：聊天会话绑定项目（Agent 在该项目仓库内沟通） */
-export const CreateChatSessionRequestSchema = z.object({ project_id: z.number().int().min(0) }).strict();
+/** POST /api/chat/sessions 请求：聊天会话绑定项目（Agent 在该项目仓库内沟通）；
+ *  followup_of 可选（T-编号）：接续任务场景——Hub 按归属+同项目校验（违者 404 source_not_found）
+ *  后落库 source_task_id，首轮 prompt 烘入【源任务上下文】块 */
+export const CreateChatSessionRequestSchema = z
+  .object({ project_id: z.number().int().min(0), followup_of: PublicId.optional() })
+  .strict();
 
 /** POST /api/chat/sessions/:id/messages 请求 */
 export const ChatMessagePostSchema = z.object({ content: z.string().min(1).max(CHAT_TEXT_MAX) }).strict();

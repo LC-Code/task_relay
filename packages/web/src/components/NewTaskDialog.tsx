@@ -182,7 +182,9 @@ export function NewTaskDialog({ projects, onClose, onCreated, client, followupSo
 
   /* ---------- 需求沟通聊天 ---------- */
 
-  /** 聊一聊：已有会话 → 开合面板；无会话 → 需先选项目（会话绑定项目仓库）再创建 */
+  /** 聊一聊：已有会话 → 开合面板；无会话 → 需先选项目（会话绑定项目仓库）再创建。
+   *  接续编号现值随会话下发（followup_of）：接续入口预填与手动填编号两种场景统一生效——
+   *  Hub 校验归属后烘入源任务上下文，Agent 首轮即知晓接续对象；无效编号 404 → 错误提示 */
   const toggleChat = async (): Promise<void> => {
     if (chatSession) {
       setChatOpen((v) => !v);
@@ -195,7 +197,7 @@ export function NewTaskDialog({ projects, onClose, onCreated, client, followupSo
     setFormError(null);
     setServerError(null);
     try {
-      const s = await api.createChatSession(Number(projectId));
+      const s = await api.createChatSession(Number(projectId), followupOf.trim() || undefined);
       setChatSession(s);
       setChatOpen(true);
     } catch (err) {

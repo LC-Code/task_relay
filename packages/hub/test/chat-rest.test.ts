@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.js';
 import { hashPassword } from '../src/auth/password.js';
-import { createAgent, createProject, createUser, openDatabase, updateAgentHeartbeat, type HubDb } from '../src/db/index.js';
+import { createAgent, createProject, createTask, createUser, openDatabase, updateAgentHeartbeat, type HubDb } from '../src/db/index.js';
 import * as chatService from '../src/services/chat-service.js';
 import { wsHub } from '../src/ws/gateway.js';
 
@@ -268,5 +268,86 @@ describe('POST /api/tasks × chat_session_id', () => {
     });
     expect(cross.statusCode).toBe(404);
     expect(cross.json()).toEqual({ error: 'chat_session_not_found' });
+  });
+});
+
+describe('POST /api/chat/sessions × followup_of（接续源任务）', () => {
+  function mkRestTask(userId: number, projectId: number, title: string): { id: number; public_id: string } {
+    const row = createTask(hub.db, {
+      user_id: userId, project_id: projectId, title, description: '源描述', priority: 'medium',
+      permission_mode: null, timeout_s: null, max_budget_usd: null, auto_commit_push: 1,
+      followup_of: null, parent_source: null,
+    });
+    return { id: row.id, public_id: row.public_id };
+  }
+
+  it('合法编号 → 201 落库 source_task_id；首轮派发帧 prompt 烘入【源任务上下文】', async () => {
+    const src = mkRestTask(idA, projA.id, '源任务 A');
+    const r = await app.inject({
+      method: 'POST', url: '/api/chat/sessions', headers: auth(tokA),
+      payload: { project_id: projA.id, followup_of: src.public_id },
+    });
+    expect(r.statusCode).toBe(201);
+    const sessionId = (r.json().session as { id: number }).id;
+    const row = hub.db.prepare('SELECT source_task_id FROM chat_sessions WHERE id = ?').get(sessionId) as { source_task_id: number | null };
+    expect(row.source_task_id).toBe(src.id);
+    const m = await app.inject({
+      method: 'POST', url: `/api/chat/sessions/${sessionId}/messages`, headers: auth(tokA),
+      payload: { content: '接续怎么做？' },
+    });
+    expect(m.statusCode).toBe(201);
+    const frame = sentFrames[sentFrames.length - 1] as { type: string; prompt: string };
+    expect(frame.type).toBe('chat_assign');
+    expect(frame.prompt).toContain(`接续自 ${src.public_id}「源任务 A」`);
+    expect(frame.prompt).toContain('【源任务上下文 · 自动生成】');
+    expect(frame.prompt).toContain('- 描述：源描述');
+    expect(frame.prompt).toContain('接续怎么做？');
+  });
+
+  it('编号不存在/他人任务/跨项目任务 → 404 source_not_found（不建会话）', async () => {
+    const missing = await app.inject({
+      method: 'POST', url: '/api/chat/sessions', headers: auth(tokA),
+      payload: { project_id: projA.id, followup_of: 'T-999999' },
+    });
+    expect(missing.statusCode).toBe(404);
+    expect(missing.json()).toEqual({ error: 'source_not_found' });
+
+    const projB2 = createProject(hub.db, { user_id: idB, name: 'projB3', repo_path: '/home/b3/proj', base_branch: 'main' });
+    const taskB = mkRestTask(idB, projB2.id, '他人任务');
+    const crossUser = await app.inject({
+      method: 'POST', url: '/api/chat/sessions', headers: auth(tokA),
+      payload: { project_id: projA.id, followup_of: taskB.public_id },
+    });
+    expect(crossUser.statusCode).toBe(404);
+    expect(crossUser.json()).toEqual({ error: 'source_not_found' });
+
+    const projA2 = createProject(hub.db, { user_id: idA, name: 'projA2', repo_path: '/home/a/proj2', base_branch: 'main' });
+    const taskA2 = mkRestTask(idA, projA2.id, '同用户跨项目');
+    const crossProj = await app.inject({
+      method: 'POST', url: '/api/chat/sessions', headers: auth(tokA),
+      payload: { project_id: projA.id, followup_of: taskA2.public_id },
+    });
+    expect(crossProj.statusCode).toBe(404);
+    expect(crossProj.json()).toEqual({ error: 'source_not_found' });
+  });
+
+  it('编号格式非法（非 T-编号）→ 400 invalid_request（schema 正则拒收）', async () => {
+    const r = await app.inject({
+      method: 'POST', url: '/api/chat/sessions', headers: auth(tokA),
+      payload: { project_id: projA.id, followup_of: '5' },
+    });
+    expect(r.statusCode).toBe(400);
+    expect(r.json()).toEqual({ error: 'invalid_request' });
+  });
+
+  it('无 followup_of → 创建行为不变（201，source_task_id null）', async () => {
+    const r = await app.inject({
+      method: 'POST', url: '/api/chat/sessions', headers: auth(tokA),
+      payload: { project_id: projA.id },
+    });
+    expect(r.statusCode).toBe(201);
+    const sessionId = (r.json().session as { id: number }).id;
+    const row = hub.db.prepare('SELECT source_task_id FROM chat_sessions WHERE id = ?').get(sessionId) as { source_task_id: number | null };
+    expect(row.source_task_id).toBeNull();
   });
 });

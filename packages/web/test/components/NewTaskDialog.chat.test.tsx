@@ -44,13 +44,14 @@ interface HarnessState {
   sess: ChatSession;
   taskBody: Record<string, unknown> | null;
   sessionCreateStatus: number;
+  sessionCreateError: string;
 }
 
 function harness(): { calls: ReturnType<typeof fakeApi>['calls']; state: HarnessState } {
-  const state: HarnessState = { messages: [], sess: session(), taskBody: null, sessionCreateStatus: 201 };
+  const state: HarnessState = { messages: [], sess: session(), taskBody: null, sessionCreateStatus: 201, sessionCreateError: 'chat_session_cap' };
   const { calls } = fakeApi((call) => {
     if (call.method === 'POST' && call.path === '/api/chat/sessions') {
-      if (state.sessionCreateStatus !== 201) return { status: state.sessionCreateStatus, body: { error: 'chat_session_cap' } };
+      if (state.sessionCreateStatus !== 201) return { status: state.sessionCreateStatus, body: { error: state.sessionCreateError } };
       state.sess = session({ id: 1, project_id: Number((call.body as { project_id: number }).project_id) });
       return { status: 201, body: { session: state.sess } };
     }
@@ -203,5 +204,55 @@ describe('NewTaskDialog × 聊一聊', () => {
     const body = calls.find((c) => c.path === '/api/tasks')?.body as Record<string, unknown>;
     expect('chat_session_id' in body).toBe(false);
     expect(screen.queryByTestId('task-chat-gen-row')).toBeNull();
+  });
+
+  it('接续入口（followupSource 预填编号）开聊 → 建会话携带 followup_of', async () => {
+    const user = userEvent.setup();
+    const { calls } = harness();
+    render(
+      <NewTaskDialog
+        projects={[project({ id: 1, name: 'proj-a' })]}
+        onClose={() => undefined}
+        onCreated={() => undefined}
+        chatPollIntervalMs={POLL_MS}
+        followupSource={{ publicId: 'T-7', title: '源任务', description: '源描述', projectId: 1 }}
+      />,
+    );
+    await user.click(screen.getByTestId('task-chat-open'));
+    await waitFor(() => expect(screen.getByTestId('chat-panel')).toBeInTheDocument());
+    expect(calls.find((c) => c.path === '/api/chat/sessions')?.body).toEqual({ project_id: 1, followup_of: 'T-7' });
+  });
+
+  it('手动填接续编号后开聊 → followup_of 携带输入值', async () => {
+    const user = userEvent.setup();
+    const { calls } = harness();
+    render(<NewTaskDialog projects={[project({ id: 1 })]} onClose={() => undefined} onCreated={() => undefined} chatPollIntervalMs={POLL_MS} />);
+    await user.selectOptions(screen.getByLabelText('项目'), '1');
+    await user.type(screen.getByTestId('task-followup'), 'T-9');
+    await user.click(screen.getByTestId('task-chat-open'));
+    await waitFor(() => expect(screen.getByTestId('chat-panel')).toBeInTheDocument());
+    expect(calls.find((c) => c.path === '/api/chat/sessions')?.body).toEqual({ project_id: 1, followup_of: 'T-9' });
+  });
+
+  it('无编号开聊 → body 不含 followup_of 键（普通新建聊天行为不变）', async () => {
+    const user = userEvent.setup();
+    const { calls } = renderDialog();
+    await openChat(user);
+    const body = calls.find((c) => c.path === '/api/chat/sessions')?.body as Record<string, unknown>;
+    expect(body).toEqual({ project_id: 1 });
+    expect('followup_of' in body).toBe(false);
+  });
+
+  it('建会话 404 source_not_found（接续编号无效）→ 错误码转中文指引', async () => {
+    const user = userEvent.setup();
+    const h = harness();
+    h.state.sessionCreateStatus = 404;
+    h.state.sessionCreateError = 'source_not_found';
+    render(<NewTaskDialog projects={[project({ id: 1 })]} onClose={() => undefined} onCreated={() => undefined} chatPollIntervalMs={POLL_MS} />);
+    await user.selectOptions(screen.getByLabelText('项目'), '1');
+    await user.type(screen.getByTestId('task-followup'), 'T-999');
+    await user.click(screen.getByTestId('task-chat-open'));
+    await waitFor(() => expect(document.querySelector('.server-error')).toHaveTextContent('接续任务编号不存在'));
+    expect(screen.queryByTestId('chat-panel')).toBeNull();
   });
 });

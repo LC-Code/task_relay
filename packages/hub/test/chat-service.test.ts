@@ -9,6 +9,7 @@ import {
   createProject,
   createTask,
   createUser,
+  getProject,
   openDatabase,
   updateAgentHeartbeat,
   type HubDb,
@@ -19,6 +20,7 @@ import {
 } from '../src/services/task-service.js';
 import {
   buildChatContextBlock,
+  buildChatTurnPrompt,
   closeChatSession,
   createChatSessionForUser,
   expireStaleChatTurns,
@@ -62,6 +64,15 @@ function stack() {
 function mkSession(userId: number, projectId: number): number {
   const info = db.prepare('INSERT INTO chat_sessions (user_id, project_id) VALUES (?, ?)').run(userId, projectId);
   return Number(info.lastInsertRowid);
+}
+
+/** 仓库直建任务行（followup_of 校验/源任务上下文测试用；public_id = T-<id>） */
+function mkTask(userId: number, projectId: number, title: string): ReturnType<typeof createTask> {
+  return createTask(db, {
+    user_id: userId, project_id: projectId, title, description: null, priority: 'medium',
+    permission_mode: null, timeout_s: null, max_budget_usd: null, auto_commit_push: 1,
+    followup_of: null, parent_source: null,
+  });
 }
 
 /** 直接落一条消息行（绕过派发编排，测读取/回合处理用） */
@@ -547,5 +558,116 @@ describe('createTaskForUser × 聊天会话集成', () => {
       followup_of: null, parent_source: null,
     });
     expect(row.chat_session_id).toBeNull();
+  });
+});
+
+describe('createChatSessionForUser × followup_of（接续源任务）', () => {
+  it('合法编号 → source_task_id 落库（内部 id）；无编号 → null（普通聊天行为不变）', () => {
+    const { u, p } = stack();
+    const src = mkTask(u.id, p.id, '源任务');
+    const res = createChatSessionForUser(db, u.id, p.id, src.public_id);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.session.source_task_id).toBe(src.id);
+    expect(res.session.user_id).toBe(u.id);
+    expect(res.session.project_id).toBe(p.id);
+    const plain = createChatSessionForUser(db, u.id, p.id);
+    if (!plain.ok) return;
+    expect(plain.session.source_task_id).toBeNull();
+  });
+
+  it('编号不存在/他人任务/跨项目任务 → source_not_found（404 语义，不建会话）', () => {
+    const { u, other, p } = stack();
+    const p2 = createProject(db, { user_id: u.id, name: 'proj-b', repo_path: '/home/u/proj-b', base_branch: 'main' });
+    const otherTask = mkTask(other.id, p2.id, '他人任务');
+    const otherProjTask = mkTask(u.id, p2.id, '同用户跨项目');
+    expect(createChatSessionForUser(db, u.id, p.id, 'T-999999')).toEqual({ ok: false, code: 'source_not_found' });
+    expect(createChatSessionForUser(db, u.id, p.id, otherTask.public_id)).toEqual({ ok: false, code: 'source_not_found' });
+    expect(createChatSessionForUser(db, u.id, p.id, otherProjTask.public_id)).toEqual({ ok: false, code: 'source_not_found' });
+    expect((db.prepare('SELECT COUNT(*) AS n FROM chat_sessions').get() as { n: number }).n).toBe(0);
+  });
+});
+
+describe('buildChatTurnPrompt × 接续源任务上下文', () => {
+  it('首轮 + 源任务 → 角色块改「创建接续任务（接续自 T-n『标题』）」+【源任务上下文】块', () => {
+    const { u, p } = stack();
+    const src = mkTask(u.id, p.id, '修复登录 bug');
+    db.prepare("UPDATE tasks SET description = '登录页 500', status = 'done', result_summary = '已修复：token 刷新逻辑' WHERE id = ?").run(src.id);
+    const sid = mkSession(u.id, p.id);
+    db.prepare('UPDATE chat_sessions SET source_task_id = ? WHERE id = ?').run(src.id, sid);
+    const session = getChatSessionRow(db, sid, u.id);
+    expect(session).not.toBeNull();
+    const prompt = buildChatTurnPrompt(db, session!, '这个接续任务怎么做？', getProject(db, p.id, u.id));
+    expect(prompt).toContain('【需求沟通 · 平台自动追加】');
+    expect(prompt).toContain('创建接续任务');
+    expect(prompt).toContain(`接续自 ${src.public_id}「修复登录 bug」`);
+    expect(prompt).toContain('【源任务上下文 · 自动生成】');
+    expect(prompt).toContain(`- 编号：${src.public_id}`);
+    expect(prompt).toContain('- 标题：修复登录 bug');
+    expect(prompt).toContain('- 描述：登录页 500');
+    expect(prompt).toContain('- 结果摘要：已修复：token 刷新逻辑');
+    expect(prompt).toContain('- 状态：done');
+    // 首轮语义不变：要求块与用户消息保留
+    expect(prompt).toContain('proj-a');
+    expect(prompt).toContain('【用户消息】');
+    expect(prompt).toContain('这个接续任务怎么做？');
+  });
+
+  it('首轮无源任务 → 角色块保持「创建新任务」（回归：普通新建聊天不变）', () => {
+    const { u, p } = stack();
+    const sid = mkSession(u.id, p.id);
+    const session = getChatSessionRow(db, sid, u.id);
+    expect(session).not.toBeNull();
+    const prompt = buildChatTurnPrompt(db, session!, '我想加一个导出功能', getProject(db, p.id, u.id));
+    expect(prompt).toContain('正在为项目「proj-a」创建新任务');
+    expect(prompt).not.toContain('接续');
+    expect(prompt).not.toContain('源任务上下文');
+  });
+
+  it('后续轮（session_id 已有值）→ 有源任务也直发裸消息（resume 已含上下文）', () => {
+    const { u, p } = stack();
+    const src = mkTask(u.id, p.id, '源');
+    const sid = mkSession(u.id, p.id);
+    db.prepare('UPDATE chat_sessions SET source_task_id = ?, session_id = ? WHERE id = ?').run(src.id, 'cli-1', sid);
+    const session = getChatSessionRow(db, sid, u.id);
+    expect(session).not.toBeNull();
+    expect(buildChatTurnPrompt(db, session!, '第二问', getProject(db, p.id, u.id))).toBe('第二问');
+  });
+
+  it('描述/结果摘要超长 → 截断 800；字段缺失 → 省略对应行', () => {
+    const { u, p } = stack();
+    const src = mkTask(u.id, p.id, '长文源');
+    db.prepare('UPDATE tasks SET description = ?, result_summary = ? WHERE id = ?').run('d'.repeat(2000), 'r'.repeat(2000), src.id);
+    const sid = mkSession(u.id, p.id);
+    db.prepare('UPDATE chat_sessions SET source_task_id = ? WHERE id = ?').run(src.id, sid);
+    const session = getChatSessionRow(db, sid, u.id);
+    expect(session).not.toBeNull();
+    const prompt = buildChatTurnPrompt(db, session!, 'q', getProject(db, p.id, u.id));
+    expect(prompt).toContain(`- 描述：${'d'.repeat(800)}`);
+    expect(prompt).not.toContain('d'.repeat(801));
+    expect(prompt).toContain(`- 结果摘要：${'r'.repeat(800)}`);
+    expect(prompt).not.toContain('r'.repeat(801));
+    // 描述/结果摘要均缺失（普通新建未跑）→ 不输出对应行，编号/标题/状态仍在
+    const src2 = mkTask(u.id, p.id, '无描述源');
+    const sid2 = mkSession(u.id, p.id);
+    db.prepare('UPDATE chat_sessions SET source_task_id = ? WHERE id = ?').run(src2.id, sid2);
+    const session2 = getChatSessionRow(db, sid2, u.id);
+    expect(session2).not.toBeNull();
+    const prompt2 = buildChatTurnPrompt(db, session2!, 'q', getProject(db, p.id, u.id));
+    expect(prompt2).toContain('- 编号：');
+    expect(prompt2).not.toContain('- 描述：');
+    expect(prompt2).not.toContain('- 结果摘要：');
+    expect(prompt2).toContain('- 状态：pending');
+  });
+
+  it('源任务 id 悬空（任务已不存在）→ 回落普通角色块（防御，不打断沟通）', () => {
+    const { u, p } = stack();
+    const sid = mkSession(u.id, p.id);
+    db.prepare('UPDATE chat_sessions SET source_task_id = 999999 WHERE id = ?').run(sid);
+    const session = getChatSessionRow(db, sid, u.id);
+    expect(session).not.toBeNull();
+    const prompt = buildChatTurnPrompt(db, session!, 'q', getProject(db, p.id, u.id));
+    expect(prompt).toContain('创建新任务');
+    expect(prompt).not.toContain('源任务上下文');
   });
 });

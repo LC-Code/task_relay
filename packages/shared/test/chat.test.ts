@@ -83,6 +83,19 @@ describe('聊天 REST DTO', () => {
     expect(CreateChatSessionRequestSchema.safeParse({}).success).toBe(false);
   });
 
+  it('CreateChatSessionRequest 可选 followup_of（T-编号）：合法编号通过、非法格式拒绝、缺省仍合法', () => {
+    // 接续任务聊天上下文：建会话携带源任务编号 → Hub 校验归属后落库，首轮 prompt 烘入源任务上下文
+    expect(CreateChatSessionRequestSchema.safeParse({ project_id: 1, followup_of: 'T-5' }).success).toBe(true);
+    expect(CreateChatSessionRequestSchema.safeParse({ project_id: 1, followup_of: 'T-123456789' }).success).toBe(true);
+    expect(CreateChatSessionRequestSchema.safeParse({ project_id: 1, followup_of: '5' }).success).toBe(false);
+    expect(CreateChatSessionRequestSchema.safeParse({ project_id: 1, followup_of: 'T-' }).success).toBe(false);
+    expect(CreateChatSessionRequestSchema.safeParse({ project_id: 1, followup_of: 't-5' }).success).toBe(false);
+    expect(CreateChatSessionRequestSchema.safeParse({ project_id: 1, followup_of: '' }).success).toBe(false);
+    expect(CreateChatSessionRequestSchema.safeParse({ project_id: 1, followup_of: 5 }).success).toBe(false);
+    // 缺省（普通新建聊天）行为不变
+    expect(CreateChatSessionRequestSchema.safeParse({ project_id: 1 }).success).toBe(true);
+  });
+
   it('ChatMessagePost：content 1..CHAT_TEXT_MAX', () => {
     expect(ChatMessagePostSchema.safeParse({ content: 'a' }).success).toBe(true);
     expect(ChatMessagePostSchema.safeParse({ content: '' }).success).toBe(false);

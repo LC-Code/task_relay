@@ -27,9 +27,9 @@ function resolveChatAgent(req: FastifyRequest, projectId: number): number | null
   return agentId;
 }
 
-/** 服务层错误码 → HTTP 状态（not_found/project_not_found → 404；cap → 429；其余回合冲突 → 409） */
+/** 服务层错误码 → HTTP 状态（not_found/project_not_found/source_not_found → 404；cap → 429；其余回合冲突 → 409） */
 function errorStatus(code: string): number {
-  if (code === 'not_found' || code === 'project_not_found') return 404;
+  if (code === 'not_found' || code === 'project_not_found' || code === 'source_not_found') return 404;
   if (code === 'chat_session_cap') return 429;
   return 409;
 }
@@ -45,11 +45,12 @@ function parseSessionId(req: { params: { id: string } }, reply: FastifyReply): n
 }
 
 export async function chatRoutes(app: FastifyInstance): Promise<void> {
-  /** 创建聊天会话（绑定项目；活跃会话上限 429 chat_session_cap） */
+  /** 创建聊天会话（绑定项目；活跃会话上限 429 chat_session_cap；
+   *  followup_of 可选=T-编号：接续场景归属+同项目校验，违者 404 source_not_found） */
   app.post('/api/chat/sessions', { preHandler: pre }, async (req, reply) => {
     const parsed = CreateChatSessionRequestSchema.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
-    const res = chatService.createChatSessionForUser(req.server.db, req.user!.id, parsed.data.project_id);
+    const res = chatService.createChatSessionForUser(req.server.db, req.user!.id, parsed.data.project_id, parsed.data.followup_of);
     if (!res.ok) return reply.code(errorStatus(res.code)).send({ error: res.code });
     return reply.code(201).send({ session: chatService.toChatSessionDTO(res.session) });
   });

@@ -117,6 +117,8 @@ export interface ChatSessionRow {
   status: 'active' | 'closed';
   /** 「从对话生成」最新成功产物 JSON {"title","description"}（无/解析失败为 null） */
   summary_json: string | null;
+  /** 接续源任务内部 id（null=普通新建聊天；创建时归属+同项目校验，首轮 prompt 烘入源任务上下文） */
+  source_task_id: number | null;
   created_at: string;
   updated_at: string;
 }

@@ -136,7 +136,12 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
   （全量消息列表；懒过期：Hub 无定时器，读取/新发时把超宽限期
   （CHAT_EXPIRE_S=超时+60s）的 pending 回合置 failed{timeout}）
 - REST 端点（用户 JWT；IDOR：非属主一律 404）：POST /api/chat/sessions（绑定项目，活跃上限
-  CHAT_SESSION_CAP=20→429；超 24h 无活动的孤儿 active 会话在下次创建时自动回收关闭——防 cap 死路）·
+  CHAT_SESSION_CAP=20→429；超 24h 无活动的孤儿 active 会话在下次创建时自动回收关闭——防 cap 死路；
+  可选 `followup_of`（T-编号）=接续任务场景：归属+同项目校验（不存在/他人/跨项目 → 404
+  source_not_found）后落库 `chat_sessions.source_task_id`（内部 id，无 FK 同 tasks.chat_session_id
+  先例）→ 首轮 chat_assign prompt 角色块改「创建接续任务（接续自 T-n『标题』）」并烘入
+  【源任务上下文】块（编号/标题/描述/结果摘要/状态；描述与结果摘要各截断 800、缺失字段省略；
+  悬空 id 防御性回落普通角色块）——Web 接续入口预填与手动填编号统一随会话下发）·
   GET /api/chat/sessions/:id · DELETE /api/chat/sessions/:id（对话框放弃路径关闭会话，幂等 204；
   Web 端对话框卸载时尽力调用）· POST …/messages（无在线 Agent→409 no_agent_online；回合未消→
   409 turn_in_progress；会话关闭→409 session_closed；纯空白 content→400）·

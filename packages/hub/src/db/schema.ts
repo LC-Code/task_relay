@@ -62,6 +62,9 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
   session_id TEXT,
   status TEXT NOT NULL DEFAULT 'active',
   summary_json TEXT,
+  -- 接续源任务内部 id（无 FK 同 tasks.chat_session_id 先例：源任务归档/删除不违会话外键；
+  -- 归属+同项目校验在服务层；首轮 prompt 烘入【源任务上下文】；存量库经 PRAGMA 列迁移补列）
+  source_task_id INTEGER,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
