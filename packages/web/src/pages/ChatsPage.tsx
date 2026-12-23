@@ -1,0 +1,215 @@
+import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
+import { AgentChatPanel } from '../components/AgentChatPanel';
+import { Icon } from '../components/Icon';
+import { NewTaskDialog } from '../components/NewTaskDialog';
+import { ApiError } from '../api/client';
+import { chatErrorText } from '../constants';
+import { formatDateTime } from '../format';
+import { useAuth } from '../state/auth';
+import type { ChatSession, ChatSessionListItem, Project } from '../api/types';
+
+export interface ChatsPageProps {
+  /** 侧栏中部项目过滤（T-39）：非 null → 仅显示该项目会话（客户端投影） */
+  selectedProjectId?: number | null;
+}
+
+/** 会话列表轻轮询间隔（状态/预览同步——他端建任务关会话、Agent 回复后预览更新） */
+const LIST_POLL_MS = 10_000;
+
+/**
+ * 会话中心（T-63）：按项目浏览全部聊一聊会话——active 可继续聊（关闭对话框/刷新/换设备
+ * 均可找回），closed 只读但可「从对话生成」转任务（summarize 已放宽 closed）。
+ * 生命周期：显式「结束」操作 + 服务端 24h 超时回收兜底（对话框关闭不再删除会话）。
+ * 布局：左列会话列表（active 优先 + 时间倒序），右列选中会话面板（复用 AgentChatPanel，
+ * key=session.id 切换重挂载）+ 操作行（active=结束 / closed=转为任务）。
+ */
+export function ChatsPage({ selectedProjectId = null }: ChatsPageProps): ReactElement {
+  const { client } = useAuth();
+  const [sessions, setSessions] = useState<ChatSessionListItem[] | null>(null);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  /** 选中会话完整行（面板 props 需要 ChatSession；GET :id 取） */
+  const [selected, setSelected] = useState<ChatSession | null>(null);
+  const [ending, setEnding] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  /** 操作/选择动作守卫：卸载后不再回写 state */
+  const aliveRef = useRef(true);
+  useEffect(
+    () => () => {
+      aliveRef.current = false;
+    },
+    [],
+  );
+
+  const load = useCallback(() => {
+    Promise.all([client.listChatSessions(), client.listProjects()])
+      .then(([s, p]) => {
+        if (!aliveRef.current) return;
+        setSessions(s);
+        setProjects(p);
+        setError(null);
+      })
+      .catch((err: unknown) => {
+        if (aliveRef.current) setError(err instanceof ApiError ? chatErrorText(err.code) : 'load_failed');
+      });
+  }, [client]);
+
+  useEffect(() => {
+    load();
+    const timer = setInterval(load, LIST_POLL_MS);
+    return () => clearInterval(timer);
+  }, [load]);
+
+  /** 选中会话：GET 详情（面板需要完整 ChatSession；列表项不含 session_id） */
+  useEffect(() => {
+    if (selectedId === null) {
+      setSelected(null);
+      return;
+    }
+    let cancelled = false;
+    client
+      .getChatSession(selectedId)
+      .then((res) => {
+        if (!cancelled && aliveRef.current) setSelected(res.session);
+      })
+      .catch(() => {
+        if (!cancelled && aliveRef.current) setSelected(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, selectedId]);
+
+  const projectName = (projectId: number): string => projects.find((p) => p.id === projectId)?.name ?? `project#${projectId}`;
+
+  /** 显式结束（DELETE 幂等关会话）：closed 后刷新列表 + 面板转只读 */
+  const handleEnd = async (): Promise<void> => {
+    if (selectedId === null || ending) return;
+    setEnding(true);
+    try {
+      await client.deleteChatSession(selectedId);
+      setSelected((prev) => (prev ? { ...prev, status: 'closed' } : prev));
+      load();
+    } catch (err) {
+      setError(err instanceof ApiError ? chatErrorText(err.code) : 'request_failed');
+    } finally {
+      setEnding(false);
+    }
+  };
+
+  /** 建任务成功：会话已由 Hub 关闭 → 刷新列表 + 关对话框（onCreated 已导航去任务页） */
+  const handleCreated = (): void => {
+    setCreateOpen(false);
+    setSelected((prev) => (prev ? { ...prev, status: 'closed' } : prev));
+    load();
+  };
+
+  const visible = (sessions ?? []).filter((s) => selectedProjectId === null || s.project_id === selectedProjectId);
+
+  return (
+    <div className="chats-page" data-testid="chats-page">
+      <header className="board-header">
+        <h1>会话</h1>
+        {selectedProjectId !== null ? (
+          <span className="hint board-filter-chip" data-testid="chats-project-filter">
+            项目：{projectName(selectedProjectId)}
+          </span>
+        ) : null}
+        {sessions !== null ? (
+          <span className="hint" data-testid="chats-count">
+            {visible.filter((s) => s.status === 'active').length} 个进行中 · {visible.length} 个会话
+          </span>
+        ) : null}
+      </header>
+      <p className="page-desc" data-testid="chats-page-desc">
+        需求沟通会话中心：进行中的会话可随时回来继续聊（关闭新建任务对话框不会丢失）；已结束的会话只读留档，可「转为任务」把对话总结回填建任务；超 24h 无活动的会话由服务端自动结束。
+      </p>
+      {error ? (
+        <p role="alert" data-testid="chats-error" className="form-error">
+          操作失败：{error}
+        </p>
+      ) : null}
+
+      {sessions === null ? (
+        <p className="hint">加载中…</p>
+      ) : visible.length === 0 ? (
+        <p className="empty">暂无会话——在新建任务对话框点「聊一聊」开始与 Agent 沟通需求</p>
+      ) : (
+        <div className="chats-layout">
+          <ul className="chats-list" data-testid="chats-list">
+            {visible.map((s) => (
+              <li key={s.id}>
+                <button
+                  type="button"
+                  className={s.id === selectedId ? 'chats-item active' : 'chats-item'}
+                  data-testid={`chats-item-${s.id}`}
+                  aria-pressed={s.id === selectedId}
+                  onClick={() => setSelectedId(s.id)}
+                >
+                  <span className="chats-item-top">
+                    <span className="chats-item-project">{projectName(s.project_id)}</span>
+                    <span className={s.status === 'active' ? 'chat-status-badge active' : 'chat-status-badge'} data-testid={`chats-status-${s.id}`}>
+                      {s.status === 'active' ? '进行中' : '已结束'}
+                    </span>
+                  </span>
+                  <span className="chats-item-preview">{s.preview ?? (s.summary ? s.summary.title : '（暂无消息）')}</span>
+                  <span className="chats-item-meta hint">
+                    {s.message_count} 条消息 · {formatDateTime(s.updated_at)}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+
+          <div className="chats-detail" data-testid="chats-detail">
+            {selected ? (
+              <>
+                <div className="chats-detail-bar">
+                  <span className={selected.status === 'active' ? 'chat-status-badge active' : 'chat-status-badge'}>
+                    {selected.status === 'active' ? '进行中' : '已结束（只读）'}
+                  </span>
+                  <span className="hint">
+                    {projectName(selected.project_id)} · {formatDateTime(selected.updated_at)}
+                  </span>
+                  <span className="chats-detail-actions">
+                    {selected.status === 'active' ? (
+                      <button type="button" data-testid="chats-end" disabled={ending} onClick={() => void handleEnd()}>
+                        <Icon name="check" />
+                        {ending ? '结束中…' : '结束会话'}
+                      </button>
+                    ) : (
+                      <button type="button" data-testid="chats-to-task" onClick={() => setCreateOpen(true)}>
+                        <Icon name="git-branch" />
+                        转为任务
+                      </button>
+                    )}
+                  </span>
+                </div>
+                <AgentChatPanel
+                  key={selected.id}
+                  session={selected}
+                  client={client}
+                  pollIntervalMs={2_000}
+                  onClose={() => setSelectedId(null)}
+                />
+              </>
+            ) : (
+              <p className="hint chats-detail-empty">从左侧选择一个会话查看对话；进行中的会话可直接继续沟通。</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {createOpen && selected ? (
+        <NewTaskDialog
+          projects={projects}
+          initialChatSession={selected}
+          defaultProjectId={selected.project_id}
+          onClose={() => setCreateOpen(false)}
+          onCreated={handleCreated}
+        />
+      ) : null}
+    </div>
+  );
+}

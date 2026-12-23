@@ -99,6 +99,15 @@ export function AgentChatPanel({
   const settledRef = useRef(false);
   const onSummarySettledRef = useRef(onSummarySettled);
   onSummarySettledRef.current = onSummarySettled;
+  // 父层 session prop 状态下降沿（active→closed，如会话页显式「结束」）→ 本地立即转只读，
+  // 不等下一轮轮询（2s 延迟内输入框仍可键入，结束操作应即时生效）
+  const sessionStatusRef = useRef(session.status);
+  useEffect(() => {
+    if (sessionStatusRef.current === 'active' && session.status === 'closed') {
+      setSess((prev) => (prev.id === session.id && prev.status === 'active' ? { ...prev, status: 'closed' } : prev));
+    }
+    sessionStatusRef.current = session.status;
+  }, [session]);
   // 轮询 tick 句柄（chat.event 帧到达后触发一轮校准；卸载/重建时复位为 no-op）
   const tickRef = useRef<() => void>(() => undefined);
   // 新的总结请求 → 重置终态监测（同一请求只回调一次）

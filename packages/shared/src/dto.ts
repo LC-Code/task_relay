@@ -3,6 +3,7 @@ import {
   CHAT_IMAGE_MAX_PER_MSG,
   CHAT_MESSAGE_KINDS,
   CHAT_ROLES,
+  CHAT_SESSION_LIST_LIMIT,
   CHAT_SESSION_STATUSES,
   CHAT_TEXT_MAX,
   CHAT_TURN_STATUSES,
@@ -239,3 +240,29 @@ export const ChatSessionResponseSchema = z
 export type ChatSessionDTO = z.infer<typeof ChatSessionSchema>;
 export type ChatMessageDTO = z.infer<typeof ChatMessageSchema>;
 export type ChatSummaryDTO = z.infer<typeof ChatSummarySchema>;
+
+/**
+ * 会话列表项（GET /api/chat/sessions?project_id=&status=）：会话页按项目浏览历史会话。
+ * preview = 最近一条对话消息（kind=message）内容单行截断（无消息 → null）；
+ * message_count = 对话消息条数（不含 summarize_request/summary 元回合）
+ */
+export const ChatSessionListItemSchema = z
+  .object({
+    id: z.number().int(),
+    project_id: z.number().int(),
+    status: z.enum(CHAT_SESSION_STATUSES),
+    summary: ChatSummarySchema.nullable(),
+    preview: z.string().nullable(),
+    message_count: z.number().int().nonnegative(),
+    created_at: z.string(),
+    updated_at: z.string(),
+  })
+  .strict();
+export type ChatSessionListItemDTO = z.infer<typeof ChatSessionListItemSchema>;
+
+/** GET /api/chat/sessions 响应（active 优先 + updated_at 倒序，上限 CHAT_SESSION_LIST_LIMIT） */
+export const ChatSessionsResponseSchema = z
+  .object({
+    sessions: z.array(ChatSessionListItemSchema).max(CHAT_SESSION_LIST_LIMIT),
+  })
+  .strict();

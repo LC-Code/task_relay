@@ -26,6 +26,17 @@ function messageErrorText(code: string): string {
   return code === 'terminal_state' ? '任务已终止，无法发送消息' : code;
 }
 
+/**
+ * 消息合并进详情（按 id 去重 + 按 id 排序）：WS task.message 帧与 REST 发送返回两个入口共用。
+ * T-63 回归修复：hub 落库后立即推 WS 帧、REST 响应经 HTTP 往返晚到——此前 REST 分支裸 append
+ * 无去重，同一条用户消息渲染两条、刷新才恢复；两入口统一走本合并后无论到达顺序均幂等。
+ */
+function mergeMessage(prev: TaskDetail | null, incoming: Message): TaskDetail | null {
+  if (!prev) return prev;
+  if (prev.messages.some((m) => m.id === incoming.id)) return prev;
+  return { ...prev, messages: [...prev.messages, incoming].sort((a, b) => a.id - b.id) };
+}
+
 function actionErrorText(code: string): string {
   switch (code) {
     case 'bad_transition':
@@ -99,9 +110,7 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
           setDetail((prev) => (prev ? { ...prev, task: { ...prev.task, status: f.status as TaskStatus } } : prev));
           break;
         case 'task.message':
-          setDetail((prev) =>
-            prev && !prev.messages.some((m) => m.id === f.message.id) ? { ...prev, messages: [...prev.messages, f.message] } : prev,
-          );
+          setDetail((prev) => mergeMessage(prev, f.message));
           break;
         case 'task.artifact':
           // 推送帧仅含摘要（无 mime_type）→ 重拉列表以决定 inline/attachment
@@ -144,7 +153,8 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
     try {
       const res = await client.postMessage(publicId, { content });
       if ('message' in res) {
-        setDetail((prev) => (prev ? { ...prev, messages: [...prev.messages, res.message] } : prev));
+        // 与 WS task.message 帧同路径合并（去重 + 排序）：WS 帧常先于本响应到达（T-63 回归）
+        setDetail((prev) => mergeMessage(prev, res.message));
       }
       return true;
     } catch (err) {

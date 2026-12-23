@@ -59,12 +59,17 @@ cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web
 - 执行结果列都在 tasks 表：`result_summary/error/cost_usd/num_turns/model_usage_json/diff_snapshot/commits_json/
   session_id/started_at/finished_at`；Hub 级执行记录 = 按项目聚合这些列（不另建表）。
 - 迁移方式：`openDatabase` 每次启动全量幂等 DDL（IF NOT EXISTS）+ PRAGMA 列迁移（agents/tasks 表）。
-- **需求沟通聊天**（建任务「聊一聊」侧栏）：`chat_sessions/chat_messages` 表 + Agent 帧
-  `chat_assign/chat_reply/chat_fail`（纯对话通道：无标记行/产物/git）+ 用户推送第 8 帧
+- **需求沟通聊天**（建任务「聊一聊」侧栏 + **会话中心页 T-63**）：`chat_sessions/chat_messages` 表
+  + Agent 帧 `chat_assign/chat_reply/chat_fail`（纯对话通道：无标记行/产物/git）+ 用户推送第 8 帧
   `chat.event{session_id,message}` 实时下行（回传落库后 hub 推会话属主；REST 轮询保留作
   断线重连兜底；协议基线 7→8 修订经批准，tp conform/doc-alignment 已同步）；
   `tasks.chat_session_id`（无 FK 同 schedule_id 先例）→ 沟通记录
-  烘入 assign prompt、建任务即关会话。**独立聊天线程**（T-54）：聊天不取 per-workdir 锁、与任务
+  烘入 assign prompt、建任务即关会话。**会话生命周期（T-63）**：关闭新建任务对话框**不删会话**
+  （active 随时在 `#/chats` 会话页找回续聊）；结束 = 会话页显式 DELETE + 服务端 24h 懒回收兜底
+  （创建与列表读取两路径）；新建任务点聊一聊**恢复**同项目 active 会话（显式「新开沟通」保留）；
+  closed 只读但 `POST …/summarize` **放行**（会话页「转为任务」：NewTaskDialog `initialChatSession`
+  注入 + 总结回填）；列表 API `GET /api/chat/sessions?project_id=&status=`（preview/message_count
+  聚合）。**独立聊天线程**（T-54）：聊天不取 per-workdir 锁、与任务
   并发，安全兜底 = 只读硬约束 `CHAT_DISALLOWED_TOOLS`（deny 写类/委派类，bypass 下仍生效）。
   **图片收发**：消息带 `image_ids`（≤3 张/条、单张 ≤5MB，uploads 表引用）→ `chat_messages.attachments_json`
   + `chat_assign.images?` 元数据（不内联 base64）；agent 经 `GET /api/agent/uploads/:id` 下载到仓库外

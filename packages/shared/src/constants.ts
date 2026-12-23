@@ -133,6 +133,10 @@ export const CHAT_SUMMARY_TRANSCRIPT_MESSAGES = 40;
 export const CHAT_SUMMARY_TRANSCRIPT_MSG_MAX = 1000;
 /** 聊天回合懒过期宽限（秒）：Agent 执行超时 + 60s 余量；Hub 无定时器，读取/新发时按 created_at 判定 */
 export const CHAT_EXPIRE_S = CHAT_TIMEOUT_S + 60;
+/** 会话列表项预览文本截断（最近一条对话消息内容，纯文本单行化） */
+export const CHAT_SESSION_PREVIEW_MAX = 80;
+/** 会话列表返回条数上限（按 active 优先 + updated_at 倒序） */
+export const CHAT_SESSION_LIST_LIMIT = 100;
 
 /* ---------- Agent 升级通道与取消回滚（docs/agent-upgrade.md §5-§10，二期） ---------- */
 

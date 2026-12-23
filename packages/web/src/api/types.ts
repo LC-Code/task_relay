@@ -268,6 +268,18 @@ export interface ChatSessionResponse {
   last_id: number | null;
 }
 
+/** 会话列表项（GET /api/chat/sessions；T-63 会话中心）：preview=最近一条对话消息单行截断 */
+export interface ChatSessionListItem {
+  id: number;
+  project_id: number;
+  status: 'active' | 'closed';
+  summary: ChatSummary | null;
+  preview: string | null;
+  message_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
 /** PATCH /api/tasks/:publicId 输入（仅待领取任务可编辑）；description null = 清空描述 */
 export interface UpdateTaskInput {
   title?: string;

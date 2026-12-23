@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type Database from 'better-sqlite3';
-import { CHAT_IMAGE_MAX_BYTES, CHAT_MESSAGE_CAP, CHAT_SESSION_CAP, CHAT_TIMEOUT_S } from '@taskrelay/shared';
+import { CHAT_IMAGE_MAX_BYTES, CHAT_MESSAGE_CAP, CHAT_SESSION_CAP, CHAT_SESSION_PREVIEW_MAX, CHAT_TIMEOUT_S } from '@taskrelay/shared';
 import {
   createAgent,
   createProject,
@@ -32,6 +32,7 @@ import {
   handleChatFail,
   handleChatReply,
   listChatSessionForUser,
+  listChatSessionsForUser,
   parseChatAttachments,
   parseSummaryJson,
   postChatMessageForUser,
@@ -857,5 +858,100 @@ describe('buildChatTurnPrompt × 接续源任务上下文', () => {
     const prompt = buildChatTurnPrompt(db, session!, 'q', getProject(db, p.id, u.id));
     expect(prompt).toContain('创建新任务');
     expect(prompt).not.toContain('源任务上下文');
+  });
+});
+describe('listChatSessionsForUser（会话列表 · T-63 会话中心）', () => {
+  it('返回属主会话：preview=最近一条对话消息截断、message_count 只计 kind=message、active 优先 + updated_at 倒序', () => {
+    const { u, p } = stack();
+    const s1 = mkSession(u.id, p.id);
+    mkMessage(s1, 'user', 'message', '第一条消息', 'replied', 7200);
+    mkMessage(s1, 'agent', 'message', `第二条${'长'.repeat(100)}`, 'replied', 3600);
+    mkMessage(s1, 'system', 'summarize_request', '', 'replied', 1800); // 元回合不计入 count/preview
+    const s2 = mkSession(u.id, p.id);
+    closeChatSession(db, s2);
+    const s3 = mkSession(u.id, p.id); // 空会话（active）
+    db.prepare("UPDATE chat_sessions SET updated_at = datetime('now', '-1 hour') WHERE id = ?").run(s1);
+
+    const list = listChatSessionsForUser(db, u.id);
+    expect(list.map((s) => s.id)).toEqual([s3, s1, s2]); // active（新→旧）先于 closed
+    const item1 = list.find((s) => s.id === s1)!;
+    expect(item1.message_count).toBe(2);
+    expect(item1.preview).toContain('第二条长');
+    expect(item1.preview!.length).toBeLessThanOrEqual(CHAT_SESSION_PREVIEW_MAX);
+    const item3 = list.find((s) => s.id === s3)!;
+    expect(item3.preview).toBeNull();
+    expect(item3.message_count).toBe(0);
+  });
+
+  it('24h 无活动的 active 会话在读取时被懒回收为 closed（会话页打开即回收兜底）', () => {
+    const { u, p } = stack();
+    const stale = mkSession(u.id, p.id);
+    db.prepare("UPDATE chat_sessions SET updated_at = datetime('now', '-25 hours') WHERE id = ?").run(stale);
+    const fresh = mkSession(u.id, p.id);
+    const list = listChatSessionsForUser(db, u.id);
+    const st = list.find((s) => s.id === stale)!;
+    const fr = list.find((s) => s.id === fresh)!;
+    expect(st.status).toBe('closed');
+    expect(fr.status).toBe('active');
+  });
+
+  it('过滤：project_id / status；他人会话不可见（IDOR 隔离）', () => {
+    const { u, other, p } = stack();
+    const p2 = createProject(db, { user_id: u.id, name: 'proj-b', repo_path: '/home/u/p2', base_branch: 'main' });
+    const sA = mkSession(u.id, p.id);
+    const sB = mkSession(u.id, p2.id);
+    closeChatSession(db, sB);
+    mkSession(other.id, p.id); // 他人会话
+
+    expect(listChatSessionsForUser(db, u.id, { projectId: p.id }).map((s) => s.id)).toEqual([sA]);
+    expect(listChatSessionsForUser(db, u.id, { status: 'closed' }).map((s) => s.id)).toEqual([sB]);
+    expect(listChatSessionsForUser(db, other.id).length).toBe(1);
+  });
+});
+
+describe('summarize × closed 会话放宽（T-63：closed 可「从对话生成」）', () => {
+  it('closed 会话 requestChatSummary → ok（不再 session_closed）；产物仍可落 summary_json', () => {
+    const { u, p, agent } = stack();
+    updateAgentHeartbeat(db, agent.id, { status: 'online', last_seen_at: new Date().toISOString() });
+    const s = createChatSessionForUser(db, u.id, p.id);
+    expect(s.ok).toBe(true);
+    mkMessage((s as { session: { id: number } }).session.id, 'user', 'message', '聊了需求', 'replied');
+    closeChatSession(db, (s as { session: { id: number } }).session.id);
+
+    const req = requestChatSummaryForUser(db, u.id, (s as { session: { id: number } }).session.id, agent.id);
+    expect(req.ok).toBe(true);
+    // 回传总结 → summary 行落库 + summary_json 更新（closed 会话同样生效）
+    const rep = handleChatReply(
+      db,
+      { chat_id: (s as { session: { id: number } }).session.id, message_id: (req as { message: { id: number } }).message.id, session_id: 'cli-1', result: '{"title":"t","description":"d"}' },
+      u.id,
+      p.id,
+    );
+    expect(rep.ok).toBe(true);
+    const row = getChatSessionRow(db, (s as { session: { id: number } }).session.id, u.id)!;
+    expect(row.summary_json).toContain('"title":"t"');
+    expect(row.status).toBe('closed'); // 状态保持 closed（只读）
+  });
+
+  it('closed 会话发消息仍被拦（session_closed）——只读语义不变', () => {
+    const { u, p, agent } = stack();
+    updateAgentHeartbeat(db, agent.id, { status: 'online', last_seen_at: new Date().toISOString() });
+    const s = createChatSessionForUser(db, u.id, p.id);
+    expect(s.ok).toBe(true);
+    const sid = (s as { session: { id: number } }).session.id;
+    closeChatSession(db, sid);
+    const post = postChatMessageForUser(db, u.id, sid, '还想聊', agent.id);
+    expect(post).toEqual({ ok: false, code: 'session_closed' });
+  });
+
+  it('closed 会话无用户消息 → summarize 仍 no_messages', () => {
+    const { u, p, agent } = stack();
+    updateAgentHeartbeat(db, agent.id, { status: 'online', last_seen_at: new Date().toISOString() });
+    const s = createChatSessionForUser(db, u.id, p.id);
+    expect(s.ok).toBe(true);
+    const sid = (s as { session: { id: number } }).session.id;
+    closeChatSession(db, sid);
+    const req = requestChatSummaryForUser(db, u.id, sid, agent.id);
+    expect(req).toEqual({ ok: false, code: 'no_messages' });
   });
 });

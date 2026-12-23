@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ChatMessagePostSchema, CreateChatSessionRequestSchema } from '@taskrelay/shared';
 import { authenticateBearer } from '../auth/middleware.js';
+import { getProject } from '../db/repositories.js';
 import * as chatService from '../services/chat-service.js';
 import { wsHub } from '../ws/gateway.js';
 
@@ -47,6 +48,26 @@ function parseSessionId(req: { params: { id: string } }, reply: FastifyReply): n
 }
 
 export async function chatRoutes(app: FastifyInstance): Promise<void> {
+  /** 会话列表（T-63 会话中心）：属主全部会话（active 优先 + updated_at 倒序，≤100 条），
+   *  可选 project_id / status 过滤（恢复接续入口 = status=active&project_id= 取首条）；
+   *  读取前懒回收 24h 超窗 active 会话 */
+  app.get<{ Querystring: { project_id?: string; status?: string } }>('/api/chat/sessions', { preHandler: pre }, (req, reply) => {
+    let projectId: number | undefined;
+    if (req.query.project_id !== undefined) {
+      const n = Number(req.query.project_id);
+      if (!Number.isInteger(n) || n <= 0) return notFound(reply);
+      // 归属校验（他人项目 → 404 project_not_found，同创建路径语义）
+      if (!getProject(req.server.db, n, req.user!.id)) return reply.code(404).send({ error: 'project_not_found' });
+      projectId = n;
+    }
+    let status: 'active' | 'closed' | undefined;
+    if (req.query.status !== undefined) {
+      if (req.query.status !== 'active' && req.query.status !== 'closed') return reply.code(400).send({ error: 'invalid_request' });
+      status = req.query.status;
+    }
+    return { sessions: chatService.listChatSessionsForUser(req.server.db, req.user!.id, { projectId, status }) };
+  });
+
   /** 创建聊天会话（绑定项目；活跃会话上限 429 chat_session_cap；
    *  followup_of 可选=T-编号：接续场景归属+同项目校验，违者 404 source_not_found） */
   app.post('/api/chat/sessions', { preHandler: pre }, async (req, reply) => {

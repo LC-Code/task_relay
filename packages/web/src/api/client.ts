@@ -6,6 +6,7 @@ import type {
   AuthUser,
   ChatMessage,
   ChatSession,
+  ChatSessionListItem,
   ChatSessionResponse,
   CreateTaskInput,
   LoginResponse,
@@ -344,7 +345,18 @@ export class ApiClient {
     return res.events;
   }
 
-  /* ---------- chat（需求沟通聊天；实时性=REST 轮询，USER_PUSH 无聊天帧） ---------- */
+  /* ---------- chat（需求沟通聊天；实时性 = chat.event WS 帧 + 轮询兜底） ---------- */
+
+  /** 会话列表（T-63 会话中心）：属主全部会话（active 优先 + updated_at 倒序）；
+   *  过滤 project_id / status=active|closed（恢复接续入口 = active + 项目 → 取首条） */
+  async listChatSessions(projectId?: number, status?: 'active' | 'closed'): Promise<ChatSessionListItem[]> {
+    const query = new URLSearchParams();
+    if (projectId !== undefined) query.set('project_id', String(projectId));
+    if (status !== undefined) query.set('status', status);
+    const qs = query.toString();
+    const res = await this.request<{ sessions: ChatSessionListItem[] }>('GET', `/api/chat/sessions${qs ? `?${qs}` : ''}`);
+    return res.sessions;
+  }
 
   /** 创建聊天会话（绑定项目；活跃会话上限 429 chat_session_cap）。
    *  followupOf 可选（T-编号）：接续任务场景——Hub 归属+同项目校验（违者 404 source_not_found），

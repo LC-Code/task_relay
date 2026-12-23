@@ -151,6 +151,23 @@
       灯箱复用 ImageLightbox；独立效果图 gallery 移除）+ 信息卡 TaskInfoCard（费用/tokens 汇总/
       轮次/session/自动提交）；仅 packages/web，tp 审计与全量测试绿，覆盖率 91/82/91/93
 
+## 会话中心：聊一聊历史找回与续聊 + 消息重复修复（2026-12-24；T-63 交付）
+- [x] 会话页（`#/chats` + 侧栏「会话」菜单）：按项目浏览全部会话（项目名/状态徽标/预览/消息数/
+      时间；10s 轻轮询）；active 复用 AgentChatPanel 续聊（父层 status 下降沿即时只读）、closed 只读；
+      操作行 active=「结束会话」（DELETE）/ closed=「转为任务」（NewTaskDialog `initialChatSession`
+      注入：会话绑定 + 面板展开 + 项目锁定）
+- [x] hub：GET /api/chat/sessions 列表（`project_id`/`status` 过滤、preview 80 字单行截断 +
+      message_count 聚合、active 优先 + updated_at 倒序 ≤100）；24h 懒回收扩展到列表读取路径；
+      summarize 对 closed 放行（chatTurnGuard allowClosed——只读指不可续聊，不挡总结转任务）
+- [x] NewTaskDialog：卸载不再 DELETE 会话（误触关闭可找回）；点「聊一聊」恢复同项目 active 会话
+      （列表取首条 → GET 详情）而非新建；「新开沟通」显式入口保留（旧会话留 active）
+- [x] 消息重复 bug 修复（任务详情页每次发送显示两条、刷新变一条）：根因 = hub 落库即推 WS
+      task.message 帧（常先于 REST 响应到达）+ REST 分支裸 append 无去重；修复 = WS 帧与 REST 返回
+      统一走 mergeMessage（按 id 去重 + 排序）；回归测试覆盖正反两种到达时序
+- [x] shared：ChatSessionListItemSchema/ChatSessionsResponseSchema + CHAT_SESSION_PREVIEW_MAX/
+      CHAT_SESSION_LIST_LIMIT 常量；全 workspace 测试绿（hub 481/web 576），覆盖率 hub 96/89/96/94、
+      web 93/82/91/91；一次性 hub+playwright 截图验收 5 张
+
 ## 任务详情页全对话化（2026-12-24，design-task-detail-revamp.md §8；T-62 交付）
 - [x] 主体收敛为单一对话流：首条任务消息（用户气泡 = description 原文纯文本保留换行 + 参考图作
       气泡附图；超 10 行折叠「展开全文/收起」）→ 执行过程（事件/进度/消息/效果图）→ 末条结果消息

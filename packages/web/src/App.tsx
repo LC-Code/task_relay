@@ -4,6 +4,7 @@ import { AdminPage } from './pages/AdminPage';
 import { AgentsPage } from './pages/AgentsPage';
 import { ArchivePage } from './pages/ArchivePage';
 import { BoardPage } from './pages/BoardPage';
+import { ChatsPage } from './pages/ChatsPage';
 import { LoginPage } from './pages/LoginPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { ProjectsPage } from './pages/ProjectsPage';
@@ -31,6 +32,7 @@ function activeNavOf(route: Route): SideNavProps['active'] {
     case 'projects':
     case 'schedules':
     case 'archive':
+    case 'chats':
     case 'notifications':
     case 'admin':
       return route.name;
@@ -122,6 +124,7 @@ function Shell(): ReactElement {
           {route.name === 'task' ? <TaskDetailPage publicId={route.params.publicId} /> : null}
           {route.name === 'notifications' ? <NotificationsPage center={notifications} /> : null}
           {route.name === 'archive' ? <ArchivePage selectedProjectId={projectFilter.selectedId} /> : null}
+          {route.name === 'chats' ? <ChatsPage selectedProjectId={projectFilter.selectedId} /> : null}
           {route.name === 'agents' ? <AgentsPage /> : null}
           {route.name === 'projects' ? <ProjectsPage onProjectsChanged={projectFilter.refresh} /> : null}
           {route.name === 'schedules' ? <SchedulesPage /> : null}

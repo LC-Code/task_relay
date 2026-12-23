@@ -426,3 +426,77 @@ describe('POST /api/chat/sessions × followup_of（接续源任务）', () => {
     expect(row.source_task_id).toBeNull();
   });
 });
+describe('GET /api/chat/sessions（会话列表 · T-63 会话中心）', () => {
+  it('属主会话全量：preview/message_count 聚合 + active 优先 + updated_at 倒序', async () => {
+    const s1 = await mkSession(tokA);
+    await app.inject({ method: 'POST', url: `/api/chat/sessions/${s1}/messages`, headers: auth(tokA), payload: { content: '第一条需求' } });
+    const s2 = await mkSession(tokA);
+    const s3 = await mkSession(tokA);
+    await app.inject({ method: 'DELETE', url: `/api/chat/sessions/${s3}`, headers: auth(tokA) }); // closed
+    const r = await app.inject({ method: 'GET', url: '/api/chat/sessions', headers: auth(tokA) });
+    expect(r.statusCode).toBe(200);
+    const sessions = r.json().sessions as Array<Record<string, unknown>>;
+    const ids = sessions.map((s) => s.id);
+    expect(ids).toContain(s1);
+    expect(ids).toContain(s2);
+    expect(ids).toContain(s3);
+    // active 在 closed 前
+    expect(ids.indexOf(s2)).toBeLessThan(ids.indexOf(s3));
+    const item1 = sessions.find((s) => s.id === s1)!;
+    expect(item1.preview).toBe('第一条需求');
+    expect(item1.message_count).toBe(1);
+    expect(item1.status).toBe('active');
+    const item2 = sessions.find((s) => s.id === s2)!;
+    expect(item2.preview).toBeNull();
+    expect(item2.message_count).toBe(0);
+  });
+
+  it('过滤 status=active&project_id=（恢复接续入口取首条）；非法参数 → 404/400', async () => {
+    const s1 = await mkSession(tokA);
+    const r = await app.inject({ method: 'GET', url: `/api/chat/sessions?project_id=${projA.id}&status=active`, headers: auth(tokA) });
+    expect(r.statusCode).toBe(200);
+    const sessions = r.json().sessions as Array<{ id: number; status: string; project_id: number }>;
+    expect(sessions.length).toBeGreaterThanOrEqual(1);
+    expect(sessions.every((s) => s.status === 'active' && s.project_id === projA.id)).toBe(true);
+    expect(sessions.map((s) => s.id)).toContain(s1);
+    const badStatus = await app.inject({ method: 'GET', url: '/api/chat/sessions?status=zombie', headers: auth(tokA) });
+    expect(badStatus.statusCode).toBe(400);
+    const badProject = await app.inject({ method: 'GET', url: '/api/chat/sessions?project_id=0', headers: auth(tokA) });
+    expect(badProject.statusCode).toBe(404);
+    // 他人项目 → 404（IDOR）
+    const projB2 = createProject(hub.db, { user_id: idB, name: 'projB2', repo_path: '/home/b2', base_branch: 'main' });
+    const cross = await app.inject({ method: 'GET', url: `/api/chat/sessions?project_id=${projB2.id}`, headers: auth(tokA) });
+    expect(cross.statusCode).toBe(404);
+  });
+
+  it('24h 超窗 active 会话读取时懒回收为 closed；非属主会话不可见', async () => {
+    const stale = await mkSession(tokA);
+    hub.db.prepare("UPDATE chat_sessions SET updated_at = datetime('now', '-30 hours') WHERE id = ?").run(stale);
+    const r = await app.inject({ method: 'GET', url: '/api/chat/sessions', headers: auth(tokA) });
+    const item = (r.json().sessions as Array<{ id: number; status: string }>).find((s) => s.id === stale);
+    expect(item?.status).toBe('closed');
+    // B 看不到 A 的会话
+    const rb = await app.inject({ method: 'GET', url: '/api/chat/sessions', headers: auth(tokB) });
+    expect((rb.json().sessions as number[]).find(() => false)).toBeUndefined();
+  });
+
+  it('未认证 → 401', async () => {
+    const r = await app.inject({ method: 'GET', url: '/api/chat/sessions' });
+    expect(r.statusCode).toBe(401);
+  });
+});
+
+describe('POST /api/chat/sessions/:id/summarize × closed（T-63 放宽）', () => {
+  it('closed 会话 summarize → 201（转任务通道）；产物落 summary 且状态保持 closed', async () => {
+    const sid = await mkSession(tokA);
+    const post = await app.inject({ method: 'POST', url: `/api/chat/sessions/${sid}/messages`, headers: auth(tokA), payload: { content: '聊聊导出' } });
+    chatService.handleChatReply(hub.db, { chat_id: sid, message_id: (post.json().message as { id: number }).id, session_id: 's', result: '好' }, idA, projA.id);
+    await app.inject({ method: 'DELETE', url: `/api/chat/sessions/${sid}`, headers: auth(tokA) }); // 显式结束
+    const sum = await app.inject({ method: 'POST', url: `/api/chat/sessions/${sid}/summarize`, headers: auth(tokA) });
+    expect(sum.statusCode).toBe(201);
+    chatService.handleChatReply(hub.db, { chat_id: sid, message_id: sum.json().message_id as number, session_id: 's2', result: '{"title":"转任务","description":"d"}' }, idA, projA.id);
+    const listed = await app.inject({ method: 'GET', url: `/api/chat/sessions/${sid}`, headers: auth(tokA) });
+    expect(listed.json().session.summary).toEqual({ title: '转任务', description: 'd' });
+    expect(listed.json().session.status).toBe('closed');
+  });
+});

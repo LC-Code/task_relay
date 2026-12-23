@@ -45,17 +45,37 @@ interface HarnessState {
   taskBody: Record<string, unknown> | null;
   sessionCreateStatus: number;
   sessionCreateError: string;
+  /** 项目内已有 active 会话列表（T-63 恢复接续用；默认空 → 走新建） */
+  activeSessions: Array<{ id: number; project_id: number; status: 'active' }>;
+  /** DELETE 会话调用计数（卸载不删除断言用） */
+  deleteCalls: number;
 }
 
 function harness(): { calls: ReturnType<typeof fakeApi>['calls']; state: HarnessState } {
-  const state: HarnessState = { messages: [], sess: session(), taskBody: null, sessionCreateStatus: 201, sessionCreateError: 'chat_session_cap' };
+  const state: HarnessState = {
+    messages: [],
+    sess: session(),
+    taskBody: null,
+    sessionCreateStatus: 201,
+    sessionCreateError: 'chat_session_cap',
+    activeSessions: [],
+    deleteCalls: 0,
+  };
   const { calls } = fakeApi((call) => {
+    if (call.method === 'GET' && call.path.split('?')[0] === '/api/chat/sessions') {
+      return { status: 200, body: { sessions: state.activeSessions } };
+    }
     if (call.method === 'POST' && call.path === '/api/chat/sessions') {
       if (state.sessionCreateStatus !== 201) return { status: state.sessionCreateStatus, body: { error: state.sessionCreateError } };
       state.sess = session({ id: 1, project_id: Number((call.body as { project_id: number }).project_id) });
       return { status: 201, body: { session: state.sess } };
     }
-    if (call.method === 'GET' && call.path === '/api/chat/sessions/1') {
+    if (call.method === 'DELETE' && /^\/api\/chat\/sessions\/\d+$/.test(call.path)) {
+      state.deleteCalls += 1;
+      state.sess = { ...state.sess, status: 'closed' };
+      return { status: 204 };
+    }
+    if (call.method === 'GET' && /^\/api\/chat\/sessions\/\d+$/.test(call.path)) {
       return { status: 200, body: { session: state.sess, messages: state.messages, last_id: state.messages.at(-1)?.id ?? null } };
     }
     if (call.method === 'POST' && call.path === '/api/chat/sessions/1/messages') {
@@ -254,5 +274,49 @@ describe('NewTaskDialog × 聊一聊', () => {
     await user.click(screen.getByTestId('task-chat-open'));
     await waitFor(() => expect(document.querySelector('.server-error')).toHaveTextContent('接续任务编号不存在'));
     expect(screen.queryByTestId('chat-panel')).toBeNull();
+  });
+});
+
+describe('NewTaskDialog × 聊一聊（T-63 会话中心行为）', () => {
+  it('同项目已有 active 会话 → 点聊一聊恢复接续（GET 详情），不新建', async () => {
+    const user = userEvent.setup();
+    const h = harness();
+    // 预置项目 1 的 active 会话（id=7）
+    h.state.activeSessions = [{ id: 7, project_id: 1, status: 'active' }];
+    h.state.sess = session({ id: 7, project_id: 1 });
+    render(<NewTaskDialog projects={[project({ id: 1 })]} onClose={() => undefined} onCreated={() => undefined} chatPollIntervalMs={POLL_MS} />);
+    await user.selectOptions(screen.getByLabelText('项目'), '1');
+    await user.click(screen.getByTestId('task-chat-open'));
+    await waitFor(() => expect(screen.getByTestId('chat-panel')).toBeInTheDocument());
+    // 恢复 = GET /api/chat/sessions/7（详情路由命中 id=7 的 harness state.sess）；无 POST 创建
+    expect(h.calls.some((c) => c.method === 'POST' && c.path === '/api/chat/sessions')).toBe(false);
+    expect(h.calls.some((c) => c.method === 'GET' && c.path.startsWith('/api/chat/sessions?'))).toBe(true);
+  });
+
+  it('「新开沟通」显式入口：已有会话时点新开 → POST 创建新会话并切换', async () => {
+    const user = userEvent.setup();
+    const h = harness();
+    render(<NewTaskDialog projects={[project({ id: 1 })]} onClose={() => undefined} onCreated={() => undefined} chatPollIntervalMs={POLL_MS} />);
+    await user.selectOptions(screen.getByLabelText('项目'), '1');
+    await user.click(screen.getByTestId('task-chat-open'));
+    await waitFor(() => expect(screen.getByTestId('chat-panel')).toBeInTheDocument());
+    await user.click(screen.getByTestId('task-chat-new'));
+    await waitFor(() => {
+      expect(h.calls.filter((c) => c.method === 'POST' && c.path === '/api/chat/sessions').length).toBe(2);
+    });
+  });
+
+  it('关闭对话框不再删除会话（卸载无 DELETE 调用）——进行中会话由会话页找回', async () => {
+    const user = userEvent.setup();
+    const h = harness();
+    const { unmount } = render(
+      <NewTaskDialog projects={[project({ id: 1 })]} onClose={() => undefined} onCreated={() => undefined} chatPollIntervalMs={POLL_MS} />,
+    );
+    await user.selectOptions(screen.getByLabelText('项目'), '1');
+    await user.click(screen.getByTestId('task-chat-open'));
+    await waitFor(() => expect(screen.getByTestId('chat-panel')).toBeInTheDocument());
+    unmount();
+    await new Promise((r) => setTimeout(r, 60));
+    expect(h.state.deleteCalls).toBe(0);
   });
 });

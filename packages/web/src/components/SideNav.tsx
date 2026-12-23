@@ -10,7 +10,7 @@ export interface SideNavProps {
   user: AuthUser;
   wsStatus: SocketStatus;
   /** 当前路由名（task 详情归看板高亮，由调用方折算） */
-  active: 'board' | 'notifications' | 'archive' | 'agents' | 'projects' | 'schedules' | 'admin';
+  active: 'board' | 'notifications' | 'archive' | 'chats' | 'agents' | 'projects' | 'schedules' | 'admin';
   /** 系统通知未读数（通知中心模块；0/缺省 → 不显示角标） */
   unreadCount?: number;
   onLogout: () => void;
@@ -36,6 +36,7 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'board', href: '#/board', label: '看板', testid: 'nav-board', icon: BoardIcon },
   { key: 'notifications', href: '#/notifications', label: '通知', testid: 'nav-notifications', icon: BellIcon },
   { key: 'archive', href: '#/archive', label: '归档', testid: 'nav-archive', icon: ArchiveIcon },
+  { key: 'chats', href: '#/chats', label: '会话', testid: 'nav-chats', icon: ChatsIcon },
   { key: 'agents', href: '#/agents', label: 'Agents', testid: 'nav-agents', icon: AgentsIcon },
   { key: 'projects', href: '#/projects', label: '项目', testid: 'nav-projects', icon: ProjectsIcon },
   { key: 'schedules', href: '#/schedules', label: '调度', testid: 'nav-schedules', icon: SchedulesIcon },
@@ -204,6 +205,15 @@ function ArchiveIcon(): ReactElement {
       <rect x="3.5" y="4.5" width="17" height="4.5" rx="1" />
       <path d="M5.5 9v9.5a1.5 1.5 0 0 0 1.5 1.5h10a1.5 1.5 0 0 0 1.5-1.5V9" />
       <path d="M10 13h4" />
+    </svg>
+  );
+}
+
+function ChatsIcon(): ReactElement {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5c-1.4 0-2.8-.3-4-.9L3 21l1.9-5.5a8.5 8.5 0 1 1 16.1-4Z" />
+      <path d="M8.5 10.5h7M8.5 13.5h4" />
     </svg>
   );
 }

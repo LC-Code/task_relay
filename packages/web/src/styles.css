@@ -1470,6 +1470,128 @@ input[type='radio'] {
   }
 }
 
+/* ---------- 会话中心（T-63）：左列列表 + 右列选中会话面板 ---------- */
+
+.chats-layout {
+  display: grid;
+  grid-template-columns: 340px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.chats-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.chats-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+}
+.chats-item.active {
+  border-color: var(--accent);
+}
+.chats-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.chats-item-project {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-status-badge {
+  flex: none;
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  background: var(--panel-2);
+}
+.chat-status-badge.active {
+  color: #16a34a;
+  border-color: #16a34a55;
+  background: #16a34a14;
+}
+.chats-item-preview {
+  font-size: 13px;
+  color: var(--text);
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: break-word;
+}
+.chats-item-meta {
+  font-size: 11px;
+}
+
+.chats-detail {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.chats-detail-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.chats-detail-actions {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 8px;
+}
+.chats-detail-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.chats-detail-actions button[data-testid='chats-end'] {
+  color: #dc2626;
+  border-color: #dc262666;
+}
+.chats-detail-actions button[data-testid='chats-to-task'] {
+  color: var(--accent);
+  border-color: #0ea5e966;
+}
+.chats-detail-empty {
+  margin: 24px 0;
+}
+/* 页面形态的沟通面板：无 modal backdrop，扣除页头/操作行后的视口高度（窄屏回落自动高） */
+.chats-detail .chat-panel {
+  position: static;
+  height: calc(100vh - 250px);
+  min-height: 420px;
+}
+@media (max-width: 1000px) {
+  .chats-layout {
+    grid-template-columns: 1fr;
+  }
+  .chats-detail .chat-panel {
+    height: auto;
+    min-height: 0;
+  }
+  .chats-detail .chat-messages {
+    max-height: 48vh;
+  }
+}
+
 /* ---------- 任务详情 ---------- */
 
 /* 阅读体验重构：1000~1439px 单栏限宽 1080；≥1440px 撤限宽铺满 app-main（双栏见 .detail-columns） */

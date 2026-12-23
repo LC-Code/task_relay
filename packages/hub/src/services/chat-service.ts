@@ -7,6 +7,8 @@ import {
   CHAT_IMAGE_MAX_PER_MSG,
   CHAT_MESSAGE_CAP,
   CHAT_SESSION_CAP,
+  CHAT_SESSION_LIST_LIMIT,
+  CHAT_SESSION_PREVIEW_MAX,
   CHAT_SUMMARY_TRANSCRIPT_MESSAGES,
   CHAT_SUMMARY_TRANSCRIPT_MSG_MAX,
   CHAT_TIMEOUT_S,
@@ -14,6 +16,7 @@ import {
   type ChatImageAttachment,
   type ChatMessageDTO,
   type ChatSessionDTO,
+  type ChatSessionListItemDTO,
 } from '@taskrelay/shared';
 import { getProject, getTask, getTaskByPublicId } from '../db/repositories.js';
 import type { ChatMessageRow, ChatSessionRow, ProjectRow, TaskRow, UploadRow } from '../db/types.js';
@@ -107,9 +110,17 @@ export function getChatSessionRow(db: Database.Database, id: number, userId: num
 
 /* ---------- 会话生命周期 ---------- */
 
-/** 孤儿会话回收窗（小时）：超窗无活动的 active 会话在下次创建时自动关闭（防 cap 死路：
- *  浏览器崩溃/放弃对话框留下的 active 会话不阻塞新沟通） */
+/** 孤儿会话回收窗（小时）：超窗无活动的 active 会话在下次创建/列表读取时自动关闭
+ *  （防 cap 死路：浏览器崩溃/放弃留下的 active 会话不阻塞新沟通；T-63 起关闭对话框不再
+ *  删除会话，本回收 + 会话页显式「结束」共同兜底生命周期） */
 const STALE_SESSION_RECLAIM_H = 24;
+
+/** 超窗 active 会话懒回收（创建新会话 / 会话列表读取两路径共用） */
+function reclaimStaleChatSessions(db: Database.Database, userId: number): void {
+  db.prepare(
+    "UPDATE chat_sessions SET status = 'closed', updated_at = datetime('now') WHERE user_id = ? AND status = 'active' AND updated_at < datetime('now', ?)",
+  ).run(userId, `-${STALE_SESSION_RECLAIM_H} hours`);
+}
 
 /** 创建聊天会话（绑定项目；活跃会话上限防孤儿堆积；超窗孤儿会话先回收）。
  *  followupOf（T-编号，可选）：接续任务场景——归属+同项目校验（不存在/他人/跨项目 →
@@ -128,9 +139,7 @@ export function createChatSessionForUser(
     if (!src || src.user_id !== userId || src.project_id !== projectId) return { ok: false, code: 'source_not_found' };
     sourceTaskId = src.id;
   }
-  db.prepare(
-    "UPDATE chat_sessions SET status = 'closed', updated_at = datetime('now') WHERE user_id = ? AND status = 'active' AND updated_at < datetime('now', ?)",
-  ).run(userId, `-${STALE_SESSION_RECLAIM_H} hours`);
+  reclaimStaleChatSessions(db, userId);
   const active = (db.prepare("SELECT COUNT(*) AS n FROM chat_sessions WHERE user_id = ? AND status = 'active'").get(userId) as { n: number }).n;
   if (active >= CHAT_SESSION_CAP) return { ok: false, code: 'chat_session_cap' };
   const info = db.prepare('INSERT INTO chat_sessions (user_id, project_id, source_task_id) VALUES (?, ?, ?)').run(
@@ -142,9 +151,76 @@ export function createChatSessionForUser(
   return { ok: true, session: row };
 }
 
-/** 会话关闭（历史只读）：任务创建成功 / 对话框放弃 / 孤儿回收三路径共用 */
+/** 会话关闭（历史只读）：任务创建成功 / 会话页显式结束 / 孤儿回收三路径共用 */
 export function closeChatSession(db: Database.Database, chatSessionId: number): void {
   db.prepare("UPDATE chat_sessions SET status = 'closed', updated_at = datetime('now') WHERE id = ? AND status = 'active'").run(chatSessionId);
+}
+
+/* ---------- 会话列表（T-63 会话中心：按项目浏览历史会话） ---------- */
+
+/** 列表行形状（会话列 + 相关子查询聚合的 preview / message_count） */
+interface SessionListRow {
+  id: number;
+  project_id: number;
+  status: string;
+  summary_json: string | null;
+  preview: string | null;
+  message_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/** preview 单行化 + 截断（多行消息压成一行，超 CHAT_SESSION_PREVIEW_MAX 省略号收尾） */
+function previewOf(content: string | null): string | null {
+  if (content === null) return null;
+  const oneLine = content.replace(/\s+/g, ' ').trim();
+  if (oneLine.length <= CHAT_SESSION_PREVIEW_MAX) return oneLine || null;
+  return `${oneLine.slice(0, CHAT_SESSION_PREVIEW_MAX - 1)}…`;
+}
+
+/**
+ * 会话列表（属主全部会话；可选按项目/状态过滤）：active 优先 + updated_at 倒序，
+ * 上限 CHAT_SESSION_LIST_LIMIT。preview = 最近一条对话消息（kind=message）单行截断；
+ * message_count = 对话消息条数（元回合不计）。读取前懒回收 24h 超窗 active 会话
+ * （会话页打开即回收——关闭对话框不再删除后的生命周期兜底）。
+ */
+export function listChatSessionsForUser(
+  db: Database.Database,
+  userId: number,
+  opts: { projectId?: number; status?: 'active' | 'closed' } = {},
+): ChatSessionListItemDTO[] {
+  reclaimStaleChatSessions(db, userId);
+  const conds = ['s.user_id = ?'];
+  const params: unknown[] = [userId];
+  if (opts.projectId !== undefined) {
+    conds.push('s.project_id = ?');
+    params.push(opts.projectId);
+  }
+  if (opts.status !== undefined) {
+    conds.push('s.status = ?');
+    params.push(opts.status);
+  }
+  const rows = db
+    .prepare(
+      `SELECT s.id, s.project_id, s.status, s.summary_json, s.created_at, s.updated_at,
+        (SELECT m.content FROM chat_messages m WHERE m.chat_session_id = s.id AND m.kind = 'message' ORDER BY m.id DESC LIMIT 1) AS preview,
+        (SELECT COUNT(*) FROM chat_messages m WHERE m.chat_session_id = s.id AND m.kind = 'message') AS message_count
+       FROM chat_sessions s
+       WHERE ${conds.join(' AND ')}
+       ORDER BY CASE s.status WHEN 'active' THEN 0 ELSE 1 END, s.updated_at DESC, s.id DESC
+       LIMIT ${CHAT_SESSION_LIST_LIMIT}`,
+    )
+    .all(...params) as SessionListRow[];
+  return rows.map((r) => ({
+    id: r.id,
+    project_id: r.project_id,
+    status: r.status as ChatSessionListItemDTO['status'],
+    summary: r.summary_json ? parseSummaryJson(r.summary_json) : null,
+    preview: previewOf(r.preview),
+    message_count: r.message_count,
+    created_at: r.created_at,
+    updated_at: r.updated_at,
+  }));
 }
 
 /** 项目内在线 Agent（聊天派发目标；连接存活由路由层经 wsHub.agentConnected 复核） */
@@ -184,9 +260,13 @@ export function listChatSessionForUser(
   return { ok: true, session: db.prepare('SELECT * FROM chat_sessions WHERE id = ?').get(session.id) as ChatSessionRow, messages, last_id: last?.id ?? null };
 }
 
-/** 会话可发起新回合的前置校验（active / 无 pending / 消息上限）；返回错误码或 null */
-function chatTurnGuard(db: Database.Database, session: ChatSessionRow): string | null {
-  if (session.status !== 'active') return 'session_closed';
+/**
+ * 会话可发起新回合的前置校验（无 pending / 消息上限）；返回错误码或 null。
+ * allowClosed（T-63）：closed 会话只读不可发消息，但「从对话生成」总结元回合放行
+ * （会话页 closed 会话可转任务；发消息仍拦 session_closed）。
+ */
+function chatTurnGuard(db: Database.Database, session: ChatSessionRow, allowClosed = false): string | null {
+  if (session.status !== 'active' && !allowClosed) return 'session_closed';
   const pending = db
     .prepare("SELECT COUNT(*) AS n FROM chat_messages WHERE chat_session_id = ? AND status = 'pending'")
     .get(session.id) as { n: number };
@@ -291,7 +371,8 @@ export function postChatMessageForUser(
   };
 }
 
-/** 「从对话生成」：落 summarize_request 元回合并返回派发意图（转写直入 prompt，不依赖 resume） */
+/** 「从对话生成」：落 summarize_request 元回合并返回派发意图（转写直入 prompt，不依赖 resume）。
+ *  T-63：closed 会话放行（会话页历史会话可总结转任务——只读指不可续聊，不挡总结产物生成） */
 export function requestChatSummaryForUser(
   db: Database.Database,
   userId: number,
@@ -301,7 +382,7 @@ export function requestChatSummaryForUser(
   const session = getChatSessionRow(db, sessionId, userId);
   if (!session) return { ok: false, code: 'not_found' };
   expireStaleChatTurns(db, session.id);
-  const guard = chatTurnGuard(db, session);
+  const guard = chatTurnGuard(db, session, true);
   if (guard) return { ok: false, code: guard };
   const hasUserMsg = (db.prepare("SELECT COUNT(*) AS n FROM chat_messages WHERE chat_session_id = ? AND role = 'user'").get(session.id) as { n: number }).n;
   if (hasUserMsg === 0) return { ok: false, code: 'no_messages' };

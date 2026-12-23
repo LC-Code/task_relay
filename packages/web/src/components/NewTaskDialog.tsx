@@ -20,6 +20,9 @@ export interface NewTaskDialogProps {
   defaultProjectId?: number;
   /** 聊天面板轮询间隔毫秒（测试注入小值加速；缺省面板内定 2000） */
   chatPollIntervalMs?: number;
+  /** 外部注入已有会话（T-63 会话页「转为任务」入口）：挂载即绑定该会话并展开面板，
+   *  项目锁定为会话项目；提交带 chat_session_id → Hub 烘入沟通记录并关闭会话 */
+  initialChatSession?: ChatSession | null;
 }
 
 /** 接续源任务（详情页「接续任务」入口传入） */
@@ -63,12 +66,30 @@ interface DialogImage {
  * 会话存续期间项目锁定（沟通内容绑定项目仓库）；描述框上方「从对话生成」把对话总结回填
  * 标题/描述（覆盖式——显式点击即授权）；提交带 chat_session_id → Hub 把沟通记录烘入任务
  * 起始上下文并关闭会话。
+ * T-63 会话中心：点「聊一聊」时同项目已有 active 会话 → 恢复接续而非新建（显式「新开沟通」
+ * 保留）；关闭对话框不再删除会话——进行中的会话随时在「会话」页找回续聊，closed 只读可转任务；
+ * 服务端 24h 超时回收兜底。
  */
-export function NewTaskDialog({ projects, onClose, onCreated, client, followupSource, defaultProjectId, chatPollIntervalMs }: NewTaskDialogProps): ReactElement {
+export function NewTaskDialog({
+  projects,
+  onClose,
+  onCreated,
+  client,
+  followupSource,
+  defaultProjectId,
+  chatPollIntervalMs,
+  initialChatSession = null,
+}: NewTaskDialogProps): ReactElement {
   const api = client ?? getDefaultClient();
   const isFollowup = followupSource !== undefined;
   const [projectId, setProjectId] = useState(
-    followupSource ? String(followupSource.projectId) : defaultProjectId !== undefined ? String(defaultProjectId) : '',
+    initialChatSession
+      ? String(initialChatSession.project_id)
+      : followupSource
+        ? String(followupSource.projectId)
+        : defaultProjectId !== undefined
+          ? String(defaultProjectId)
+          : '',
   );
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState(followupSource ? buildFollowupDescription(followupSource) : '');
@@ -80,9 +101,9 @@ export function NewTaskDialog({ projects, onClose, onCreated, client, followupSo
   const [formError, setFormError] = useState<string | null>(null);
   const [serverError, setServerError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // 需求沟通聊天：会话/面板开关/总结回填状态
-  const [chatSession, setChatSession] = useState<ChatSession | null>(null);
-  const [chatOpen, setChatOpen] = useState(false);
+  // 需求沟通聊天：会话/面板开关/总结回填状态（initialChatSession 注入 → 绑定并直接展开）
+  const [chatSession, setChatSession] = useState<ChatSession | null>(initialChatSession);
+  const [chatOpen, setChatOpen] = useState(initialChatSession !== null);
   const [summarizeFromId, setSummarizeFromId] = useState<number | null>(null);
   const [summarizing, setSummarizing] = useState(false);
   const [summaryError, setSummaryError] = useState<string | null>(null);
@@ -91,18 +112,9 @@ export function NewTaskDialog({ projects, onClose, onCreated, client, followupSo
   const descriptionRef = useRef<HTMLTextAreaElement>(null);
   const imagesRef = useRef<DialogImage[]>([]);
   imagesRef.current = images;
-  const chatSessionRef = useRef<ChatSession | null>(null);
-  chatSessionRef.current = chatSession;
 
-  // 对话框关闭/放弃时尽力关闭活跃会话（防孤儿 active 会话占满 cap 造成死路）；
-  // 失败忽略（服务端 24h 孤儿回收兜底）；建任务路径服务端已关会话，DELETE 幂等无副作用
-  useEffect(
-    () => () => {
-      const s = chatSessionRef.current;
-      if (s && s.status === 'active') void api.deleteChatSession(s.id).catch(() => undefined);
-    },
-    [api],
-  );
+  // T-63：关闭对话框不再删除会话——active 会话在「会话」页随时找回续聊，
+  // 结束由会话页显式「结束」操作 + 服务端 24h 超时回收兜底（chat_session_cap 防堆积）。
 
   // 接续模式：打开即聚焦描述框、光标置于末尾（【本次要做】标签后）——可直接键入接续描述。
   // 同时滚到文本框底部：程序化 setSelectionRange 不会触发浏览器自动滚动，不显式 scrollTop
@@ -182,8 +194,10 @@ export function NewTaskDialog({ projects, onClose, onCreated, client, followupSo
 
   /* ---------- 需求沟通聊天 ---------- */
 
-  /** 聊一聊：已有会话 → 开合面板；无会话 → 需先选项目（会话绑定项目仓库）再创建。
-   *  接续编号现值随会话下发（followup_of）：接续入口预填与手动填编号两种场景统一生效——
+  /** 聊一聊：已有会话 → 开合面板；无会话 → 需先选项目（会话绑定项目仓库）。
+   *  T-63：同项目已有 active 会话 → 恢复接续（GET 详情续聊）而非新建——关闭对话框/刷新/
+   *  换设备后沟通进程不丢；显式新开走 startNewChat。
+   *  新建时接续编号现值随会话下发（followup_of）：接续入口预填与手动填编号两种场景统一生效——
    *  Hub 校验归属后烘入源任务上下文，Agent 首轮即知晓接续对象；无效编号 404 → 错误提示 */
   const toggleChat = async (): Promise<void> => {
     if (chatSession) {
@@ -194,6 +208,24 @@ export function NewTaskDialog({ projects, onClose, onCreated, client, followupSo
       setFormError('请先选择项目再发起沟通（沟通内容在项目仓库内进行）');
       return;
     }
+    setFormError(null);
+    setServerError(null);
+    try {
+      const actives = await api.listChatSessions(Number(projectId), 'active');
+      const s =
+        actives.length > 0
+          ? (await api.getChatSession(actives[0].id)).session
+          : await api.createChatSession(Number(projectId), followupOf.trim() || undefined);
+      setChatSession(s);
+      setChatOpen(true);
+    } catch (err) {
+      setServerError(err instanceof ApiError ? chatErrorText(err.code) : 'chat_session_failed');
+    }
+  };
+
+  /** 显式新开会话（T-63）：旧会话保留 active（可在会话页续聊/结束），切换到新会话 */
+  const startNewChat = async (): Promise<void> => {
+    if (!projectId) return;
     setFormError(null);
     setServerError(null);
     try {
@@ -322,6 +354,10 @@ export function NewTaskDialog({ projects, onClose, onCreated, client, followupSo
             <button type="button" className="chat-gen-btn" data-testid="task-chat-summarize" disabled={summarizing} onClick={() => void handleSummarize()}>
               <Icon name="sparkles" />
               {summarizing ? '生成中…' : '从对话生成'}
+            </button>
+            <button type="button" className="chat-gen-btn" data-testid="task-chat-new" onClick={() => void startNewChat()}>
+              <Icon name="plus" />
+              新开沟通
             </button>
             <span className="hint" data-testid="task-chat-gen-hint">
               {summarizing
