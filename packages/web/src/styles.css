@@ -1472,12 +1472,50 @@ input[type='radio'] {
 
 /* ---------- 任务详情 ---------- */
 
+/* 阅读体验重构：1000~1439px 单栏限宽 1080；≥1440px 撤限宽铺满 app-main（双栏见 .detail-columns） */
 .task-detail {
-  max-width: 960px;
+  max-width: 1080px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+@media (min-width: 1440px) {
+  .task-detail {
+    max-width: none;
+  }
+}
+
+/* 双栏：≥1440px 主栏弹性 + 右栏固定 340px sticky（随滚动常驻）；窄于 1440 单栏堆叠 */
+.detail-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.detail-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.detail-aside {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+@media (min-width: 1440px) {
+  .detail-columns {
+    grid-template-columns: minmax(0, 1fr) 340px;
+  }
+  .detail-aside {
+    position: sticky;
+    top: 20px;
+    max-height: calc(100vh - 40px);
+    overflow-y: auto;
+    padding-right: 2px;
+  }
 }
 
 .detail-header h1 {
@@ -1493,6 +1531,15 @@ input[type='radio'] {
   color: var(--muted);
   margin: 8px 0;
   align-items: center;
+}
+.meta-item {
+  white-space: nowrap;
+}
+.meta-link {
+  padding: 1px 8px;
+  font-size: 12px;
+  color: var(--accent);
+  border-color: var(--border);
 }
 
 .status-badge {
@@ -1582,20 +1629,32 @@ input[type='radio'] {
   color: var(--violet);
 }
 
-/* 任务链条（前置任务追溯）：followup_of 谱系树——节点可点击跳转，当前任务高亮 */
-.chain-list {
-  list-style: none;
-  margin: 6px 0 0;
-  padding: 0;
+/* 任务链条（前置任务追溯，横向谱系带）：按代数分列、列内分叉纵向堆叠、列间箭头；
+   超长横向滚动；当前任务高亮不可点 */
+.chain-band {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 4px 2px 6px;
+  scrollbar-width: thin;
 }
-.chain-children {
-  list-style: none;
-  margin: 0 0 0 15px;
-  padding: 0 0 0 14px;
-  border-left: 1px dashed var(--border);
+.chain-band-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.chain-arrow {
+  color: var(--muted);
+  flex: none;
+}
+.chain-col {
+  display: grid;
+  gap: 4px;
 }
 .chain-item {
-  margin: 4px 0;
+  min-width: 0;
 }
 .chain-node {
   display: inline-flex;
@@ -1610,7 +1669,7 @@ input[type='radio'] {
   cursor: default;
 }
 .chain-node-title {
-  max-width: 340px;
+  max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1638,6 +1697,12 @@ input[type='radio'] {
   border-radius: var(--radius);
   padding: 12px;
 }
+/* 对话流卡面化后（外层 .task-conversation 已是卡）：内层线程去盒，避免双重边框 */
+.task-conversation .message-thread {
+  background: transparent;
+  border: none;
+  padding: 0;
+}
 
 .msg {
   max-width: 78%;
@@ -1652,6 +1717,8 @@ input[type='radio'] {
 }
 .msg-agent {
   align-self: flex-start;
+  /* 叙述含标题/列表/代码块需宽（T-58 markdown 铺开）；user 气泡保持 78% 收敛形态 */
+  max-width: 92%;
 }
 .msg-system,
 .msg.kind-status {
@@ -1688,6 +1755,7 @@ input[type='radio'] {
   margin-top: 8px;
 }
 
+/* 里程碑时间线（详情页右栏）：竖线串联节点圆点，终态彩色收尾；次级记录小字 */
 .status-timeline ul {
   list-style: none;
   margin: 0;
@@ -1701,8 +1769,86 @@ input[type='radio'] {
   color: var(--muted);
   font-size: 12px;
 }
+.tl-milestone {
+  position: relative;
+  padding: 5px 0 5px 14px;
+}
+.tl-milestone::before {
+  content: '';
+  position: absolute;
+  left: -5px;
+  top: 10px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--panel);
+  border: 2px solid var(--muted);
+}
+.tl-milestone-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.tl-milestone-label {
+  color: var(--text);
+  font-weight: 600;
+}
+.tl-detail {
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.milestone-done::before {
+  border-color: var(--ok);
+}
+.milestone-done .tl-milestone-label {
+  color: var(--ok);
+}
+.milestone-failed::before,
+.milestone-cancelled::before {
+  border-color: var(--danger);
+}
+.milestone-failed .tl-milestone-label,
+.milestone-cancelled .tl-milestone-label {
+  color: var(--danger);
+}
+.tl-secondary {
+  font-size: 11px;
+  opacity: 0.85;
+}
 .tl-text {
   color: var(--text);
+}
+
+/* 任务信息卡（详情页右栏）：成本/tokens/轮次/session/自动提交 */
+.task-info-card dl {
+  margin: 6px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.task-info-card .info-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  font-size: 12px;
+}
+.task-info-card dt {
+  color: var(--muted);
+  flex: none;
+}
+.task-info-card dd {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+}
+.task-info-card .info-mono {
+  font-family: var(--mono);
 }
 
 /* T-45 对话流：进度气泡内的工具组折叠块 */
@@ -1729,16 +1875,53 @@ input[type='radio'] {
   font-size: 12px;
   margin: 6px 0 0;
 }
-/* T-45 对话流：Agent 叙述气泡正文（对话排版，非等宽日志体） */
+/* T-45 对话流：Agent 叙述气泡正文（Markdown 渲染，非等宽日志体；段落由 markdown-body/.msg-md 排版） */
 .event-text .event-body {
   margin-top: 6px;
   font-family: inherit;
-  font-size: 13px;
-  white-space: pre-wrap;
 }
 .event-note .event-body {
   margin-top: 0;
   color: var(--muted);
+}
+/* 对话图（参考图/效果图）：气泡内缩略图按钮（点击灯箱放大） */
+.conv-img-btn {
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: zoom-in;
+  line-height: 0;
+}
+/* .msg-md 紧凑作用域（气泡内 Markdown，T-58 铺开）：标题字号 clamp 收敛、pre 横向滚动、
+   行内 code 背景；基础排版继承 .markdown-body */
+.msg-md p {
+  margin: 0 0 6px;
+}
+.msg-md h1,
+.msg-md h2,
+.msg-md h3,
+.msg-md h4,
+.msg-md h5,
+.msg-md h6 {
+  margin: 8px 0 4px;
+  font-size: 1em;
+}
+.msg-md h1 {
+  font-size: 1.05em;
+}
+.msg-md pre {
+  margin: 0 0 6px;
+  padding: 6px 8px;
+  max-width: 100%;
+}
+.msg-md code {
+  font-size: 12px;
+  background: var(--bg-soft);
+}
+.msg-md ul,
+.msg-md ol {
+  margin: 0 0 6px;
+  padding-left: 18px;
 }
 .conv-img {
   display: block;
@@ -1749,11 +1932,7 @@ input[type='radio'] {
   border-radius: var(--radius);
   object-fit: contain;
 }
-/* 对话容器：限高内滚动，输入框常驻底部（对话形态） */
-.task-conversation .message-thread {
-  max-height: 52vh;
-  overflow-y: auto;
-}
+/* 对话容器：随页面自然铺开（阅读动线，T-58：不再 52vh 小窗内部滚动） */
 .tool-call {
   display: flex;
   gap: 8px;
@@ -1768,26 +1947,28 @@ input[type='radio'] {
   word-break: break-all;
 }
 
+/* 详情区块卡面（主栏 + 右栏共用）；区块间距由父容器 gap 统一控制 */
 .task-content,
 .result-section,
-.task-chain {
+.task-chain,
+.task-conversation,
+.status-timeline,
+.task-info-card,
+.artifacts-gallery {
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 10px 14px;
-  margin-top: 12px;
 }
 .task-content h3,
 .result-section h3,
-.task-chain h3 {
+.task-chain h3,
+.task-conversation h3,
+.status-timeline h3,
+.task-info-card h3 {
   margin: 0 0 6px;
   font-size: 13px;
   color: var(--muted);
-}
-.task-content .detail-description,
-.result-section .detail-description {
-  margin: 0;
-  white-space: pre-wrap;
 }
 
 .changed-files h4,

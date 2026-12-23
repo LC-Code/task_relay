@@ -11,74 +11,86 @@ export interface TaskChainProps {
   currentPublicId: string;
 }
 
-interface ChainItemProps {
-  node: TaskChainNode;
-  childrenOf: Map<string, TaskChainNode[]>;
-  currentPublicId: string;
-}
-
-/** 链条节点（递归树）：编号 + 标题 + 状态徽章（状态色区分）；子链缩进挂左侧虚线 */
-function ChainItem({ node, childrenOf, currentPublicId }: ChainItemProps): ReactElement {
-  const isCurrent = node.public_id === currentPublicId;
-  const kids = childrenOf.get(node.public_id) ?? [];
+/** 单列（同代节点纵向堆叠）：分叉不丢信息 */
+function ChainColumn({ nodes, currentPublicId }: { nodes: TaskChainNode[]; currentPublicId: string }): ReactElement {
   return (
-    <li className="chain-item" data-testid={`chain-item-${node.public_id}`}>
-      <button
-        type="button"
-        className={`chain-node${isCurrent ? ' chain-node-current' : ''}`}
-        data-testid={`chain-node-${node.public_id}`}
-        title={`创建于 ${formatDateTime(node.created_at)}`}
-        onClick={() => {
-          if (!isCurrent) navigate(`#/task/${node.public_id}`);
-        }}
-      >
-        <span className="task-pid">{node.public_id}</span>
-        <span className="chain-node-title">{node.title}</span>
-        <span className={`status-badge status-${node.status}`}>{STATUS_LABELS[node.status]}</span>
-        {isCurrent ? (
-          <span className="chain-current-mark" data-testid="chain-current">
-            当前
-          </span>
-        ) : null}
-      </button>
-      {kids.length > 0 ? (
-        <ul className="chain-children" data-testid={`chain-children-${node.public_id}`}>
-          {kids.map((kid) => (
-            <ChainItem key={kid.public_id} node={kid} childrenOf={childrenOf} currentPublicId={currentPublicId} />
-          ))}
-        </ul>
-      ) : null}
-    </li>
+    <div className="chain-col">
+      {nodes.map((node) => {
+        const isCurrent = node.public_id === currentPublicId;
+        return (
+          <div key={node.public_id} className="chain-item" data-testid={`chain-item-${node.public_id}`}>
+            <button
+              type="button"
+              className={`chain-node${isCurrent ? ' chain-node-current' : ''}`}
+              data-testid={`chain-node-${node.public_id}`}
+              title={`创建于 ${formatDateTime(node.created_at)}`}
+              onClick={() => {
+                if (!isCurrent) navigate(`#/task/${node.public_id}`);
+              }}
+            >
+              <span className="task-pid">{node.public_id}</span>
+              <span className="chain-node-title">{node.title}</span>
+              <span className={`status-badge status-${node.status}`}>{STATUS_LABELS[node.status]}</span>
+              {isCurrent ? (
+                <span className="chain-current-mark" data-testid="chain-current">
+                  当前
+                </span>
+              ) : null}
+            </button>
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
 /**
- * 任务链条（前置任务追溯）：把详情的 chain（followup_of 谱系）渲染为树——
- * 根 = 链头（源任务为 null/悬空引用），当前任务高亮标「当前」，其余节点点击跳转详情。
- * 链仅当前任务自身（无谱系）时不渲染。
+ * 任务链条（前置任务追溯）：把详情的 chain（followup_of 谱系）渲染为**横向 pill 谱系带**——
+ * 按代数（距链头跳数）分列，列内分叉节点纵向堆叠（不丢分支），列间箭头连接，
+ * 整体超长横向滚动；谱系顺序 = 祖先 → 当前 → 后代。当前任务高亮标「当前」不可点，
+ * 其余节点点击跳转详情。链仅当前任务自身（无谱系）时整条带不渲染。
  */
 export function TaskChain({ chain, currentPublicId }: TaskChainProps): ReactElement | null {
   if (chain.length <= 1) return null;
-  const ids = new Set(chain.map((n) => n.public_id));
-  const childrenOf = new Map<string, TaskChainNode[]>();
-  const roots: TaskChainNode[] = [];
-  for (const node of chain) {
-    if (node.followup_of !== null && ids.has(node.followup_of)) {
-      const list = childrenOf.get(node.followup_of) ?? [];
-      list.push(node);
-      childrenOf.set(node.followup_of, list);
-    } else {
-      roots.push(node);
+  const byPublicId = new Map(chain.map((n) => [n.public_id, n]));
+  // 代数计算：沿 followup_of 向上数跳数（祖先链在 hub 返回的 chain 内才可解析）
+  const depthCache = new Map<string, number>();
+  const depthOfNode = (node: TaskChainNode): number => {
+    const cached = depthCache.get(node.public_id);
+    if (cached !== undefined) return cached;
+    let depth = 0;
+    let pid: string | null = node.followup_of;
+    const seen = new Set<string>([node.public_id]);
+    while (pid !== null && byPublicId.has(pid) && !seen.has(pid)) {
+      seen.add(pid);
+      depth += 1;
+      pid = (byPublicId.get(pid) as TaskChainNode).followup_of;
     }
+    depthCache.set(node.public_id, depth);
+    return depth;
+  };
+  // 按代数分列；列内保持 hub 返回顺序（祖先 → 后代稳定）
+  const columns: TaskChainNode[][] = [];
+  for (const node of chain) {
+    const d = depthOfNode(node);
+    while (columns.length <= d) columns.push([]);
+    columns[d].push(node);
   }
   return (
     <section className="task-chain" data-testid="task-chain" role="region" aria-label="任务链条">
       <h3>任务链条</h3>
-      <ul className="chain-list">
-        {roots.map((node) => (
-          <ChainItem key={node.public_id} node={node} childrenOf={childrenOf} currentPublicId={currentPublicId} />
+      <div className="chain-band" data-testid="chain-band">
+        {columns.map((col, i) => (
+          <span key={col[0]?.public_id ?? `col-${i}`} className="chain-band-cell">
+            {i > 0 ? (
+              <span className="chain-arrow" aria-hidden="true">
+                →
+              </span>
+            ) : null}
+            <ChainColumn nodes={col} currentPublicId={currentPublicId} />
+          </span>
         ))}
-      </ul>
+      </div>
     </section>
   );
 }

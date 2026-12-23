@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { TaskDetailPage } from '../../src/pages/TaskDetailPage';
@@ -6,11 +6,12 @@ import { AuthProvider } from '../../src/state/auth';
 import { ApiClient } from '../../src/api/client';
 import { SocketProvider } from '../../src/ws/context';
 import { fakeApi, routeTable, type FakeRouteResult } from '../helpers/fakeApi';
-import { artifact, task } from '../helpers/fixtures';
+import { artifact, message, task } from '../helpers/fixtures';
 
 /**
- * 效果图区（可视化验收回传）：kind=effect 的内联图片独立成区（缩略图+灯箱）；
- * 用户参考图（kind=screenshot）进入对话流（T-45），其他产物留「附件」区；无效果图不渲染该区。
+ * 效果图消息化（T-58 重构）：kind=effect 内联图不再独立 gallery，而是以 Agent 气泡
+ * 按 artifact.created_at 时间序进入对话流执行末期，可灯箱放大；
+ * 用户参考图（kind=screenshot）仍为我方气泡；其他产物留右栏「附件」区。
  */
 
 const pngResponse = () => ({
@@ -19,7 +20,13 @@ const pngResponse = () => ({
 
 function renderDetail(artifacts: ReturnType<typeof artifact>[]): void {
   const routes: Record<string, FakeRouteResult> = {
-    'GET /api/tasks/T-1': { body: { task: task({ public_id: 'T-1', status: 'done' }), messages: [], artifacts } },
+    'GET /api/tasks/T-1': {
+      body: {
+        task: task({ public_id: 'T-1', status: 'done', finished_at: '2026-12-18T10:00:00.000Z' }),
+        messages: [message({ id: 500, author_type: 'agent', kind: 'result', content: '执行完成', created_at: '2026-12-18T09:00:00.000Z' })],
+        artifacts,
+      },
+    },
     'GET /api/tasks/T-1/events': { body: { events: [] } },
     'GET /api/projects': { body: { projects: [] } },
   };
@@ -34,41 +41,51 @@ function renderDetail(artifacts: ReturnType<typeof artifact>[]): void {
   );
 }
 
-describe('TaskDetailPage 效果图区（可视化验收回传）', () => {
-  it('kind=effect 图片 → 「效果图 · 可视化验收」区缩略图；点击 → 灯箱', async () => {
-    const user = userEvent.setup();
-    const effect = artifact({ id: 310, filename: 'ui.png', kind: 'effect', mime_type: 'image/png' });
-    renderDetail([effect]);
-    const section = await screen.findByRole('region', { name: /效果图/ });
-    expect(within(section).getByText('效果图 · 可视化验收（1）')).toBeTruthy();
-    const img = await within(section).findByAltText('ui.png');
-    expect(img.getAttribute('src')).toBe('blob:mock-object-url');
-    await user.click(img);
-    const lightbox = screen.getByTestId('lightbox');
-    expect(within(lightbox).getByRole('img')).toBeInTheDocument();
+describe('TaskDetailPage 效果图消息化', () => {
+  beforeEach(() => {
+    localStorage.clear();
   });
 
-  it('用户参考图（kind=screenshot）进入对话流，其他产物留「附件」区，不混入效果图区', async () => {
-    const ref = artifact({ id: 311, filename: 'ref.png', kind: 'screenshot', mime_type: 'image/png' });
+  it('kind=effect 图片以 Agent 气泡进入对话流（执行末期）；点击 → 灯箱；无独立效果图区', async () => {
+    const user = userEvent.setup();
+    renderDetail([artifact({ id: 310, filename: 'ui.png', kind: 'effect', mime_type: 'image/png', created_at: '2026-12-18T09:30:00.000Z' })]);
+    const convo = await screen.findByRole('region', { name: '对话' });
+    const img = await within(convo).findByAltText('ui.png');
+    const bubble = img.closest('.msg');
+    expect(bubble?.classList.contains('msg-agent')).toBe(true);
+    expect(bubble).toHaveAttribute('data-author', 'agent');
+    // 时间序：效果图（09:30）在 result 消息（09:00）之后 = 执行末期
+    const resultMsg = within(convo).getByTestId('msg-500');
+    expect(bubble!.compareDocumentPosition(resultMsg) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    await user.click(img);
+    const lightbox = screen.getByTestId('conv-image-lightbox');
+    expect(within(lightbox).getByRole('img')).toBeInTheDocument();
+    // 独立效果图 gallery 区块已移除
+    expect(screen.queryByTestId('effect-images-gallery')).toBeNull();
+    expect(screen.queryByRole('region', { name: /效果图/ })).toBeNull();
+  });
+
+  it('用户参考图（kind=screenshot）进入对话流，其他产物留右栏附件区，不混入对话', async () => {
+    const ref = artifact({ id: 311, filename: 'ref.png', kind: 'screenshot', mime_type: 'image/png', created_at: '2026-12-18T07:00:00.000Z' });
     const pdf = artifact({ id: 312, filename: 'report.pdf', kind: 'document', mime_type: 'application/pdf' });
-    const effect = artifact({ id: 313, filename: 'ui.png', kind: 'effect', mime_type: 'image/png' });
+    const effect = artifact({ id: 313, filename: 'ui.png', kind: 'effect', mime_type: 'image/png', created_at: '2026-12-18T09:30:00.000Z' });
     renderDetail([ref, pdf, effect]);
-    const effectSection = await screen.findByRole('region', { name: /效果图/ });
-    expect(await within(effectSection).findByAltText('ui.png')).toBeTruthy();
-    // T-45：参考图在对话流（我方气泡），附件区只留非截图产物
-    const convo = screen.getByRole('region', { name: '对话' });
+    const convo = await screen.findByRole('region', { name: '对话' });
     expect(await within(convo).findByAltText('ref.png')).toBeTruthy();
-    const attachSection = screen.getByRole('region', { name: '附件' });
+    expect(await within(convo).findByAltText('ui.png')).toBeTruthy();
+    const aside = screen.getByTestId('detail-aside');
+    const attachSection = within(aside).getByRole('region', { name: '附件' });
     expect(within(attachSection).queryByAltText('ref.png')).toBeNull();
     expect(within(attachSection).queryByAltText('ui.png')).toBeNull();
     expect(within(attachSection).getByTestId('artifact-download-312')).toBeTruthy();
   });
 
-  it('无 effect 产物 → 不渲染效果图区（附件区行为不变）', async () => {
-    const ref = artifact({ id: 314, filename: 'ref.png', kind: 'screenshot', mime_type: 'image/png' });
-    renderDetail([ref]);
-    await screen.findByAltText('ref.png');
-    expect(screen.queryByRole('region', { name: /效果图/ })).toBeNull();
+  it('无 effect 产物 → 对话流无 Agent 图气泡（附件区行为不变）', async () => {
+    renderDetail([artifact({ id: 314, filename: 'ref.png', kind: 'screenshot', mime_type: 'image/png' })]);
+    const convo = await screen.findByRole('region', { name: '对话' });
+    expect(await within(convo).findByAltText('ref.png')).toBeTruthy();
+    const imgBubbles = within(convo).getAllByTestId(/msg-img-/);
+    expect(imgBubbles.every((el) => el.getAttribute('data-author') === 'user')).toBe(true);
     expect(screen.getByRole('region', { name: '附件' })).toBeTruthy();
   });
 });

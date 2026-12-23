@@ -26,7 +26,7 @@ function renderDetail(taskOver: Partial<ReturnType<typeof task>>) {
 }
 
 describe('TaskDetailPage 成果聚焦', () => {
-  it('完成后成果区（结果摘要 + 修改文件）出现且位于进度流之前', async () => {
+  it('完成后成果区（结果摘要 + 修改文件）出现在主栏对话流之后（阅读动线：描述→对话→成果）', async () => {
     renderDetail({
       description: '把表单改一致',
       result_summary: '表单已对齐',
@@ -36,12 +36,16 @@ describe('TaskDetailPage 成果聚焦', () => {
     expect(result).toHaveTextContent('表单已对齐');
     expect(within(result).getByTestId('changed-files')).toHaveTextContent('x.ts');
     const panel = screen.getByTestId('message-thread');
-    expect(result.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // 对话流在成果区之前（主栏阅读动线）
+    expect(panel.compareDocumentPosition(result) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('任务内容区常驻展示描述', async () => {
-    renderDetail({ description: '核心目标说明' });
-    expect(await screen.findByTestId('task-content')).toHaveTextContent('核心目标说明');
+  it('任务内容区常驻展示描述（Markdown 渲染）', async () => {
+    renderDetail({ description: '## 目标\n- 项A\n\n核心目标说明' });
+    const content = await screen.findByTestId('task-content');
+    expect(content).toHaveTextContent('核心目标说明');
+    expect(content.querySelector('h2')?.textContent).toBe('目标');
+    expect(content.querySelectorAll('li')).toHaveLength(1);
   });
 
   it('无描述时任务内容区给出占位提示', async () => {

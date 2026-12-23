@@ -134,9 +134,22 @@
       raw HTML 丢弃 / 链接仅 http(s)+target=_blank rel=noopener / 图片不渲染属 P2）接入
       AgentChatPanel（Agent 回复）与任务详情 result_summary；过第三方 XSS 审计；
       agent 包 0.3.2 → 0.3.3（shared 变更 bump 纪律）
-- [ ] P2 — 聊天传图：复用 uploads 通道，聊天消息带图片引用，面板缩略图预览（shared DTO + hub + web）
+- [x] P2 — 聊天传图（2026-12-24 T-59 落地，commit d8becb3）：用户传图讨论 + SVG 线框回复 +
+      建任务完整转存；Markdown.tsx 支持 ```svg 围栏 → data-URI `<img>`（DOM 零 svg 节点）
 - [ ] P3 — 历史会话：会话列表接口 + 入口页，已关闭会话可回看/续聊（hub + web）
 - [ ] P4 — 多 Agent 指派：项目多在线 Agent 时手动指派（hub + web，帧不改）
+
+## 任务详情页阅读体验重构（2026-12-24 定稿，docs/design-task-detail-revamp.md；T-60 交付闭环 T-58）
+- [x] 页头信息带（状态/优先级/项目/Agent 映射回退 id/创建→完成耗时/接续自 T-xx 链接）+
+      TaskChain 横向 pill 谱系带（代数分列、分叉列内堆叠、超长横滚、当前高亮不可点）+
+      ≥1440px 双栏（主栏=描述(MD)→对话流→成果区；右栏 340px sticky=里程碑时间线+信息卡+产物画廊；
+      1000~1439 单栏 1080；<1000 既有降级）+ 对话流 Markdown 铺开（ProgressBubble text 组与
+      agent MessageBubble 接共享 Markdown（.msg-md 紧凑作用域）；user/system 保持纯文本；agent 气泡
+      78%→92%；对话区撤 52vh 内滚限制）+ 里程碑时间线（创建→认领→确认问答(选项回显)→开始执行→
+      终态；status 消息降为次级小字；task 参数缺省退化纯消息时间线保 tp 审计）+ 效果图消息化
+      （image 条目 author 维度：参考图=user 气泡、效果图=agent 气泡按 created_at 落执行末期，
+      灯箱复用 ImageLightbox；独立效果图 gallery 移除）+ 信息卡 TaskInfoCard（费用/tokens 汇总/
+      轮次/session/自动提交）；仅 packages/web，tp 审计与全量测试绿，覆盖率 91/82/91/93
 
 ## 里程碑验收
 - M1（P0-P1）：Hub 启动；主表/对账全分支/守卫/IDOR(body 引用)/审计/DST 测试全绿

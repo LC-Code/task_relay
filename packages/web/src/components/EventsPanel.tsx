@@ -1,5 +1,6 @@
 import { useMemo, type ReactElement } from 'react';
-import { formatDateTime } from '../format';
+import { formatDateTime, parseDbTimestamp } from '../format';
+import { Markdown } from './Markdown';
 import type { NormalizedTaskEvent } from '../ws/useTaskEvents';
 import { groupLabel, summarizeProgress, type ProgressGroup } from './progress';
 
@@ -16,7 +17,8 @@ function timeLabel(at: number | undefined): string | undefined {
 
 /**
  * 单条进度气泡：text=Agent 叙述；tools=连续工具调用合并折叠组；note=状态/缺口居中注记。
- * 内容一律纯文本渲染（禁 HTML passthrough，第三方安全审计 xss.tp 覆盖）。
+ * text 叙述接共享 Markdown（Agent 产 markdown 叙述；组件保证安全——raw HTML 转义字面文本，
+ * 第三方安全审计 xss.tp 覆盖）；tools/note 保持短语级纯文本。
  * 页面不直接消费本组件与 EventsPanel：任务详情走 TaskConversation 对话流合并渲染，
  * 二者保留作为进度气泡原语与第三方审计入口。
  */
@@ -29,7 +31,7 @@ export function ProgressBubble({ group, at }: ProgressBubbleProps): ReactElement
           <span className="msg-author">Agent</span>
           {time ? <span className="msg-time">{time}</span> : null}
         </div>
-        <div className="event-body">{group.text}</div>
+        <Markdown content={group.text} className="msg-md event-body" />
       </article>
     );
   }
@@ -73,7 +75,8 @@ export function EventsPanel({ events, loading, error }: { events: NormalizedTask
   const atOfSeq = useMemo(() => {
     const map = new Map<number, number>();
     for (const ev of events) {
-      const t = ev.createdAt ? Date.parse(ev.createdAt) : Number.NaN;
+      // parseDbTimestamp 口径：REST 落库无标记 UTC 串按 UTC、WS ISO Z 串原样（修正东八区早 8h）
+      const t = parseDbTimestamp(ev.createdAt);
       map.set(ev.seq, Number.isNaN(t) ? Number.POSITIVE_INFINITY : t);
     }
     return map;

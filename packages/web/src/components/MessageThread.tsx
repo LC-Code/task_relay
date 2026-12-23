@@ -1,14 +1,15 @@
 import { useState, type ReactElement } from 'react';
 import { Icon } from './Icon';
+import { Markdown } from './Markdown';
 import { formatDateTime, parseJsonSafe } from '../format';
 import type { Message } from '../api/types';
 
-function optionsOf(message: Message): string[] {
+export function optionsOf(message: Message): string[] {
   const parsed = parseJsonSafe<unknown[]>(message.options_json, null);
   return Array.isArray(parsed) ? parsed.filter((o): o is string => typeof o === 'string') : [];
 }
 
-function answeredOf(message: Message): { answered: boolean; answer?: string } {
+export function answeredOf(message: Message): { answered: boolean; answer?: string } {
   // Hub answerQuestion 落 meta 的字段为 answered_option；answer 为旧测试/兼容别名
   const meta = parseJsonSafe<{ answered?: boolean; answer?: string; answered_option?: string }>(message.meta_json, null);
   return { answered: meta?.answered === true, answer: meta?.answered_option ?? meta?.answer };
@@ -25,7 +26,9 @@ export interface MessageBubbleProps {
 
 /**
  * 单条消息气泡：角色由 author_type 决定（我/Agent/系统）；question 含选项按钮/已答复标记。
- * 内容一律纯文本渲染（禁 HTML passthrough，第三方安全审计 xss.tp 覆盖）。
+ * 正文渲染分级（T-58/详情页重构）：agent 消息接共享 Markdown（叙述含标题/列表/代码块）；
+ * user/system 保持纯文本（沿用聊天面板先例——用户随手写的 #/- 不该被意外渲染）。
+ * Markdown 组件保证安全（raw HTML 转义为字面文本、禁协议链接，第三方安全审计 xss.tp 覆盖）。
  * 页面不直接消费本组件与 MessageThread：任务详情走 TaskConversation 对话流合并渲染，
  * 二者保留作为消息气泡原语与第三方审计入口。
  */
@@ -39,7 +42,11 @@ export function MessageBubble({ message, terminal, busy, onAnswer }: MessageBubb
         <span className="msg-author">{m.author_type === 'system' ? '系统' : m.author_type === 'user' ? '我' : 'Agent'}</span>
         <span className="msg-time">{formatDateTime(m.created_at)}</span>
       </div>
-      <div className="msg-content">{m.content}</div>
+      {m.author_type === 'agent' ? (
+        <Markdown content={m.content} className="msg-content msg-md" />
+      ) : (
+        <div className="msg-content">{m.content}</div>
+      )}
       {m.kind === 'question' ? (
         <div className="msg-options">
           {answered.answered ? (
