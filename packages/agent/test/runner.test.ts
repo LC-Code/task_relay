@@ -311,4 +311,53 @@ describe('FILE 标记产物上传（PRD F5）', () => {
     await runTask(conn(deps2), { ...assign, auto_commit_push: true }, deps2);
     expect(commitAndPush).toHaveBeenCalledTimes(2);
   });
+
+  it('commitAndPush 失败 → status 事件 auto_commit_failed 携 reason + daemon 日志 + complete 无 commits', async () => {
+    // Arrange：脏工作区（diff 非空、无既有 commits）触发兜底提交，git 报错（如 index.lock 竞争）
+    const logSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const commitAndPush = vi.fn(async () => ({ ok: false, reason: 'fatal: Unable to create index.lock: File exists' }));
+    const deps = makeDeps({
+      captureChanges: vi.fn(async () => ({ diff: 'diff --git a/x', commits: [] })),
+      commitAndPush: commitAndPush as unknown as RunnerDeps['commitAndPush'],
+    });
+    try {
+      // Act
+      await runTask(conn(deps), assign, deps);
+      // Assert：失败可见——线程 status 事件（web 进度流渲染 text）+ daemon stderr 日志
+      const events = deps.sent.filter((f) => f.type === 'event_batch').flatMap((f) => (f as { events: Array<{ type: string; payload: Record<string, unknown> }> }).events);
+      const failEv = events.find((e) => e.type === 'status' && (e.payload as { phase?: string }).phase === 'auto_commit_failed');
+      expect(failEv).toBeTruthy();
+      expect((failEv?.payload as { reason?: string }).reason).toContain('index.lock');
+      expect(typeof (failEv?.payload as { text?: string }).text).toBe('string');
+      expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('[taskrelay-agent] auto commit/push failed (T-1)'));
+      // Assert：失败不阻断任务终态——complete 仍发出且不带 commits
+      const complete = deps.sent.find((f) => f.type === 'complete') as { commits?: unknown[] } | undefined;
+      expect(complete).toBeTruthy();
+      expect(complete?.commits).toBeUndefined();
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
+  it('commitAndPush 成功 → 无 auto_commit_failed 事件，complete 带 sha（回归）', async () => {
+    // Arrange
+    const logSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const commitAndPush = vi.fn(async () => ({ ok: true, sha: 'deadbeef' }));
+    const deps = makeDeps({
+      captureChanges: vi.fn(async () => ({ diff: '', commits: [] })),
+      commitAndPush: commitAndPush as unknown as RunnerDeps['commitAndPush'],
+    });
+    try {
+      // Act
+      await runTask(conn(deps), assign, deps);
+      // Assert
+      const events = deps.sent.filter((f) => f.type === 'event_batch').flatMap((f) => (f as { events: Array<{ type: string; payload: Record<string, unknown> }> }).events);
+      expect(events.some((e) => (e.payload as { phase?: string }).phase === 'auto_commit_failed')).toBe(false);
+      expect(logSpy).not.toHaveBeenCalled();
+      const complete = deps.sent.find((f) => f.type === 'complete') as { commits?: Array<{ sha: string }> } | undefined;
+      expect(complete?.commits?.[0]?.sha).toBe('deadbeef');
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
 });

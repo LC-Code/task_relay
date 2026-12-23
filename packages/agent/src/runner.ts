@@ -171,7 +171,15 @@ export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: Runne
         let commits = changes?.commits ?? [];
         if (commits.length === 0 && deps.commitAndPush && assign.auto_commit_push !== false) {
           const pushRes = await deps.commitAndPush(assign.workdir, `taskrelay: ${assign.task_id}`);
-          if (pushRes.ok && pushRes.sha) commits = [{ sha: pushRes.sha, message: `taskrelay: ${assign.task_id}` }];
+          if (pushRes.ok && pushRes.sha) {
+            commits = [{ sha: pushRes.sha, message: `taskrelay: ${assign.task_id}` }];
+          } else {
+            // 自动提交失败不再静默（T-56 复盘：失败零上报致根因不可回溯、UI 无感知）：
+            // status 事件落任务线程（web 进度流 note 渲染 payload.text）+ daemon 日志留痕
+            const reason = (pushRes.reason ?? 'unknown').slice(0, 500);
+            sendEvent('status', { phase: 'auto_commit_failed', text: `自动提交推送失败：${reason}`, reason });
+            console.error(`[taskrelay-agent] auto commit/push failed (${assign.task_id}): ${reason}`);
+          }
         }
         settled = true;
         conn.send({
