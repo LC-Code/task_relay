@@ -65,3 +65,13 @@ T-1 创建时未被派发的直接原因是 **Hub 把活连接误判 offline**�
 - **已修复（未提交，待审/随 T-27 提交）**：锁迁 `~/.taskrelay/locks/<sha256(workdir)前16hex>.lock`（queue.ts 重写，`ensureLockDir` 移除，顺带修旧实现 ENOENT 分支无限递归隐患）；git.ts 快照排除 `.taskrelay/`；cli.ts 调用点；architecture.md §5 并发句同步；queue.test.ts 重写 + git.test.ts 新增（agent 72/72 绿，tsc -b 净）。dist 已同步 `~/.taskrelay-agent`；**agent 未重启**（重启会打断在飞任务）——本任务结束后 `systemctl --user restart taskrelay-agent` 生效。
 - **语义澄清（非缺陷）**：auto_commit_push 只管 runner 任务后 `taskrelay:` 兜底提交+push，不约束执行器 LLM 任务中自行 `git commit`（T-27「提交工作区代码」正依赖该行为）。architecture L175「开关状态写 prompt」未实现；是否对执行器加显式提交约束留用户决策。
 - 残留：workspace `.taskrelay/` 目录在本任务锁释放后为空目录（git 不可见，可手动删）；agent 重启后锁不再落 workdir。
+## 9. 复发追记：勾选生效但提交静默失败（2026-12-24 调查，acac172 修复）
+
+- **症状**：T-56 `auto_commit_push=1`（勾选生效、assign 旗标透传正常、runner 条件满足、`commitAndPush` 确被调用），但任务 done 后 `commits_json=null`、UI 零提示。用户 4 分钟后手动补提交（b1c19b3）。
+- **证据链**：① 本机 reflog 在 T-56 执行窗口（12-23 23:41~00:03 CST）零 commit——若 commit 成功仅 push 失败，reflog 必有记录，故死在 `git add`/`git commit` 阶段（git.ts `commitAndPush` 首段 catch）；② 最后一条进度事件到 complete 仅数秒，排除 push 网络重试类慢失败；③ daemon journal 执行窗口完全静默——runner 拿到 `{ok:false, reason}` 后不发事件不记日志（原 runner.ts `if (pushRes.ok && pushRes.sha)` 失败分支为空操作）。
+- **范围**：系统性回归——最后一次成功自动提交为 T-28（12-21 15:33）；此后所有「有工作区改动+勾选提交」的任务（T-36/37/40/56）全部失败，均靠用户手动补提交兜底（4522e5a/2124296/b1c19b3）。T-29~T-55 多数 `diff=null` 无法单独判定（执行器任务中自行 commit 后终态树情形另见下）。
+- **已排除**（daemon 同款 `env -i` 环境 + 隔离 clone 真实 add+commit 复现成功）：git 身份/签名、hooks（无 husky/hooksPath）、PATH/HOME（systemd --user 环境）、.git 权限与 index.lock 残留、.gitignore 覆盖（node_modules/dist 均忽略）。
+- **根因状态**：瞬态 git 写路径失败（最疑 add/commit 撞 `index.lock` 瞬时竞争），**确切原因因零可观测性不可回溯**——这正是本修复要解决的。
+- **修复（acac172，分支 fix/auto-commit-failed-visibility）**：失败分支发 `status` 事件（`phase=auto_commit_failed`，`payload.text` 可读文案 + `reason` 原始报错截断 500 字符，web 进度流 note 渲染 `payload.text`）+ `console.error` 落 daemon journal；不阻断 complete 终态。新增 2 测试例（失败上报/成功回归，旧代码反证 RED），agent 182/182 绿，版本 0.3.3→0.3.4。web/shared/hub 零改动（event payload 本为开放 record）。
+- **后续**：部署生效后若复发，任务进度流与 `journalctl --user -u taskrelay-agent` 均可见原因，届时按 reason 定位真根因。
+- **次生观察（另案，不在本次修复）**：执行器任务中自行 commit 的任务（T-57 等）常 `diff_snapshot=null`——`captureChanges` 在该场景下产出空 diff 的路径（基线 null 回退 legacy：`git diff HEAD` 于干净工作区为空）值得复核，影响详情页成果区展示。
