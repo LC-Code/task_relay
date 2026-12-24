@@ -21,7 +21,10 @@ export type TerminalStatus = (typeof TERMINAL_STATUSES)[number];
 /** 可取消集合（PRD F3） */
 export const CANCELABLE_STATUSES = ['pending', 'assigned', 'running', 'waiting_confirm'] as const;
 
-/** 迁移主表（architecture §3 v2.2 全枚举；state-machine.test.ts 为防漂移锁） */
+/** 迁移主表（architecture §3 v2.2 全枚举；state-machine.test.ts 为防漂移锁）。
+ *  cancelled→pending = 手动重排队复活边（T-β 伴随频道模型）：cancelled 任务可「重新排队」回
+ *  pending 重跑；cancelled 仍属 TERMINAL_STATUSES（守卫语义不变：终止态后消息/状态写入照旧
+ *  拒绝，唯重排队路径放行） */
 export const TASK_TRANSITIONS: Readonly<Record<TaskStatus, readonly TaskStatus[]>> = {
   pending: ['assigned', 'running', 'cancelled', 'done', 'failed'],
   assigned: ['running', 'pending', 'cancelled', 'done', 'failed'],
@@ -30,7 +33,7 @@ export const TASK_TRANSITIONS: Readonly<Record<TaskStatus, readonly TaskStatus[]
   interrupted: ['running', 'done', 'failed', 'pending'],
   done: [],
   failed: [],
-  cancelled: [],
+  cancelled: ['pending'],
 };
 
 /** 看板泳道 ↔ 状态映射（consistency 审计 M8） */
@@ -92,8 +95,10 @@ export type IgnoredReason = (typeof IGNORED_REASONS)[number];
 
 /* ---------- 需求沟通聊天（创建任务前与 Agent 澄清需求；独立于任务状态机） ---------- */
 
-/** 聊天会话状态：active=沟通中（可发消息）；closed=已结束（任务创建即关闭，历史只读） */
-export const CHAT_SESSION_STATUSES = ['active', 'closed'] as const;
+/** 聊天会话状态（T-β 全生命周期伴随频道）：active=活跃（未绑定=永活可转化；
+ *  绑定任务存续期=伴随频道，可继续沟通补充需求）；converted=已转化（绑定任务 done/failed 后
+ *  归档，只读+「接续任务」入口）；closed=已结束（人工弃置，只读，无转化入口） */
+export const CHAT_SESSION_STATUSES = ['active', 'converted', 'closed'] as const;
 export type ChatSessionStatus = (typeof CHAT_SESSION_STATUSES)[number];
 
 /** 聊天消息角色 */

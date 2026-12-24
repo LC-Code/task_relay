@@ -17,6 +17,8 @@ import {
   type ChatMessageDTO,
   type ChatSessionDTO,
   type ChatSessionListItemDTO,
+  type ChatSessionStatus,
+  type ChatSessionTaskRef,
 } from '@taskrelay/shared';
 import { getProject, getTask, getTaskByPublicId } from '../db/repositories.js';
 import type { ChatMessageRow, ChatSessionRow, ProjectRow, TaskRow, UploadRow } from '../db/types.js';
@@ -74,7 +76,18 @@ export function parseChatAttachments(json: string | null): ChatImageAttachment[]
   return out;
 }
 
-export function toChatSessionDTO(row: ChatSessionRow): ChatSessionDTO {
+/** 会话绑定任务引用（互链，T-β）：最近一条 chat_session_id 指向本会话的任务行——
+ *  converted 徽章「已转化 T-xx」+「接续任务」followup 预填源 / active 伴随任务标识；
+ *  无绑定任务 → null。取消软解绑的任务行仍持引用（重排队恢复绑定判据），故 latest-by-id 取 */
+export function boundTaskRefOf(db: Database.Database, sessionId: number): ChatSessionTaskRef | null {
+  const row = db
+    .prepare('SELECT public_id, status FROM tasks WHERE chat_session_id = ? ORDER BY id DESC LIMIT 1')
+    .get(sessionId) as { public_id: string; status: string } | undefined;
+  return row ? { public_id: row.public_id, status: row.status as ChatSessionTaskRef['status'] } : null;
+}
+
+/** 会话行 → DTO（含绑定任务引用；db 由调用方传入——路由层单例 req.server.db） */
+export function toChatSessionDTO(db: Database.Database, row: ChatSessionRow): ChatSessionDTO {
   let summary: ChatSessionDTO['summary'] = null;
   if (row.summary_json) {
     const parsed = parseSummaryJson(row.summary_json);
@@ -86,6 +99,7 @@ export function toChatSessionDTO(row: ChatSessionRow): ChatSessionDTO {
     status: row.status,
     session_id: row.session_id,
     summary,
+    task: boundTaskRefOf(db, row.id),
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
@@ -197,14 +211,53 @@ export function createChatSessionWithFirstMessageForUser(
   };
 }
 
-/** 会话关闭（历史只读）：任务创建成功 / 会话页显式结束两路径共用 */
+/** 会话关闭（人工弃置，历史只读）：会话页显式结束路径专用（T-β 起建任务不再关闭会话——
+ *  会话转为任务伴随频道保持 active；closed 无转化入口）。
+ *  绑定守卫在路由层（非终态任务绑定 → 409 chat_session_bound，先处理任务） */
 export function closeChatSession(db: Database.Database, chatSessionId: number): void {
   db.prepare("UPDATE chat_sessions SET status = 'closed', updated_at = datetime('now') WHERE id = ? AND status = 'active'").run(chatSessionId);
 }
 
+/** 会话转化归档（T-β）：任务终态（done/failed，含僵尸处置 failed 路径）收尾调用——
+ *  active → converted（伴随频道归档：只读+「接续任务」入口）。仅 active 行生效
+ *  （closed 人工弃置不复活；converted 幂等；未绑定会话 null 直接跳过——天然保持 active） */
+export function convertChatSession(db: Database.Database, chatSessionId: number | null): void {
+  if (chatSessionId === null) return;
+  db.prepare("UPDATE chat_sessions SET status = 'converted', updated_at = datetime('now') WHERE id = ? AND status = 'active'").run(chatSessionId);
+}
+
+/** 会话软解绑回 active（T-β）：任务取消（含取消并回滚/强制升级取消）收尾调用——
+ *  converted → active（会话释放：可聊、可改需求再转化；任务行保留 chat_session_id 引用，
+ *  重排队时据其恢复绑定）。正常伴随期会话本就 active，此调用为防御性收尾
+ *  （守卫完备下不可达：converted 会话的绑定任务必已终态、不可取消） */
+export function reactivateChatSession(db: Database.Database, chatSessionId: number | null): void {
+  if (chatSessionId === null) return;
+  db.prepare("UPDATE chat_sessions SET status = 'active', updated_at = datetime('now') WHERE id = ? AND status = 'converted'").run(chatSessionId);
+}
+
+/** 会话有进行中回合（pending 消息，先懒过期消解超时）判定——转化建任务的「稍候」守卫
+ *  （busy 回合拒绝，与 summarize 同语义）与 DELETE 绑定检查共用 */
+export function hasActivePendingTurn(db: Database.Database, chatSessionId: number): boolean {
+  expireStaleChatTurns(db, chatSessionId);
+  const n = (db
+    .prepare("SELECT COUNT(*) AS n FROM chat_messages WHERE chat_session_id = ? AND status = 'pending'")
+    .get(chatSessionId) as { n: number }).n;
+  return n > 0;
+}
+
+/** 会话非终态绑定任务计数（T-β 占用判定）：chat_session_id 指向该会话且状态非终止态
+ *  （pending/assigned/running/waiting_confirm/interrupted）的任务行数——伴随之源：
+ *  转化建任务（0 才可转化）、DELETE 结束守卫（>0 拒 409 chat_session_bound）、
+ *  重排队恢复绑定判据（0 才可恢复） */
+export function countActiveBoundTasks(db: Database.Database, chatSessionId: number): number {
+  return (db
+    .prepare("SELECT COUNT(*) AS n FROM tasks WHERE chat_session_id = ? AND status NOT IN ('done','failed','cancelled')")
+    .get(chatSessionId) as { n: number }).n;
+}
+
 /* ---------- 会话列表（T-63 会话中心：按项目浏览历史会话） ---------- */
 
-/** 列表行形状（会话列 + 相关子查询聚合的 preview / message_count） */
+/** 列表行形状（会话列 + 相关子查询聚合的 preview / message_count / 绑定任务引用） */
 interface SessionListRow {
   id: number;
   project_id: number;
@@ -212,6 +265,8 @@ interface SessionListRow {
   summary_json: string | null;
   preview: string | null;
   message_count: number;
+  bound_public_id: string | null;
+  bound_status: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -227,13 +282,14 @@ function previewOf(content: string | null): string | null {
 /**
  * 会话列表（属主全部会话；可选按项目/状态过滤）：active 优先 + updated_at 倒序，
  * 上限 CHAT_SESSION_LIST_LIMIT。preview = 最近一条对话消息（kind=message）单行截断；
- * message_count = 对话消息条数（元回合不计）。
+ * message_count = 对话消息条数（元回合不计）；task = 绑定任务引用（T-β 互链：converted
+ * 徽章/接续入口 + active 伴随标识）。
  * （T-α 起 24h 懒回收已移除：空会话不再产生，其防孤儿使命消失；CHAT_SESSION_CAP 兜底）
  */
 export function listChatSessionsForUser(
   db: Database.Database,
   userId: number,
-  opts: { projectId?: number; status?: 'active' | 'closed' } = {},
+  opts: { projectId?: number; status?: ChatSessionStatus } = {},
 ): ChatSessionListItemDTO[] {
   const conds = ['s.user_id = ?'];
   const params: unknown[] = [userId];
@@ -249,7 +305,9 @@ export function listChatSessionsForUser(
     .prepare(
       `SELECT s.id, s.project_id, s.status, s.summary_json, s.created_at, s.updated_at,
         (SELECT m.content FROM chat_messages m WHERE m.chat_session_id = s.id AND m.kind = 'message' ORDER BY m.id DESC LIMIT 1) AS preview,
-        (SELECT COUNT(*) FROM chat_messages m WHERE m.chat_session_id = s.id AND m.kind = 'message') AS message_count
+        (SELECT COUNT(*) FROM chat_messages m WHERE m.chat_session_id = s.id AND m.kind = 'message') AS message_count,
+        (SELECT t.public_id FROM tasks t WHERE t.chat_session_id = s.id ORDER BY t.id DESC LIMIT 1) AS bound_public_id,
+        (SELECT t2.status FROM tasks t2 WHERE t2.chat_session_id = s.id ORDER BY t2.id DESC LIMIT 1) AS bound_status
        FROM chat_sessions s
        WHERE ${conds.join(' AND ')}
        ORDER BY CASE s.status WHEN 'active' THEN 0 ELSE 1 END, s.updated_at DESC, s.id DESC
@@ -261,6 +319,9 @@ export function listChatSessionsForUser(
     project_id: r.project_id,
     status: r.status as ChatSessionListItemDTO['status'],
     summary: r.summary_json ? parseSummaryJson(r.summary_json) : null,
+    task: r.bound_public_id !== null && r.bound_status !== null
+      ? { public_id: r.bound_public_id, status: r.bound_status as ChatSessionTaskRef['status'] }
+      : null,
     preview: previewOf(r.preview),
     message_count: r.message_count,
     created_at: r.created_at,
@@ -307,11 +368,12 @@ export function listChatSessionForUser(
 
 /**
  * 会话可发起新回合的前置校验（无 pending / 消息上限）；返回错误码或 null。
- * allowClosed（T-63）：closed 会话只读不可发消息，但「从对话生成」总结元回合放行
- * （会话页 closed 会话可转任务；发消息仍拦 session_closed）。
+ * 仅 active 会话可发起回合（发消息与 summarize 同守卫）：converted（已转化归档）/
+ * closed（人工弃置）均只读 → session_closed；pending 未消 → turn_in_progress
+ * （T-β 修订：closed 放行已收回——转化通道统一走「转为任务」建任务，不再依赖总结旧产物）。
  */
-function chatTurnGuard(db: Database.Database, session: ChatSessionRow, allowClosed = false): string | null {
-  if (session.status !== 'active' && !allowClosed) return 'session_closed';
+function chatTurnGuard(db: Database.Database, session: ChatSessionRow): string | null {
+  if (session.status !== 'active') return 'session_closed';
   const pending = db
     .prepare("SELECT COUNT(*) AS n FROM chat_messages WHERE chat_session_id = ? AND status = 'pending'")
     .get(session.id) as { n: number };
@@ -417,7 +479,8 @@ export function postChatMessageForUser(
 }
 
 /** 「从对话生成」：落 summarize_request 元回合并返回派发意图（转写直入 prompt，不依赖 resume）。
- *  T-63：closed 会话放行（会话页历史会话可总结转任务——只读指不可续聊，不挡总结产物生成） */
+ *  T-β：仅 active 会话放行（有进行中回合 → turn_in_progress 提示稍候）；converted（已转化归档）/
+ *  closed（人工弃置）不再放行——closed 会话无转化入口，converted 的接续走源任务摘要通道 */
 export function requestChatSummaryForUser(
   db: Database.Database,
   userId: number,
@@ -427,7 +490,7 @@ export function requestChatSummaryForUser(
   const session = getChatSessionRow(db, sessionId, userId);
   if (!session) return { ok: false, code: 'not_found' };
   expireStaleChatTurns(db, session.id);
-  const guard = chatTurnGuard(db, session, true);
+  const guard = chatTurnGuard(db, session);
   if (guard) return { ok: false, code: guard };
   const hasUserMsg = (db.prepare("SELECT COUNT(*) AS n FROM chat_messages WHERE chat_session_id = ? AND role = 'user'").get(session.id) as { n: number }).n;
   if (hasUserMsg === 0) return { ok: false, code: 'no_messages' };

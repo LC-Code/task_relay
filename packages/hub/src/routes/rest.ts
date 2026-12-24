@@ -417,7 +417,10 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     const res = taskService.createTaskForUser(req.server.db, req.user!.id, { ...parsed.data, chat_svg: chatSvg });
     if (!res.ok) {
       const notFoundCodes = ['source_not_found', 'project_not_found', 'upload_not_found', 'chat_session_not_found'];
-      return reply.code(notFoundCodes.includes(res.code) ? 404 : 400).send({ error: res.code });
+      // T-β 转化校验冲突（会话非 active / 被其他任务占用 / 回合进行中）→ 409（400 语义留给形状类）
+      const conflictCodes = ['session_not_active', 'chat_session_occupied', 'turn_in_progress'];
+      const status = notFoundCodes.includes(res.code) ? 404 : conflictCodes.includes(res.code) ? 409 : 400;
+      return reply.code(status).send({ error: res.code });
     }
     wsHub.pushUser(req.user!.id, { type: 'task.created', task: res.task });
     wsHub.dispatchProject(res.task.project_id); // 建任务即触发在线 Agent 派发

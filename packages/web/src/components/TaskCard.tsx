@@ -19,6 +19,8 @@ export interface TaskCardProps {
   onArchive?: (task: Task) => void;
   /** 取消动作（§9 看板取消并回滚入口）：可取消集合状态显示「取消」→ 确认框（running/waiting_confirm 附回滚复选框） */
   onCancel?: (task: Task) => void;
+  /** 重新排队动作（T-β cancelled 重新排队）：cancelled 未归档任务显示「重新排队」→ 回待认领泳道重新派发 */
+  onRequeue?: (task: Task) => void;
 }
 
 /** 便利贴确定旋转角（id 哈希 → 微小倾角，墙贴质感） */
@@ -32,18 +34,31 @@ function rotOf(id: string): number {
 /**
  * 看板便利贴：每任务一张贴于阶段泳道（颜色=优先级，微倾角，悬停扶正；优先级不再上卡面）。
  * 结构：整卡链接层（导航详情）= 编号头 + 标题 + 项目行 + Agent 行 + 接续链行 + 标记/时间行；
- * 底部动作行（编辑=待认领 / 归档=终止态未归档）与 Hub 端点守卫一致，默认隐藏、悬停便签浮现。
+ * 底部动作行（编辑=待认领 / 归档=终止态未归档 / 重新排队=cancelled 未归档）与 Hub 端点守卫一致，
+ * 默认隐藏、悬停便签浮现。
  * 接续链（T-46）：「接续链 T-根 → … → T-本 → T-下级」单行描述上下级谱系（当前加粗下划线，
  * 分支下级以「、」并列）；无任何谱系时不渲染该行。
  * 时间口径（T-46）：待认领=未认领时长、终态=创建→完成耗时、进行中=已进行时长；
  * 显示于便签左下角（钟表图标 + 时间，悬浮 CSS 气泡提示口径含义，T-46 补充）。
  */
-export function TaskCard({ task, projectName, agentName, now, chainPath, childTasks, onEdit, onArchive, onCancel }: TaskCardProps): ReactElement {
+export function TaskCard({
+  task,
+  projectName,
+  agentName,
+  now,
+  chainPath,
+  childTasks,
+  onEdit,
+  onArchive,
+  onCancel,
+  onRequeue,
+}: TaskCardProps): ReactElement {
   const chained = task.followup_of != null || task.parent_source != null;
   const kids = childTasks ?? [];
   const canEdit = onEdit !== undefined && task.status === 'pending';
   const canArchive = onArchive !== undefined && isTerminal(task.status) && task.archived_at === null;
   const canCancelAction = onCancel !== undefined && canCancel(task.status);
+  const canRequeueAction = onRequeue !== undefined && task.status === 'cancelled' && task.archived_at === null;
   const time = taskTimeInfo(task, now ?? Date.now());
   const chainNodes = chainPath && chainPath.length > 0 ? chainPath : [task.public_id];
   const showChain = chainNodes.length > 1 || kids.length > 0 || chained;
@@ -96,7 +111,7 @@ export function TaskCard({ task, projectName, agentName, now, chainPath, childTa
           ) : null}
         </div>
       </a>
-      {canEdit || canArchive || canCancelAction ? (
+      {canEdit || canArchive || canCancelAction || canRequeueAction ? (
         <div className="task-note-actions">
           {canEdit ? (
             <button type="button" data-testid={`edit-${task.public_id}`} title="编辑任务" onClick={() => onEdit?.(task)}>
@@ -113,6 +128,17 @@ export function TaskCard({ task, projectName, agentName, now, chainPath, childTa
             >
               <Icon name="ban" size={12} />
               取消
+            </button>
+          ) : null}
+          {canRequeueAction ? (
+            <button
+              type="button"
+              data-testid={`requeue-${task.public_id}`}
+              title="重新排队（回待认领泳道重新派发）"
+              onClick={() => onRequeue?.(task)}
+            >
+              <Icon name="rotate-ccw" size={12} />
+              重新排队
             </button>
           ) : null}
           {canArchive ? (

@@ -552,6 +552,9 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
     const attempts = (db.prepare('SELECT requeue_attempts FROM tasks WHERE id = ?').get(row.id) as { requeue_attempts: number }).requeue_attempts;
     const err = `派发僵尸：assign 后宽限期内未 started，自动回队重派 ${attempts} 次仍未恢复，转人工排查`;
     db.prepare('UPDATE tasks SET error = ? WHERE id = ?').run(err, row.id);
+    // 会话伴随收尾（T-β）：绑定会话 → converted（同 handleFail——僵尸失败同为终态落点）
+    const bound = db.prepare('SELECT chat_session_id FROM tasks WHERE id = ?').get(row.id) as { chat_session_id: number | null };
+    chatService.convertChatSession(db, bound.chat_session_id);
     createTaskNotification(db, { user_id: row.user_id, task_id: row.id, type: 'task_failed', detail: err });
     insertAuditLog(db, { actor_id: null, actor_type: 'system', action: 'task_zombie_fail', target: row.public_id, ip: null });
     wsHub.pushUser(row.user_id, { type: 'task.status', task_id: row.public_id, status: 'failed' });

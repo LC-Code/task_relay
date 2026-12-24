@@ -141,6 +141,7 @@ describe('聊天 REST DTO', () => {
       status: 'active',
       session_id: null,
       summary: null,
+      task: null,
       created_at: '2026-12-21 00:00:00',
       updated_at: '2026-12-21 00:00:00',
     };
@@ -149,6 +150,14 @@ describe('聊天 REST DTO', () => {
     expect(
       ChatSessionSchema.safeParse({ ...session, summary: { title: 't', description: 'd' }, session_id: 'sid' }).success,
     ).toBe(true);
+    // T-β 会话三态 + 绑定任务引用（互链）：converted/closed 合法 status；task 引用形状钉死
+    expect(ChatSessionSchema.safeParse({ ...session, status: 'converted' }).success).toBe(true);
+    expect(ChatSessionSchema.safeParse({ ...session, status: 'closed' }).success).toBe(true);
+    expect(
+      ChatSessionSchema.safeParse({ ...session, status: 'converted', task: { public_id: 'T-9', status: 'done' } }).success,
+    ).toBe(true);
+    expect(ChatSessionSchema.safeParse({ ...session, task: { public_id: 'T-9', status: 'done', junk: 1 } }).success).toBe(false);
+    expect(ChatSessionSchema.safeParse({ ...session, task: { public_id: 'T9', status: 'done' } }).success).toBe(false);
     const msg = {
       id: 5,
       role: 'user',
@@ -185,7 +194,7 @@ describe('聊天 REST DTO', () => {
     expect([...CHAT_ROLES]).toEqual(['user', 'agent', 'system']);
     expect([...CHAT_MESSAGE_KINDS]).toEqual(['message', 'summarize_request', 'summary']);
     expect([...CHAT_TURN_STATUSES]).toEqual(['pending', 'replied', 'failed']);
-    expect([...CHAT_SESSION_STATUSES]).toEqual(['active', 'closed']);
+    expect([...CHAT_SESSION_STATUSES]).toEqual(['active', 'converted', 'closed']);
     expect([...CHAT_FAIL_REASONS]).toEqual(['timeout', 'executor_error', 'workdir_not_allowed', 'busy']);
   });
 

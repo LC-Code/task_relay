@@ -1818,6 +1818,12 @@ input[type='radio'] {
   border-color: #16a34a55;
   background: #16a34a14;
 }
+/* 已转化（T-β）：会话随任务终态归档——转出任务色（accent 族弱底） */
+.chat-status-badge.converted {
+  color: var(--accent);
+  border-color: #38bdf855;
+  background: #38bdf814;
+}
 .chats-item-preview {
   font-size: 13px;
   color: var(--text);

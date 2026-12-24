@@ -5,11 +5,12 @@ import { ChatsPage } from '../../src/pages/ChatsPage';
 import { AuthProvider } from '../../src/state/auth';
 import { ApiClient, TOKEN_KEY } from '../../src/api/client';
 import { fakeApi, type FakeCall } from '../helpers/fakeApi';
-import { project } from '../helpers/fixtures';
+import { project, task } from '../helpers/fixtures';
 import type { ChatMessage, ChatSession, ChatSessionListItem } from '../../src/api/types';
 
 /**
- * 会话中心页（T-63）：列表渲染 / active 续聊 / 显式结束 / closed 只读转任务。
+ * 会话中心页（T-63 + T-β 三态）：列表渲染 / active 续聊与一步转任务（伴随频道）/
+ * converted 只读接续 / closed 只读无转化入口 / 显式结束。
  * 10s 列表轮询在测试窗口内静默运行（fakeApi 幂等返回）。
  */
 
@@ -56,6 +57,10 @@ interface State {
   /** 建会话被拒状态码 + 错误码（缺省放行） */
   createReject?: { status: number; error: string };
   nextSessionId?: number;
+  /** 建任务请求体（POST /api/tasks：转任务/接续两流程记录） */
+  taskBody?: Record<string, unknown> | null;
+  /** 建任务返回的 public_id（缺省 T-99） */
+  createdTaskId?: string;
 }
 
 function harness(state: State): { calls: FakeCall[] } {
@@ -94,6 +99,23 @@ function harness(state: State): { calls: FakeCall[] } {
       const m = msg({ id: state.messages.length + 500, role: 'user', content, status: 'pending' });
       state.messages = [...state.messages, m];
       return { status: 201, body: { message: m } };
+    }
+    // 接续任务（converted 会话「接续任务」入口）：源任务详情
+    if (call.method === 'GET' && /^\/api\/tasks\/T-\d+$/.test(call.path)) {
+      return {
+        body: {
+          task: task({ public_id: 'T-9', title: '报表导出', description: '支持 CSV 导出', project_id: 1 }),
+          messages: [],
+          artifacts: [],
+          chain: [],
+        },
+      };
+    }
+    // 建任务（转任务/接续两流程共用）
+    if (call.method === 'POST' && call.path === '/api/tasks') {
+      state.taskBody = call.body as Record<string, unknown>;
+      const publicId = state.createdTaskId ?? 'T-99';
+      return { status: 201, body: { task: task({ public_id: publicId, project_id: 1 }) } };
     }
     return { status: 404, body: { error: 'not_found' } };
   });
@@ -138,7 +160,7 @@ describe('ChatsPage（会话中心）', () => {
     expect(screen.getByText(/暂无会话/)).toBeInTheDocument();
   });
 
-  it('选中 active 会话 → 面板加载可继续聊（输入框可用）+「结束会话」操作', async () => {
+  it('选中 active 会话（未绑定）→ 面板可继续聊 +「转为任务」与「结束会话」均可用（T-β 一步转任务）', async () => {
     const user = userEvent.setup();
     const state: State = {
       items: [item({ id: 1, preview: '聊聊' })],
@@ -154,11 +176,14 @@ describe('ChatsPage（会话中心）', () => {
     await waitFor(() => expect(screen.getByTestId('chat-panel')).toBeInTheDocument());
     expect(screen.getByText('之前聊到一半')).toBeInTheDocument();
     expect(screen.getByTestId('chat-input')).not.toBeDisabled();
+    // active 未绑定：转任务入口与结束入口并存（不再要求先结束）
+    expect(screen.getByTestId('chats-to-task')).toBeInTheDocument();
     expect(screen.getByTestId('chats-end')).toBeInTheDocument();
-    expect(screen.queryByTestId('chats-to-task')).toBeNull();
+    expect(screen.queryByTestId('chats-accompany-task')).toBeNull();
+    expect(screen.queryByTestId('chats-followup')).toBeNull();
   });
 
-  it('「结束会话」→ DELETE 幂等关闭：状态转已结束、面板只读、「转为任务」出现', async () => {
+  it('「结束会话」→ DELETE 关闭：状态转已结束、面板只读且无任何转化入口', async () => {
     const user = userEvent.setup();
     const state: State = {
       items: [item({ id: 1, preview: '聊聊' })],
@@ -177,11 +202,16 @@ describe('ChatsPage（会话中心）', () => {
     await waitFor(() => {
       expect(calls.some((c) => c.method === 'DELETE' && c.path === '/api/chat/sessions/1')).toBe(true);
     });
-    await waitFor(() => expect(screen.getByTestId('chats-to-task')).toBeInTheDocument());
     await waitFor(() => expect(screen.getByTestId('chat-input')).toBeDisabled());
+    // closed 只读：无任何转化入口（推翻旧设计「closed 可转任务」）
+    expect(screen.queryByTestId('chats-to-task')).toBeNull();
+    expect(screen.queryByTestId('chats-followup')).toBeNull();
+    expect(screen.queryByTestId('chats-end')).toBeNull();
+    // 列表徽章同步「已结束」
+    await waitFor(() => expect(screen.getByTestId('chats-status-1')).toHaveTextContent('已结束'));
   });
 
-  it('closed 会话：只读（输入框禁用）+「转为任务」打开建任务对话框（会话注入 + 项目锁定）', async () => {
+  it('closed 会话：只读（输入禁用、占位标注只读）且无任何转化入口；历史可读', async () => {
     const user = userEvent.setup();
     const state: State = {
       items: [item({ id: 3, status: 'closed', preview: '历史讨论', summary: { title: '报表导出', description: '支持 CSV' } })],
@@ -196,15 +226,111 @@ describe('ChatsPage（会话中心）', () => {
     await user.click(screen.getByTestId('chats-item-3'));
     await waitFor(() => expect(screen.getByTestId('chat-panel')).toBeInTheDocument());
     expect(screen.getByTestId('chat-input')).toBeDisabled();
+    expect(screen.getByTestId('chat-input')).toHaveAttribute('placeholder', '会话已结束（只读）');
     expect(screen.queryByTestId('chats-end')).toBeNull();
+    expect(screen.queryByTestId('chats-to-task')).toBeNull();
+    expect(screen.queryByTestId('chats-followup')).toBeNull();
+    expect(screen.getByText('方案已确认')).toBeInTheDocument(); // 历史只读可读
+  });
 
+  it('active 伴随中会话（绑定非终态任务）：「伴随 T-xx」链接 +「结束会话」禁用；无「转为任务」；仍可继续聊', async () => {
+    window.location.hash = '';
+    const user = userEvent.setup();
+    const state: State = {
+      items: [item({ id: 5, preview: '伴随沟通中' })],
+      detail: sess({ id: 5, task: { public_id: 'T-30', status: 'running' } }),
+      messages: [msg({ id: 40, role: 'user', content: '执行中再补一句' })],
+      deleted: [],
+      createdProjects: [],
+      sentFirst: [],
+    };
+    harness(state);
+    await waitFor(() => expect(screen.getByTestId('chats-item-5')).toBeInTheDocument());
+    await user.click(screen.getByTestId('chats-item-5'));
+    await waitFor(() => expect(screen.getByTestId('chat-panel')).toBeInTheDocument());
+    // 伴随频道可继续聊（输入可用）
+    expect(screen.getByTestId('chat-input')).not.toBeDisabled();
+    // 「结束会话」禁用（任务存续期锁定）+ 伴随链接；无「转为任务」
+    expect(screen.getByTestId('chats-accompany-task')).toHaveTextContent('伴随 T-30');
+    expect(screen.getByTestId('chats-end')).toBeDisabled();
+    expect(screen.queryByTestId('chats-to-task')).toBeNull();
+    // 伴随链接 → 任务页
+    await user.click(screen.getByTestId('chats-accompany-task'));
+    expect(window.location.hash).toBe('#/task/T-30');
+  });
+
+  it('active 会话一步「转为任务」：对话框会话注入 + 项目锁定 → 提交 → 会话保持 active 成为伴随频道', async () => {
+    const user = userEvent.setup();
+    const state: State = {
+      items: [item({ id: 6, preview: '要转任务了' })],
+      detail: sess({ id: 6 }),
+      messages: [msg({ id: 60, role: 'agent', content: '总结好了' })],
+      deleted: [],
+      createdProjects: [],
+      sentFirst: [],
+    };
+    harness(state);
+    await waitFor(() => expect(screen.getByTestId('chats-item-6')).toBeInTheDocument());
+    await user.click(screen.getByTestId('chats-item-6'));
+    await waitFor(() => expect(screen.getByTestId('chats-to-task')).toBeInTheDocument());
     await user.click(screen.getByTestId('chats-to-task'));
     await waitFor(() => expect(screen.getByTestId('new-task-dialog')).toBeInTheDocument());
-    // 会话注入：对话框内沟通面板直接展开 + 「从对话生成」可用（closed 放宽）
+    // 会话注入：对话框内沟通面板直接展开 + 「从对话生成」可用
     await waitFor(() => expect(screen.getByTestId('task-chat-summarize')).toBeInTheDocument());
-    expect(screen.getAllByText('方案已确认').length).toBeGreaterThanOrEqual(1); // 会话页面板 + 对话框注入面板
-    // 项目锁定为会话项目
+    expect(screen.getAllByText('总结好了').length).toBeGreaterThanOrEqual(1); // 会话页面板 + 对话框注入面板
     expect(screen.getByLabelText('项目')).toBeDisabled();
+
+    // 提交建任务（携带 chat_session_id）
+    await user.type(screen.getByLabelText('标题'), '导出报表');
+    await user.click(screen.getByTestId('task-create-submit'));
+    await waitFor(() => expect(state.taskBody).toMatchObject({ project_id: 1, title: '导出报表', chat_session_id: 6 }));
+    // 对话框关闭；会话保持 active 且绑定新任务 → 伴随链接出现、输入仍可用、无「转为任务」
+    await waitFor(() => expect(screen.queryByTestId('new-task-dialog')).toBeNull());
+    await waitFor(() => expect(screen.getByTestId('chats-accompany-task')).toHaveTextContent('伴随 T-99'));
+    expect(screen.getByTestId('chat-input')).not.toBeDisabled();
+    expect(screen.queryByTestId('chats-to-task')).toBeNull();
+  });
+
+  it('converted 会话：徽章「已转化」+ 绑定任务链接 +「接续任务」→ 源任务上下文预填（不绑定本会话）+ 提交导航新任务页', async () => {
+    window.location.hash = '';
+    const user = userEvent.setup();
+    const state: State = {
+      items: [item({ id: 4, status: 'converted', preview: '已转化的讨论' })],
+      detail: sess({ id: 4, status: 'converted', task: { public_id: 'T-9', status: 'done' } }),
+      messages: [msg({ id: 30, role: 'agent', content: '实现完成' })],
+      deleted: [],
+      createdProjects: [],
+      sentFirst: [],
+    };
+    const { calls } = harness(state);
+    await waitFor(() => expect(screen.getByTestId('chats-item-4')).toBeInTheDocument());
+    await user.click(screen.getByTestId('chats-item-4'));
+    // 徽章「已转化」+ 只读 + 绑定任务链接与接续入口
+    await waitFor(() => expect(screen.getByTestId('chats-status-4')).toHaveTextContent('已转化'));
+    await waitFor(() => expect(screen.getByTestId('chat-panel')).toBeInTheDocument());
+    expect(screen.getByTestId('chat-input')).toBeDisabled();
+    expect(screen.getByTestId('chats-bound-task')).toHaveTextContent('T-9');
+    expect(screen.queryByTestId('chats-end')).toBeNull();
+    expect(screen.queryByTestId('chats-to-task')).toBeNull();
+
+    // 接续任务：先取源任务详情再开接续对话框（源任务摘要通道）
+    await user.click(screen.getByTestId('chats-followup'));
+    await waitFor(() => expect(calls.some((c) => c.method === 'GET' && c.path === '/api/tasks/T-9')).toBe(true));
+    await waitFor(() => expect(screen.getByTestId('followup-dialog')).toBeInTheDocument());
+    const desc = screen.getByLabelText('描述') as HTMLTextAreaElement;
+    expect(desc.value).toContain('【源任务】T-9');
+    expect(desc.value).toContain('报表导出'); // 源任务标题烘入预填
+    expect(screen.getByLabelText('项目')).toBeDisabled(); // 会话项目锁定
+    expect(screen.getByTestId('task-followup')).toHaveValue('T-9');
+
+    // 提交接续 → followup_of 源编号 + 不携带 chat_session_id（接续不绑定本会话）
+    await user.type(screen.getByLabelText('标题'), '报表导出接续');
+    await user.click(screen.getByTestId('task-create-submit'));
+    await waitFor(() => expect(state.taskBody).toMatchObject({ project_id: 1, title: '报表导出接续', followup_of: 'T-9' }));
+    expect('chat_session_id' in (state.taskBody ?? {})).toBe(false);
+    // 新任务页导航 + 对话框关闭
+    await waitFor(() => expect(window.location.hash).toBe('#/task/T-99'));
+    await waitFor(() => expect(screen.queryByTestId('followup-dialog')).toBeNull());
   });
 });
 

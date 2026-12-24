@@ -77,14 +77,20 @@ describe('D1 终止态后消息写入 → 409（PRD F3 终止态守卫）', () =
 });
 
 describe('D2 终止态后状态操作 → 409/404', () => {
-  it('done/failed/cancelled：cancel → 409；requeue → 409', async () => {
+  it('done/failed/cancelled：cancel → 409；done/failed requeue → 409；cancelled requeue → 200 回 pending（T-β 复活边，经需求方批准）', async () => {
     for (const st of ['done', 'failed', 'cancelled'] as const) {
       const t = makeTask(st, `g-${st}`);
       const c = await ctx.app.inject({ method: 'POST', url: `/api/tasks/${t.public_id}/cancel`, headers: H() });
       expect(c.statusCode, `cancel ${st}`).toBe(409);
       const rq = await ctx.app.inject({ method: 'POST', url: `/api/tasks/${t.public_id}/requeue`, headers: H() });
-      expect(rq.statusCode, `requeue ${st}`).toBe(409);
-      expect(statusOf(ctx.db, t.id)).toBe(st);
+      if (st === 'cancelled') {
+        // T-β：cancelled 任务可「重新排队」（cancelled→pending 入主表），重跑前执行结果列重置
+        expect(rq.statusCode, `requeue ${st}`).toBe(200);
+        expect(statusOf(ctx.db, t.id)).toBe('pending');
+      } else {
+        expect(rq.statusCode, `requeue ${st}`).toBe(409);
+        expect(statusOf(ctx.db, t.id)).toBe(st);
+      }
     }
   });
 

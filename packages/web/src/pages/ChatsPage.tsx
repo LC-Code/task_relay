@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement } from 'react';
-import { CHAT_TEXT_MAX } from '@taskrelay/shared';
+import { CHAT_TEXT_MAX, isTerminal } from '@taskrelay/shared';
 import { AgentChatPanel } from '../components/AgentChatPanel';
 import { Icon } from '../components/Icon';
 import { Modal } from '../components/Modal';
-import { NewTaskDialog } from '../components/NewTaskDialog';
+import { NewTaskDialog, type FollowupSourceInfo } from '../components/NewTaskDialog';
 import { Select } from '../components/Select';
 import { ApiError } from '../api/client';
-import { chatErrorText } from '../constants';
+import { CHAT_STATUS_LABELS, chatErrorText } from '../constants';
 import { formatDateTime, formatRelativeTime } from '../format';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useAuth } from '../state/auth';
@@ -30,13 +30,16 @@ export interface ChatsPageProps {
 const LIST_POLL_MS = 10_000;
 
 /**
- * 会话中心（T-63）：按项目浏览全部聊一聊会话——active 可继续聊（关闭对话框/刷新/换设备
- * 均可找回），closed 只读但可「从对话生成」转任务（summarize 已放宽 closed）。
- * 生命周期：显式「结束」操作（对话框与草稿态不再产生空会话，T-α 起 24h 懒回收已移除）。
+ * 会话中心（T-63）：按项目浏览全部聊一聊会话。会话三态（T-β 全生命周期）：
+ *  active=进行中——未绑定任务时永活可「转为任务」（一步直达，不必先结束；busy 回合
+ *  Hub 409 turn_in_progress）；绑定非终态任务后成为该任务的伴随频道，可继续聊补充需求，
+ *  但「结束会话」禁用（Hub 409 chat_session_bound）、「转为任务」也被 Hub 拒（occupied）。
+ *  converted=已转化——绑定任务 done/failed 后归档，只读 + 绑定任务链接 + 「接续任务」入口
+ *  （接续走源任务摘要通道，不绑定本会话）。closed=已结束——人工显式弃置，只读无转化入口。
  * 新建会话：页头「新建会话」→ 项目 + 主题表单 → 建会话并以主题作为第一条用户消息发出，
  * 随即打开新会话（首句被拒如表单错误指引保留，重试只补发不重复建会话）。
  * 布局：左列会话列表（active 优先 + 时间倒序），右列选中会话面板（复用 AgentChatPanel，
- * key=session.id 切换重挂载）+ 操作行（active=结束 / closed=转为任务）。
+ * key=session.id 切换重挂载）+ 操作行（按三态分派，见 render 局部）。
  */
 export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId = null, newSessionProjectId }: ChatsPageProps): ReactElement {
   const { client } = useAuth();
@@ -115,7 +118,8 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
     navigate('#/chats');
   };
 
-  /** 显式结束（DELETE 幂等关会话）：closed 后刷新列表 + 面板转只读 */
+  /** 显式结束（DELETE 幂等关会话）：closed 后刷新列表 + 面板转只读。
+   *  伴随期（active 且绑定非终态任务）按钮已禁用，服务端仍会 409 chat_session_bound（错误文案经 chatErrorText 覆盖） */
   const handleEnd = async (): Promise<void> => {
     if (selectedId === null || ending) return;
     setEnding(true);
@@ -130,11 +134,36 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
     }
   };
 
-  /** 建任务成功：会话已由 Hub 关闭 → 刷新列表 + 关对话框（onCreated 已导航去任务页） */
-  const handleCreated = (): void => {
+  /** 建任务成功（active 一步转任务）：会话保持 active 成为新任务的伴随频道（T-β）→
+   *  刷新列表 + 本地绑定引用更新为新任务（pending），面板仍可继续沟通补充需求 */
+  const handleCreated = (publicId: string): void => {
     setCreateOpen(false);
-    setSelected((prev) => (prev ? { ...prev, status: 'closed' } : prev));
+    setSelected((prev) => (prev ? { ...prev, task: { public_id: publicId, status: 'pending' } } : prev));
     load();
+  };
+
+  /* ---------- 接续任务（converted 会话：「接续任务」入口） ---------- */
+
+  const [followupOpen, setFollowupOpen] = useState(false);
+  const [followupSource, setFollowupSource] = useState<FollowupSourceInfo | undefined>(undefined);
+  const [followupLoading, setFollowupLoading] = useState(false);
+
+  /** 接续任务：先取绑定任务详情（loading 态防连点）→ 以源任务摘要通道打开接续对话框
+   *  （followupSource 描述预填源任务上下文）；接续不绑定本会话（绑定 = 转为任务专属语义） */
+  const handleFollowup = async (): Promise<void> => {
+    const ref = selected?.task;
+    if (selected === null || ref == null || followupLoading || followupOpen) return;
+    setFollowupLoading(true);
+    setError(null);
+    try {
+      const t = await client.getTask(ref.public_id);
+      setFollowupSource({ publicId: t.task.public_id, title: t.task.title, description: t.task.description, projectId: selected.project_id });
+      setFollowupOpen(true);
+    } catch (err) {
+      setError(err instanceof ApiError ? chatErrorText(err.code) : 'request_failed');
+    } finally {
+      setFollowupLoading(false);
+    }
   };
 
   /* ---------- 新建会话（主题作为第一条消息） ---------- */
@@ -233,6 +262,13 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
 
   const visible = (sessions ?? []).filter((s) => selectedProjectId === null || s.project_id === selectedProjectId);
 
+  // 会话三态派生（T-β）：boundTask=选中会话的绑定任务引用（无绑定 null，旧 hub 缺省容错）；
+  //  accompanyTask=伴随中（active + 非终态绑定）→ 操作行「结束会话」禁用 + 伴随任务链接；
+  //  converted（绑定任务已终态归档）→ 只读 + 绑定任务链接 + 「接续任务」；closed → 只读无操作
+  const boundTask = selected?.task ?? null;
+  const accompanyTask =
+    selected !== null && selected.status === 'active' && boundTask !== null && !isTerminal(boundTask.status) ? boundTask : null;
+
   // 移动端全屏对话打开期间锁定背景滚动：浮层 fixed 但 DOM 挂在页面树内，
   // 浮层非滚动区的手势会沿滚动链穿透到 .mobile-main（用户反馈：列表滑到对话后面）
   useEffect(() => {
@@ -263,8 +299,8 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
               <span className="chats-item-topic" data-testid={`chats-item-topic-${s.id}`}>
                 {s.preview ?? (s.summary ? s.summary.title : '（暂无消息）')}
               </span>
-              <span className={s.status === 'active' ? 'chat-status-badge active' : 'chat-status-badge'} data-testid={`chats-status-${s.id}`}>
-                {s.status === 'active' ? '进行中' : '已结束'}
+              <span className={`chat-status-badge ${s.status}`} data-testid={`chats-status-${s.id}`}>
+                {CHAT_STATUS_LABELS[s.status] ?? s.status}
               </span>
             </span>
             {/* 无消息时主题行已示「（暂无消息）」，meta 不再重复「0 条消息」 */}
@@ -277,8 +313,8 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
           <>
             <span className="chats-item-top">
               <span className="chats-item-project">{projectName(s.project_id)}</span>
-              <span className={s.status === 'active' ? 'chat-status-badge active' : 'chat-status-badge'} data-testid={`chats-status-${s.id}`}>
-                {s.status === 'active' ? '进行中' : '已结束'}
+              <span className={`chat-status-badge ${s.status}`} data-testid={`chats-status-${s.id}`}>
+                {CHAT_STATUS_LABELS[s.status] ?? s.status}
               </span>
             </span>
             <span className="chats-item-preview">{s.preview ?? (s.summary ? s.summary.title : '（暂无消息）')}</span>
@@ -335,7 +371,7 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
       {/* 页面级模块说明（T-63；T-69 移动端不再展示） */}
       {isMobile ? null : (
         <p className="page-desc" data-testid="chats-page-desc">
-          需求沟通会话中心：点「新建会话」选项目、填主题（主题作为第一条消息开启沟通）；进行中的会话可随时回来继续聊（关闭新建任务对话框不会丢失）；已结束的会话只读留档，可「转为任务」把对话总结回填建任务。
+          需求沟通会话中心：点「新建会话」选项目、填主题（主题作为第一条消息开启沟通）；进行中的会话可随时回来继续聊（关闭新建任务对话框不会丢失），也可直接「转为任务」——转出后成为该任务的伴随频道，任务存续期间可继续沟通补充需求；随任务完成归档的会话（已转化）只读留档、可接续新任务；已结束的会话只读留档。
         </p>
       )}
       {error ? (
@@ -350,7 +386,7 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
         <p className="empty">暂无会话——点「新建会话」输入主题直接开聊，或在新建任务对话框点「聊一聊」</p>
       ) : isMobile ? (
         selected ? (
-          /* 移动端全屏对话（设计稿⑤）：返回头（状态 + 结束/转为任务）+ 面板吃满；‹ 返回列表 */
+          /* 移动端全屏对话（设计稿⑤）：返回头（状态徽章 + 三态动作分派）+ 面板吃满；‹ 返回列表 */
           <div className="chats-mobile-detail" data-testid="chats-mobile-detail">
             <header className="chats-mobile-head">
               <button
@@ -363,20 +399,39 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
                 <Icon name="chevron-down" />
               </button>
               <span className="chats-mobile-title">{projectName(selected.project_id)}</span>
-              <span className={selected.status === 'active' ? 'chat-status-badge active' : 'chat-status-badge'}>
-                {selected.status === 'active' ? '进行中' : '已结束'}
+              <span className={`chat-status-badge ${selected.status}`}>
+                {CHAT_STATUS_LABELS[selected.status] ?? selected.status}
               </span>
               <span className="chats-detail-actions">
                 {selected.status === 'active' ? (
-                  <button type="button" data-testid="chats-end" disabled={ending} onClick={() => void handleEnd()}>
-                    {ending ? '结束中…' : '结束'}
-                  </button>
-                ) : (
-                  <button type="button" data-testid="chats-to-task" onClick={() => setCreateOpen(true)}>
+                  accompanyTask ? (
+                    /* 伴随中：仅伴随任务链接（「结束」被任务存续期锁定——Hub 409 chat_session_bound） */
+                    <button
+                      type="button"
+                      className="meta-link"
+                      data-testid="chats-accompany-task"
+                      title={`查看伴随任务 ${accompanyTask.public_id}（会话为该任务的伴随频道）`}
+                      onClick={() => navigate(`#/task/${accompanyTask.public_id}`)}
+                    >
+                      伴随 {accompanyTask.public_id}
+                    </button>
+                  ) : (
+                    <>
+                      <button type="button" data-testid="chats-to-task" onClick={() => setCreateOpen(true)}>
+                        <Icon name="git-branch" />
+                        转为任务
+                      </button>
+                      <button type="button" data-testid="chats-end" disabled={ending} onClick={() => void handleEnd()}>
+                        {ending ? '结束中…' : '结束'}
+                      </button>
+                    </>
+                  )
+                ) : selected.status === 'converted' ? (
+                  <button type="button" data-testid="chats-followup" disabled={followupLoading} onClick={() => void handleFollowup()}>
                     <Icon name="git-branch" />
-                    转为任务
+                    {followupLoading ? '取源任务中…' : '接续任务'}
                   </button>
-                )}
+                ) : null /* closed 只读：无操作按钮 */}
               </span>
             </header>
             <AgentChatPanel
@@ -399,24 +454,69 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
             {selected ? (
               <>
                 <div className="chats-detail-bar">
-                  <span className={selected.status === 'active' ? 'chat-status-badge active' : 'chat-status-badge'}>
-                    {selected.status === 'active' ? '进行中' : '已结束（只读）'}
+                  <span className={`chat-status-badge ${selected.status}`}>
+                    {CHAT_STATUS_LABELS[selected.status] ?? selected.status}
                   </span>
                   <span className="hint">
                     {projectName(selected.project_id)} · {formatDateTime(selected.updated_at)}
                   </span>
                   <span className="chats-detail-actions">
                     {selected.status === 'active' ? (
-                      <button type="button" data-testid="chats-end" disabled={ending} onClick={() => void handleEnd()}>
-                        <Icon name="check" />
-                        {ending ? '结束中…' : '结束会话'}
-                      </button>
-                    ) : (
-                      <button type="button" data-testid="chats-to-task" onClick={() => setCreateOpen(true)}>
-                        <Icon name="git-branch" />
-                        转为任务
-                      </button>
-                    )}
+                      accompanyTask ? (
+                        /* 伴随中：伴随任务链接 +「结束会话」禁用（任务存续期锁定；Hub 409 chat_session_bound） */
+                        <>
+                          <button
+                            type="button"
+                            className="meta-link"
+                            data-testid="chats-accompany-task"
+                            title={`查看伴随任务 ${accompanyTask.public_id}（会话为该任务的伴随频道）`}
+                            onClick={() => navigate(`#/task/${accompanyTask.public_id}`)}
+                          >
+                            伴随 {accompanyTask.public_id}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="chats-end"
+                            disabled
+                            title="会话正随任务执行（伴随频道），请先处理任务再结束会话"
+                          >
+                            <Icon name="check" />
+                            结束会话
+                          </button>
+                        </>
+                      ) : (
+                        /* 未绑定（或绑定已终态）：转为任务 + 结束会话均可用（active 一步转任务） */
+                        <>
+                          <button type="button" data-testid="chats-to-task" onClick={() => setCreateOpen(true)}>
+                            <Icon name="git-branch" />
+                            转为任务
+                          </button>
+                          <button type="button" data-testid="chats-end" disabled={ending} onClick={() => void handleEnd()}>
+                            <Icon name="check" />
+                            {ending ? '结束中…' : '结束会话'}
+                          </button>
+                        </>
+                      )
+                    ) : selected.status === 'converted' ? (
+                      /* 已转化：绑定任务链接 + 接续入口（只读） */
+                      <>
+                        {boundTask ? (
+                          <button
+                            type="button"
+                            className="meta-link"
+                            data-testid="chats-bound-task"
+                            title={`跳转到绑定任务 ${boundTask.public_id}（本会话随其终态归档）`}
+                            onClick={() => navigate(`#/task/${boundTask.public_id}`)}
+                          >
+                            {boundTask.public_id}
+                          </button>
+                        ) : null}
+                        <button type="button" data-testid="chats-followup" disabled={followupLoading} onClick={() => void handleFollowup()}>
+                          <Icon name="git-branch" />
+                          {followupLoading ? '取源任务中…' : '接续任务'}
+                        </button>
+                      </>
+                    ) : null /* closed 只读：无操作按钮 */}
                   </span>
                 </div>
                 <AgentChatPanel
@@ -428,7 +528,7 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
                 />
               </>
             ) : (
-              <p className="hint chats-detail-empty">从左侧选择一个会话查看对话；进行中的会话可直接继续沟通。</p>
+              <p className="hint chats-detail-empty">从左侧选择一个会话查看对话；进行中的会话可直接继续沟通或转为任务，已转化的会话可接续新任务。</p>
             )}
           </div>
         </div>
@@ -441,6 +541,20 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
           defaultProjectId={selected.project_id}
           onClose={() => setCreateOpen(false)}
           onCreated={handleCreated}
+        />
+      ) : null}
+
+      {/* 接续任务（converted 会话）：源任务摘要通道（followupSource 描述预填），不绑定本会话 */}
+      {followupOpen && followupSource ? (
+        <NewTaskDialog
+          projects={projects}
+          client={client}
+          followupSource={followupSource}
+          onClose={() => setFollowupOpen(false)}
+          onCreated={(newId) => {
+            setFollowupOpen(false);
+            navigate(`#/task/${newId}`);
+          }}
         />
       ) : null}
 

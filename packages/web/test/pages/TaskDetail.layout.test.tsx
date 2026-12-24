@@ -132,6 +132,18 @@ describe('TaskDetailPage 阅读体验重构（双栏/属性行/里程碑）', ()
     expect(window.location.hash).toBe('#/task/T-1');
   });
 
+  it('属性行（T-β 互链）：chat_session_id 非空渲染「沟通会话」链接跳会话页（伴随频道）；空缺不渲染', async () => {
+    const user = userEvent.setup();
+    window.location.hash = '';
+    renderDetail({ status: 'running', chat_session_id: 7 });
+    await screen.findByTestId('detail-columns');
+    const link = screen.getByTestId('chat-session-link');
+    expect(link).toHaveTextContent('沟通会话');
+    expect(link.getAttribute('title')).toBe('查看本任务的需求沟通会话（伴随频道）');
+    await user.click(link);
+    expect(window.location.hash).toBe('#/chats/7');
+  });
+
   it('里程碑时间线：创建→认领→确认问答（选项回显）→开始执行→已完成，次级 status 记录小字插入', async () => {
     renderDetail(
       {

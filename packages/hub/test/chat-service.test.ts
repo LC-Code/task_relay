@@ -638,11 +638,12 @@ describe('DTO 映射', () => {
     const { u, p } = stack();
     const sid = mkSession(u.id, p.id);
     db.prepare('UPDATE chat_sessions SET summary_json = ? WHERE id = ?').run(JSON.stringify({ title: 't', description: 'd' }), sid);
-    const dto = toChatSessionDTO(getChatSessionRow(db, sid, u.id)!);
+    const dto = toChatSessionDTO(db, getChatSessionRow(db, sid, u.id)!);
     expect(dto.summary).toEqual({ title: 't', description: 'd' });
     expect(dto.status).toBe('active');
+    expect(dto.task).toBeNull(); // 未绑定任务 → null
     db.prepare('UPDATE chat_sessions SET summary_json = ? WHERE id = ?').run('{bad', sid);
-    expect(toChatSessionDTO(getChatSessionRow(db, sid, u.id)!).summary).toBeNull();
+    expect(toChatSessionDTO(db, getChatSessionRow(db, sid, u.id)!).summary).toBeNull();
   });
 
   it('toChatMessageDTO：字段直映射（无图 attachments=[]）；attachments_json 解析为元数据数组', () => {
@@ -760,7 +761,7 @@ describe('buildChatContextBlock（assign prompt 烘入）', () => {
 });
 
 describe('createTaskForUser × 聊天会话集成', () => {
-  it('带 chat_session_id 建任务：上下文烘入 prompt + 会话关闭', () => {
+  it('带 chat_session_id 建任务：上下文烘入 prompt + 会话保持 active 伴随频道（T-β 转化不关闭）', () => {
     const { u, p } = stack();
     const sid = mkSession(u.id, p.id);
     mkMessage(sid, 'user', 'message', '我要导出报表');
@@ -770,7 +771,7 @@ describe('createTaskForUser × 聊天会话集成', () => {
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.task.chat_session_id).toBe(sid);
-    expect(getChatSessionRow(db, sid, u.id)?.status).toBe('closed');
+    expect(getChatSessionRow(db, sid, u.id)?.status).toBe('active'); // 伴随频道：不再关闭
     const prompt = buildAssignPrompt(db, res.task);
     expect(prompt).toContain('【需求沟通记录 · 自动生成】');
     expect(prompt).toContain('【沟通总结】导出');
@@ -1016,18 +1017,17 @@ describe('listChatSessionsForUser（会话列表 · T-63 会话中心）', () =>
   });
 });
 
-describe('summarize × closed 会话放宽（T-63：closed 可「从对话生成」）', () => {
-  it('closed 会话 requestChatSummary → ok（不再 session_closed）；产物仍可落 summary_json', () => {
+describe('summarize 会话状态守卫（T-β：仅 active 放行——closed 不再可「从对话生成」）', () => {
+  it('active 会话 requestChatSummary → ok；产物落 summary_json；状态保持 active（T-β 一步转任务）', () => {
     const { u, p, agent } = stack();
     updateAgentHeartbeat(db, agent.id, { status: 'online', last_seen_at: new Date().toISOString() });
     const s = createChatSessionForUser(db, u.id, p.id);
     expect(s.ok).toBe(true);
     mkMessage((s as { session: { id: number } }).session.id, 'user', 'message', '聊了需求', 'replied');
-    closeChatSession(db, (s as { session: { id: number } }).session.id);
 
     const req = requestChatSummaryForUser(db, u.id, (s as { session: { id: number } }).session.id, agent.id);
     expect(req.ok).toBe(true);
-    // 回传总结 → summary 行落库 + summary_json 更新（closed 会话同样生效）
+    // 回传总结 → summary 行落库 + summary_json 更新（active 转化通道内生效）
     const rep = handleChatReply(
       db,
       { chat_id: (s as { session: { id: number } }).session.id, message_id: (req as { message: { id: number } }).message.id, session_id: 'cli-1', result: '{"title":"t","description":"d"}' },
@@ -1037,7 +1037,7 @@ describe('summarize × closed 会话放宽（T-63：closed 可「从对话生成
     expect(rep.ok).toBe(true);
     const row = getChatSessionRow(db, (s as { session: { id: number } }).session.id, u.id)!;
     expect(row.summary_json).toContain('"title":"t"');
-    expect(row.status).toBe('closed'); // 状态保持 closed（只读）
+    expect(row.status).toBe('active'); // 伴随频道：总结不改会话状态（收尾由任务终态驱动）
   });
 
   it('closed 会话发消息仍被拦（session_closed）——只读语义不变', () => {
@@ -1051,13 +1051,12 @@ describe('summarize × closed 会话放宽（T-63：closed 可「从对话生成
     expect(post).toEqual({ ok: false, code: 'session_closed' });
   });
 
-  it('closed 会话无用户消息 → summarize 仍 no_messages', () => {
+  it('active 会话无用户消息 → summarize 仍 no_messages', () => {
     const { u, p, agent } = stack();
     updateAgentHeartbeat(db, agent.id, { status: 'online', last_seen_at: new Date().toISOString() });
     const s = createChatSessionForUser(db, u.id, p.id);
     expect(s.ok).toBe(true);
     const sid = (s as { session: { id: number } }).session.id;
-    closeChatSession(db, sid);
     const req = requestChatSummaryForUser(db, u.id, sid, agent.id);
     expect(req).toEqual({ ok: false, code: 'no_messages' });
   });

@@ -22,10 +22,18 @@ import {
   resolveNotificationsForTask,
   updateTaskStatus,
 } from '../db/repositories.js';
-import type { TaskRow, UploadRow } from '../db/types.js';
+import type { ChatSessionRow, TaskRow, UploadRow } from '../db/types.js';
 import { buildExecutionHistoryBlock } from './execution-history.js';
 import { createTaskNotification } from './notification-service.js';
-import { buildChatContextBlock, closeChatSession, collectChatImageIds, getChatSessionRow } from './chat-service.js';
+import {
+  buildChatContextBlock,
+  collectChatImageIds,
+  convertChatSession,
+  countActiveBoundTasks,
+  getChatSessionRow,
+  hasActivePendingTurn,
+  reactivateChatSession,
+} from './chat-service.js';
 
 /**
  * 任务服务层：状态机唯一执行点（主表=shared TASK_TRANSITIONS）、终止态守卫、
@@ -49,7 +57,8 @@ export interface CreateTaskForUserInput {
   /** 会话 SVG 围栏转存产物（chat-svg.materializeChatSvgUploads 生成，服务端内部派生不入 DTO）：
    *  uploads 行 id + 定稿标记；建任务时与 image_ids/聊天图片合并转任务附件 */
   chat_svg?: ReadonlyArray<{ id: number; final: boolean }>;
-  /** 需求沟通聊天会话 id（POST /api/chat/sessions）：沟通记录烘入 assign prompt，建后会话关闭 */
+  /** 需求沟通聊天会话 id（POST /api/chat/sessions）：「转化」绑定——沟通记录烘入 assign prompt，
+   *  会话转为任务伴随频道保持 active（任务存续期可继续沟通；不再关闭，T-β） */
   chat_session_id?: number | null;
 }
 
@@ -93,12 +102,18 @@ export function createTaskForUser(
       if (!src || src.user_id !== userId) return { ok: false, code: 'source_not_found' };
     }
   }
-  // 聊天会话校验（不存在/他人/跨项目 → 404 语义；跨项目拒收防错误仓库上下文烘入；
-  // 与 image_ids 同批前置，避免半途失败）
+  // 聊天会话转化校验（T-β 伴随频道模型；全部前置通过才建任务，与 image_ids 同批防半途失败）：
+  // ① 不存在/他人/跨项目 → 404 语义 chat_session_not_found（跨项目拒收防错误仓库上下文烘入）；
+  // ② 须 active：converted（已转化归档）/closed（人工弃置）不可转化 → 409 session_not_active；
+  // ③ 有进行中回合（Agent 回复中）→ 409 turn_in_progress（稍候再转，与 summarize 同语义）；
+  // ④ 无其他非终态任务占用（伴随频道独占）→ 409 chat_session_occupied
   let chatImageIds: number[] = [];
   if (input.chat_session_id !== undefined && input.chat_session_id !== null) {
     const chat = getChatSessionRow(db, input.chat_session_id, userId);
     if (!chat || chat.project_id !== input.project_id) return { ok: false, code: 'chat_session_not_found' };
+    if (chat.status !== 'active') return { ok: false, code: 'session_not_active' };
+    if (hasActivePendingTurn(db, chat.id)) return { ok: false, code: 'turn_in_progress' };
+    if (countActiveBoundTasks(db, chat.id) > 0) return { ok: false, code: 'chat_session_occupied' };
     // 完整转存：会话消息引用的图片随建任务一并转存为任务附件（screenshot 通道——执行 Agent
     // 经 assign 帧 attachments 元数据直接可见；聊天沟通记录块中注记文件名与之呼应）
     chatImageIds = collectChatImageIds(db, input.chat_session_id);
@@ -133,8 +148,15 @@ export function createTaskForUser(
     parent_source: null,
     chat_session_id: input.chat_session_id ?? null,
   });
-  // 聊天会话生命周期：任务创建成功即关闭（历史只读；沟通记录已烘入本任务 assign prompt）
-  if (input.chat_session_id) closeChatSession(db, input.chat_session_id);
+  // 聊天会话生命周期（T-β）：绑定即「转化」——会话保持 active 成为任务伴随频道（不再关闭；
+  // 沟通记录已烘入本任务 assign prompt）；其他任务对本会话的残留引用清除（转化独占绑定，
+  // 唯残留来源 = 软解绑的 cancelled 任务行——其引用被本任务取代，重排队恢复绑定判据失效）
+  if (input.chat_session_id) {
+    db.prepare('UPDATE tasks SET chat_session_id = NULL WHERE chat_session_id = ? AND id != ?').run(
+      input.chat_session_id,
+      row.id,
+    );
+  }
   // followup_of/parent_source 存内部 id（public_id 已由服务层校验归属）
   if (input.followup_of) {
     const src = getTaskByPublicId(db, input.followup_of);
@@ -345,6 +367,8 @@ export function handleComplete(
     payload.commits ? JSON.stringify(payload.commits) : null,
     task.id,
   );
+  // 会话伴随收尾（T-β）：绑定会话 → converted（归档只读+接续入口；仅 active 行生效）
+  convertChatSession(db, task.chat_session_id);
   // 系统通知：任务完成 → 属主通知中心（与状态迁移同路径，通知必达）
   createTaskNotification(db, { user_id: task.user_id, task_id: task.id, type: 'task_done', detail: payload.result });
   return { ok: true };
@@ -359,6 +383,8 @@ export function handleFail(db: Database.Database, publicId: string, reason: stri
   }
   updateTaskStatus(db, task.id, task.user_id, [task.status], 'failed');
   db.prepare('UPDATE tasks SET error = ? WHERE id = ?').run(detail ? `${reason}: ${detail}` : reason, task.id);
+  // 会话伴随收尾（T-β）：绑定会话 → converted（同 handleComplete）
+  convertChatSession(db, task.chat_session_id);
   // 系统通知：任务失败 → 属主通知中心（body=失败原因摘录）
   createTaskNotification(db, {
     user_id: task.user_id,
@@ -369,12 +395,16 @@ export function handleFail(db: Database.Database, publicId: string, reason: stri
   return { ok: true };
 }
 
-/** cancel：可取消集合→cancelled；返回 wasRunning/agent_id 供 WS 层发 cancel 帧 */
+/** cancel：可取消集合→cancelled；返回 wasRunning/agent_id 供 WS 层发 cancel 帧。
+ *  会话软解绑（T-β）：绑定会话回 active（可聊、可改需求再转化）；任务行保留 chat_session_id
+ *  引用——重排队时若会话仍 active 且未被其他任务占用则恢复绑定（伴随上下文延续） */
 export function cancelTask(db: Database.Database, publicId: string, userId: number): ServiceResult<{ wasRunning: boolean; agent_id: number | null }> {
   const task = byPublicId(db, publicId, userId);
   if (!task) return { ok: false, code: 'not_found' };
   if (!canCancel(task.status as TaskStatus)) return { ok: false, code: 'not_cancellable' };
   updateTaskStatus(db, task.id, task.user_id, [task.status], 'cancelled');
+  // 会话软解绑回 active（T-β；正常伴随期会话本就 active——防御性收尾 converted 态）
+  reactivateChatSession(db, task.chat_session_id);
   return { ok: true, wasRunning: task.status === 'running', agent_id: task.agent_id };
 }
 
@@ -410,13 +440,31 @@ export function answerQuestion(
   return { ok: true };
 }
 
-/** requeue：interrupted→pending（同任务回队；重派=新建任务走 createTaskForUser+parent_source） */
+/** requeue：interrupted/cancelled→pending（同任务回队；重派=新建任务走 createTaskForUser+parent_source）。
+ *  cancelled 复活边（T-β）：取消任务「重新排队」重跑——绑定会话可用性校验（原会话仍 active
+ *  且未被其他非终态任务占用 → 保留绑定，伴随上下文延续；否则清引用无伴随重跑），重跑前
+ *  重置执行结果列（旧结果不留——新一轮执行重新回写；session_id 一并清空防 resume 死会话串档） */
 export function requeueTask(db: Database.Database, publicId: string, userId: number): ServiceResult {
   const task = byPublicId(db, publicId, userId);
   if (!task) return { ok: false, code: 'not_found' };
   if (!canTransition(task.status as TaskStatus, 'pending')) return { ok: false, code: 'bad_transition' };
+  if (task.chat_session_id !== null) {
+    const chat = db.prepare('SELECT * FROM chat_sessions WHERE id = ?').get(task.chat_session_id) as ChatSessionRow | undefined;
+    if (chat && chat.status === 'active' && countActiveBoundTasks(db, chat.id) === 0) {
+      // 保留绑定（伴随上下文延续）：自身取消/打断态不计入非终态占用集，=== 0 即无他任务绑定
+    } else {
+      // 会话被其他任务占用（非终态绑定）/已关（人工弃置）/已转化（他任务终态归档）→ 清引用无伴随重跑
+      db.prepare('UPDATE tasks SET chat_session_id = NULL WHERE id = ?').run(task.id);
+    }
+  }
   updateTaskStatus(db, task.id, task.user_id, [task.status], 'pending');
   db.prepare('UPDATE tasks SET agent_id = NULL WHERE id = ?').run(task.id);
+  // 重跑前重置执行结果列：旧一轮的产物/成本/会话记录全部清空，新一轮执行重新回写
+  db.prepare(
+    `UPDATE tasks SET result_summary = NULL, error = NULL, cost_usd = NULL, num_turns = NULL,
+       model_usage_json = NULL, diff_snapshot = NULL, commits_json = NULL, session_id = NULL,
+       started_at = NULL, finished_at = NULL WHERE id = ?`,
+  ).run(task.id);
   return { ok: true };
 }
 

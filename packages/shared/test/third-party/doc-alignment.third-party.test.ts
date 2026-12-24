@@ -54,11 +54,12 @@ describe('状态/终止/可取消常量（architecture §3 + PRD F3）', () => {
     expect([...CANCELABLE_STATUSES].sort()).toEqual(['assigned', 'pending', 'running', 'waiting_confirm']);
   });
 
-  it('TASK_TRANSITIONS 键集合 = TASK_STATUSES（全状态有行，终止态为空数组）', () => {
+  it('TASK_TRANSITIONS 键集合 = TASK_STATUSES（全状态有行；done/failed 空数组，cancelled 仅 pending 复活边）', () => {
     expect(Object.keys(TASK_TRANSITIONS).sort()).toEqual([...TASK_STATUSES].sort());
-    for (const t of TERMINAL_STATUSES) {
-      expect(TASK_TRANSITIONS[t]).toEqual([]);
-    }
+    expect(TASK_TRANSITIONS.done).toEqual([]);
+    expect(TASK_TRANSITIONS.failed).toEqual([]);
+    // T-β 修订（经需求方批准）：cancelled→pending 手动重排队复活边——其余终止态守卫语义不变
+    expect(TASK_TRANSITIONS.cancelled).toEqual(['pending']);
   });
 
   it('KANBAN_LANES 五泳道（PRD F3 看板语义）', () => {

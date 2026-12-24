@@ -133,7 +133,14 @@ describe('AgentChatPanel 发送', () => {
   it('closed 会话：输入与发送禁用（历史只读）', async () => {
     renderPanel({ session: session({ status: 'closed' }) }, { messages: [], sess: session({ status: 'closed' }) });
     await waitFor(() => expect(screen.getByTestId('chat-input')).toBeDisabled());
-    expect(screen.getByTestId('chat-input')).toHaveAttribute('placeholder', '会话已结束（已由其创建任务）');
+    expect(screen.getByTestId('chat-input')).toHaveAttribute('placeholder', '会话已结束（只读）');
+  });
+
+  it('converted 会话（随任务终态归档，T-β）：同样只读，占位文案标注归档', async () => {
+    renderPanel({ session: session({ status: 'converted' }) }, { messages: [], sess: session({ status: 'converted' }) });
+    await waitFor(() => expect(screen.getByTestId('chat-input')).toBeDisabled());
+    expect(screen.getByTestId('chat-input')).toHaveAttribute('placeholder', '会话已随任务终态归档（只读）');
+    expect(screen.getByTestId('chat-send')).toBeDisabled();
   });
 
   it('会话在服务端被关（他端建任务）→ 轮询回写只读态（创建时快照仅初值）', async () => {

@@ -172,7 +172,7 @@ describe('materializeChatSvgUploads（单元：落盘/去重/文件名升级）'
 });
 
 describe('POST /api/tasks（带 chat_session_id）转存链路', () => {
-  it('混合 final/普通 svg 会话 → 附件齐全、定稿标识正确（final-<消息id>.svg）、会话关闭', async () => {
+  it('混合 final/普通 svg 会话 → 附件齐全、定稿标识正确（final-<消息>.svg）、会话保持 active 伴随频道', async () => {
     const sid = newSession();
     const m1 = insertAgentMessage(sid, `草稿A：\n\`\`\`svg\n${SVG_A}\n\`\`\``);
     const m2 = insertAgentMessage(sid, `定稿：\n\`\`\`svg final\n${SVG_B}\n\`\`\``);
@@ -181,7 +181,7 @@ describe('POST /api/tasks（带 chat_session_id）转存链路', () => {
     expect(arts.map((a) => a.filename).sort()).toEqual([`final-${m2}.svg`, `svg-${m1}.svg`].sort());
     expect(arts.every((a) => a.mime_type === 'image/svg+xml' && a.kind === 'screenshot')).toBe(true);
     // 会话生命周期不变：建任务即关闭
-    expect((hub.db.prepare('SELECT status FROM chat_sessions WHERE id = ?').get(sid) as { status: string }).status).toBe('closed');
+    expect((hub.db.prepare('SELECT status FROM chat_sessions WHERE id = ?').get(sid) as { status: string }).status).toBe('active');
     // uploads 行已转写删除
     const leftover = hub.db.prepare('SELECT COUNT(*) AS n FROM uploads WHERE user_id = ?').get(userId) as { n: number };
     expect(leftover.n).toBe(0);

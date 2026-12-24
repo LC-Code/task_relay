@@ -110,7 +110,7 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
   **无 ack 等价物：取消传播延迟≤探针间隔，文档声明为可接受**
 
 ### 1.8 需求沟通聊天通道（chat_assign / chat_reply / chat_fail）
-- 场景：创建任务前与 Agent 对话澄清需求（Web 新建任务对话框「聊一聊」侧栏）；独立于任务管道
+- 场景：创建任务前与 Agent 对话澄清需求；转化后为任务**伴随频道**（绑定期间续聊补充需求，T-β）；独立于任务管道
   （不建任务行、不进状态机/看板/通知/执行记录），Agent 侧纯对话执行——**无标记行解析、无产物上传、
   无成果裁定、无 git 提交**（chat-runner 与 runTask 分离）
 - 派发：Hub `chat_assign {chat_id, message_id, prompt, workdir, session_id?, timeout_s?, images?}` →
@@ -170,39 +170,60 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
   tasks.chat_session_id 先例）→ 首轮 chat_assign prompt 角色块改「创建接续任务（接续自
   T-n『标题』）」并烘入【源任务上下文】块（编号/标题/描述/结果摘要/状态；描述与结果摘要各截断
   800、缺失字段省略；悬空 id 防御性回落普通角色块）——Web 接续入口预填与手动填编号统一随
-  **首条消息**下发）· **GET /api/chat/sessions（T-63 会话列表：可选 `project_id`/`status=active|closed` 过滤，
-  active 优先 + updated_at 倒序 ≤100 条；列表项含 preview=最近一条对话消息单行截断 80 字、
-  message_count、summary；T-α 起 24h 懒回收已移除——结束仅显式操作）** · GET /api/chat/sessions/:id ·
-  DELETE /api/chat/sessions/:id（幂等 204；
-  T-63 起语义=**显式结束会话**（会话页「结束」按钮）——对话框卸载**不再**调用）· POST …/messages
-  （无在线 Agent→409 no_agent_online；回合未消→409 turn_in_progress；会话关闭→409 session_closed；
-  纯空白 content 且无图→400；可选 `image_ids` ≤3：归属违者 404 upload_not_found、单张 >5MB/超张数
-  →400 image_too_large）· POST …/summarize（409 no_messages；**closed 会话放行（T-63：会话页
-  历史会话「转为任务」——只读指不可续聊，不挡总结产物生成）**；产物 {"title","description"}
+  **首条消息**下发）· **GET /api/chat/sessions（T-63 会话列表：可选 `project_id`/
+  `status=active|converted|closed` 过滤（T-β 三态），active 优先 + updated_at 倒序 ≤100 条；列表项含
+  preview=最近一条对话消息单行截断 80 字、message_count、summary、**task 绑定任务引用
+  {public_id,status}**（T-β 互链）；T-α 起 24h 懒回收已移除——结束仅显式操作）** ·
+  GET /api/chat/sessions/:id · DELETE /api/chat/sessions/:id（**T-β 绑定守卫**：非终态任务绑定→
+  409 chat_session_bound（伴随期禁人工结束，先处理任务）；converted→409 session_not_active（归档
+  态不可弃置）；closed 幂等 204；未绑定 active→204；T-63 起语义=**人工弃置**（会话页「结束」
+  按钮）——对话框卸载**不再**调用）· POST …/messages（无在线 Agent→409 no_agent_online；回合
+  未消→409 turn_in_progress；会话非 active（converted/closed 只读）→409 session_closed；纯空白
+  content 且无图→400；可选 `image_ids` ≤3：归属违者 404 upload_not_found、单张 >5MB/超张数
+  →400 image_too_large）· POST …/summarize（409 no_messages；**仅 active 会话放行（T-β 收回
+  T-63 放宽：busy 回合→409 turn_in_progress 提示稍候；converted/closed→409 session_closed——
+  closed 无转化入口、converted 接续走源任务摘要通道）**；产物 {"title","description"}
   解析失败→请求行 failed{parse_failed}）
 - 图片下载端点：`GET /api/uploads/:id`（用户 JWT，Web 缩略图/灯箱；IDOR 非属主 404）·
   `GET /api/agent/uploads/:id`（X-Agent-Key，聊天回合拉图；upload.user_id 须与 agent 属主一致，
   违者 404——先例 /api/agent/artifacts）；均仅图片魔数入库（POST /api/uploads 校验）→ inline + nosniff
 - 回传消解语义：回合已消解后的迟到/重复回传 → 服务层返回 stale（gateway 降为 info 日志；
   not_found 仅归属不符/会话缺失 → warn）；updated_at 统一 SQL datetime('now') 格式
-- 任务联动：POST /api/tasks 带 chat_session_id（归属+同项目校验，违者 404 chat_session_not_found——
-  防错误仓库上下文烘入）→ 沟通记录烘入 assign prompt【需求沟通记录】块（带图消息注记文件名）→
-  **图片完整转存**：会话消息引用的 uploads 自动并入 image_ids（去重、上限 20 与任务附件 schema 对齐）
-  转写为任务 screenshot 附件（执行 Agent 经 assign 帧 attachments 直接可见；uploads 行随即删除）→
-  会话即关闭（closed 历史只读）
-- **会话中心（T-63 + T-α 草稿态）**：聊一聊从「新建任务对话框的临时附属」升级为可管理会话体系——
+- 任务联动（T-β 建任务=转化）：POST /api/tasks 带 chat_session_id → 转化校验四守卫
+  （① 归属+同项目，违者 404 chat_session_not_found——防错误仓库上下文烘入；② 会话须 active：
+  converted/closed → 409 session_not_active；③ 无进行中回合 → 409 turn_in_progress；④ 未被
+  其他非终态任务占用 → 409 chat_session_occupied）→ **会话保持 active 成为任务伴随频道**
+  （不关闭；绑定期间可续聊补充需求），其他任务对同会话的残留引用清 NULL（转化独占绑定）→
+  沟通记录烘入 assign prompt【需求沟通记录】块（带图消息注记文件名）→ **图片完整转存**：会话
+  消息引用的 uploads 自动并入 image_ids（去重、上限 20 与任务附件 schema 对齐）转写为任务
+  screenshot 附件（执行 Agent 经 assign 帧 attachments 直接可见；uploads 行随即删除）
+- **会话中心（T-63 + T-α 草稿态 + T-β 三态）**：聊一聊从「新建任务对话框的临时附属」升级为可管理会话体系——
   ① Web 侧栏新增「会话」页（`#/chats`）：按项目浏览全部会话（项目名/状态徽标/预览/消息数/时间，
   10s 轻轮询同步）；active 会话可继续聊（复用 AgentChatPanel，父层 status 下降沿即时转只读），
-  closed 只读；操作行 active=「结束会话」（DELETE）/ closed=「转为任务」（打开 NewTaskDialog
-  `initialChatSession` 注入——会话绑定 + 面板直接展开 + 项目锁定，「从对话生成」总结回填后建任务）。
+  converted/closed 只读。**三态操作（T-β）**：active=「转为任务」（**一步直接建任务**，busy
+  回合提示稍候）+ 未绑定可「结束」（DELETE）；converted=「已转化 T-xx」徽章 +「接续任务」
+  入口（followup 预填）；closed=无转化按钮；**绑定期「结束」禁用**（服务端 409
+  chat_session_bound 守卫同源）。
   ② 新建任务对话框点「聊一聊」（T-α）：只开**草稿态面板**（不查/不建/不恢复会话——同项目已有
   active 会话时面板顶部轻提示「去会话中心继续」链接，不出现旧对话内容；**恢复/续聊仅由会话页
   承担**）；**首条消息发出才建会话**（POST first_message 原子路径），首条发出前项目可切换、发出后
   锁定；web 侧失败重试幂等（发送前快照项目 active 会话 id 集，失败重查、新增者即本次所建 →
   绑定复用不重复建）；移动端「聊一聊」跳 `#/chats?new[=<项目>]` 新建会话表单并预选当前项目
-  （路由查询串仅 chats 路由认，其余带查询串 notfound）。③ 生命周期：**关闭对话框不再删除
-  会话**（误触/刷新/换设备均可从会话页找回），结束 = 会话页显式操作（**T-α 起 24h 超时懒回收
-  已移除**——草稿态下空会话不再产生，其防孤儿使命消失；CHAT_SESSION_CAP=20 防堆积）。
+  （路由查询串仅 chats 路由认，其余带查询串 notfound）。③ 生命周期（T-β 三态全模型）：
+  **建任务=转化绑定**——会话保持 active 成为伴随频道（不关闭）；任务终态（done/failed，
+  含僵尸处置 failed 路径）→ 会话转 converted（active→converted，closed 不复活；只读+
+  「接续任务」入口，上下文走源任务摘要通道）；取消（含取消并回滚/强制升级取消）→ **软解绑**
+  回 active（任务行保留 chat_session_id 引用，可聊可改需求再转化）；cancelled→pending
+  重新排队：原会话仍 active 且未被其他非终态任务占用 → 自动恢复绑定（伴随上下文延续），
+  否则清引用无伴随重跑，重跑前重置执行结果列。**关闭对话框不删除会话**（会话页找回）；
+  未绑定 active 会话经会话页显式 DELETE → closed（**T-α 起 24h 超时懒回收已移除**——空会话
+  不再产生，其防孤儿使命消失；CHAT_SESSION_CAP=20 防堆积）。
+- **任务↔会话全生命周期（T-β）**：建任务=转化（伴随频道不关，其他任务残留引用清 NULL）；
+  任务终态→会话 converted（只读+「接续任务」入口）；取消→软解绑回 active；cancelled→pending
+  重新排队恢复绑定/清引用（重跑前重置执行结果列：result_summary/error/cost_usd/num_turns/
+  model_usage_json/diff_snapshot/commits_json/session_id/started_at/finished_at 全清空 +
+  agent_id 一并清）；会话↔任务互链（会话 DTO `task{public_id,status}` 绑定引用字段 + 任务详情
+  chat_session_id 显示「沟通会话」入口 `#/chats/:id`）
 
 ### 1.9 升级通道与取消回滚（upgrade / upgrade_* 帧 + cancel.rollback；docs/agent-upgrade.md）
 - **能力声明（caps）**：hello 可选字段 `caps:[…]`（现枚举 `["upgrade"]`，shared AGENT_CAPS）——

@@ -180,6 +180,22 @@ export function BoardPage({ selectedProjectId = null, onSelectProject }: BoardPa
     setEditing(null);
   }, []);
 
+  /** 重新排队（cancelled 未归档）：成功后本地状态置 pending 回待认领泳道
+   *  （WS task.status 帧亦会驱动，双保险）；bad_transition → 中文指引 */
+  const handleRequeue = useCallback(
+    async (task: Task): Promise<void> => {
+      setActionError(null);
+      try {
+        await client.requeueTask(task.public_id);
+        setTasks((prev) => prev?.map((t) => (t.public_id === task.public_id ? { ...t, status: 'pending' as const } : t)) ?? prev);
+      } catch (err) {
+        const code = err instanceof ApiError ? err.code : 'request_failed';
+        setActionError(code === 'bad_transition' ? '当前状态不可重新排队' : code);
+      }
+    },
+    [client],
+  );
+
   /** 取消确认（§9 取消并回滚）：成功后状态换道（cancelled 泳道）；WS task.status 帧亦会驱动，双保险 */
   const handleCancelConfirm = useCallback(
     async (task: Task, rollback: boolean): Promise<void> => {
@@ -299,6 +315,7 @@ export function BoardPage({ selectedProjectId = null, onSelectProject }: BoardPa
                         onEdit={setEditing}
                         onArchive={(task) => void handleArchive(task)}
                         onCancel={(task) => setCancelTarget(task)}
+                        onRequeue={(task) => void handleRequeue(task)}
                       />
                     ))}
                   </div>

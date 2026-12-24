@@ -348,8 +348,8 @@ export class ApiClient {
   /* ---------- chat（需求沟通聊天；实时性 = chat.event WS 帧 + 轮询兜底） ---------- */
 
   /** 会话列表（T-63 会话中心）：属主全部会话（active 优先 + updated_at 倒序）；
-   *  过滤 project_id / status=active|closed（恢复接续入口 = active + 项目 → 取首条） */
-  async listChatSessions(projectId?: number, status?: 'active' | 'closed'): Promise<ChatSessionListItem[]> {
+   *  过滤 project_id / status=active|converted|closed（T-β 三态：会话中心分栏浏览） */
+  async listChatSessions(projectId?: number, status?: 'active' | 'converted' | 'closed'): Promise<ChatSessionListItem[]> {
     const query = new URLSearchParams();
     if (projectId !== undefined) query.set('project_id', String(projectId));
     if (status !== undefined) query.set('status', status);
@@ -409,7 +409,7 @@ export class ApiClient {
     return res.message_id;
   }
 
-  /** 关闭会话（对话框放弃路径；幂等，历史保留只读） */
+  /** 结束会话（会话页显式弃置；幂等，历史保留只读）。伴随期（绑定非终态任务）Hub 409 chat_session_bound */
   async deleteChatSession(id: number): Promise<void> {
     await this.request<void>('DELETE', `/api/chat/sessions/${id}`);
   }

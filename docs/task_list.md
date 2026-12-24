@@ -251,6 +251,38 @@
       chat_reply)+playwright 真浏览器验收 6 张（草稿态未选项目/轻提示/首条消息绑定+回复、会话页、
       移动端跳新建表单预选、移动端全屏会话）
 
+## 会话全生命周期伴随频道（T-β）：建任务转化绑定 + 三态 + 取消软解绑 + 重排队恢复绑定（2026-12-25）
+- [x] 背景：旧模型「建任务即关会话」沟通通道一次性消耗——任务执行期无法继续补充需求；closed
+  会话「转为任务/summarize」入口反成误操作源。定稿：建任务=转化——会话保持 active 成为
+  任务伴随频道（绑定期间可续聊补充需求）；会话三态：active（未绑定=永活可转化；绑定期=
+  伴随频道）/ converted（绑定任务终态 done/failed 含僵尸处置 → 归档：只读+「接续任务」
+  入口，closed 不复活）/ closed（人工弃置：仅未绑定 active 可关，只读无转化入口——旧
+  「closed 可转任务/可 summarize」设计废除）
+- [x] shared：CHAT_SESSION_STATUSES 扩 'converted'（列表查询参数同扩）+ 会话 DTO 新增绑定
+  任务引用 task?: {public_id,status} | null（ChatSessionTaskRefSchema；ChatSessionSchema.task 与
+  ChatSessionListItemSchema.task）+ TASK_TRANSITIONS 主表新增 cancelled→pending 复活边（重新
+  排队）+ 常量注释/state-machine.test.ts 防漂移锁同步；tp 转录测试（transitions.third-party/
+  doc-alignment/tp-shared-conformance/tp-terminal-guards）按「批准的协议修订→tp 转录同步」
+  先例最小同步（cancelled: ['pending'] 入主表、requeue 200 期望）
+- [x] hub：POST /api/tasks 转化校验四守卫——会话须 active；进行中回合→409 turn_in_progress；
+  被其他非终态任务占用→409 chat_session_occupied；不存在/他人/跨项目→404 chat_session_not_found；
+  绑定后会话不关闭、其他任务残留引用清 NULL（转化独占）；handleComplete/handleFail（含
+  assigned 僵尸处置 failed 路径）→ convertChatSession（active→converted）；cancelTask（取消并回滚/
+  强制升级取消复用同路径）→ reactivateChatSession 软解绑回 active（任务行保留 chat_session_id
+  引用）；requeueTask：原会话仍 active 且未被占用→恢复绑定（伴随上下文延续），否则清引用无
+  伴随重跑，重跑前重置执行结果列（result_summary/error/cost_usd/num_turns/model_usage_json/
+  diff_snapshot/commits_json/session_id/started_at/finished_at 全清空，agent_id 也清）；
+  DELETE /api/chat/sessions/:id 绑定守卫（非终态绑定→409 chat_session_bound；converted→409
+  session_not_active；closed 幂等 204）；summarize 仅 active 放行（converted/closed→409
+  session_closed，收回 T-63 放宽）；会话 DTO/列表项带 task 绑定引用（latest-by-id）
+- [x] web：会话中心三态操作——active 直接「转为任务」（一步建任务；busy 回合提示稍候）、
+  converted「已转化 T-xx」徽章+「接续任务」入口（followup 预填）、closed 无转化按钮、
+  绑定期「结束」禁用；会话↔任务互链（会话 DTO task 引用 + 任务详情「沟通会话」入口 #/chats/:id）
+- [x] docs：CLAUDE.md 数据模型速记、client-connection.md §1.8（任务联动转化四守卫/DELETE 绑定
+  守卫/summarize 放行范围/列表三态过滤+task 引用/会话中心三态操作/末尾 T-β 全生命周期要点）、
+  architecture.md（§3 tasks.chat_session_id 注释+chat_sessions 三态注释+cancelled→pending
+  复活边行、§4.1 tasks/chat 端点补转化/重新排队/三态）、task_list.md 本条目
+
 ## 里程碑验收
 - M1（P0-P1）：Hub 启动；主表/对账全分支/守卫/IDOR(body 引用)/审计/DST 测试全绿
 - M2（P2）：真机 Agent 跑通 SDK 任务（ASK 答复恢复/abort 取消/sandbox 硬门/洁净检查/降级切换）

@@ -15,7 +15,8 @@ import {
   nextStatuses,
 } from '../src/index.js';
 
-/** docs/architecture.md §3 迁移主表的字面副本——本测试是主表的防漂移锁 */
+/** docs/architecture.md §3 迁移主表的字面副本——本测试是主表的防漂移锁
+ *  （T-β：cancelled→pending 手动重排队复活边入表） */
 const MASTER_TABLE: Record<string, string[]> = {
   pending: ['assigned', 'running', 'cancelled', 'done', 'failed'],
   assigned: ['running', 'pending', 'cancelled', 'done', 'failed'],
@@ -24,7 +25,7 @@ const MASTER_TABLE: Record<string, string[]> = {
   interrupted: ['running', 'done', 'failed', 'pending'],
   done: [],
   failed: [],
-  cancelled: [],
+  cancelled: ['pending'],
 };
 
 const sorted = (xs: readonly string[]) => [...xs].sort();
@@ -50,13 +51,18 @@ describe('状态机主表（architecture §3 防漂移锁）', () => {
     }
   });
 
-  it('终止态守卫：终止态无任何出边', () => {
-    for (const t of TERMINAL_STATUSES) {
+  it('终止态守卫：done/failed 无任何出边；cancelled 仅保留 pending 重排队复活边（T-β）', () => {
+    expect(isTerminal('cancelled')).toBe(true); // cancelled 仍属终止态（守卫语义不变）
+    for (const t of ['done', 'failed'] as const) {
       expect(isTerminal(t)).toBe(true);
       expect(nextStatuses(t)).toEqual([]);
       for (const to of TASK_STATUSES) {
         expect(canTransition(t, to)).toBe(false);
       }
+    }
+    expect(nextStatuses('cancelled')).toEqual(['pending']);
+    for (const to of TASK_STATUSES) {
+      expect(canTransition('cancelled', to), `cancelled->${to}`).toBe(to === 'pending');
     }
     for (const s of TASK_STATUSES.filter((x) => !TERMINAL_STATUSES.includes(x))) {
       expect(isTerminal(s)).toBe(false);

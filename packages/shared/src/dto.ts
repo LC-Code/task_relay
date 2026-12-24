@@ -65,7 +65,8 @@ export const CreateTaskRequestSchema = z
     parent_source: PublicId.optional(),
     /** 预上传图片 id（POST /api/uploads 返回）；创建时落为任务附件（images ≤ 20） */
     image_ids: z.array(z.number().int().min(0)).max(20).optional(),
-    /** 需求沟通聊天会话 id（POST /api/chat/sessions 返回）：创建时烘入沟通记录为任务起始上下文，会话随即关闭 */
+    /** 需求沟通聊天会话 id（POST /api/chat/sessions 返回）：创建时烘入沟通记录为任务起始上下文；
+     *  会话转为任务伴随频道（保持 active，任务存续期可继续沟通；不再关闭） */
     chat_session_id: z.number().int().min(0).optional(),
   })
   .strict();
@@ -213,6 +214,17 @@ export const ChatSummarySchema = z
   .object({ title: z.string().min(1).max(TITLE_MAX), description: z.string().max(TEXT_MAX) })
   .strict();
 
+/** 会话绑定任务引用（T-β 互链）：会话行上最近一条 chat_session_id 指向本会话的任务
+ *  （converted 徽章「已转化 T-xx」+「接续任务」followup 预填源 / active 伴随任务标识）；
+ *  无绑定任务 → null */
+export const ChatSessionTaskRefSchema = z
+  .object({
+    public_id: PublicId,
+    status: z.enum(TASK_STATUSES),
+  })
+  .strict();
+export type ChatSessionTaskRef = z.infer<typeof ChatSessionTaskRefSchema>;
+
 /** 聊天会话 DTO（session_id = 最近一轮 Agent CLI 会话，供 resume 接续） */
 export const ChatSessionSchema = z
   .object({
@@ -221,6 +233,8 @@ export const ChatSessionSchema = z
     status: z.enum(CHAT_SESSION_STATUSES),
     session_id: z.string().nullable(),
     summary: ChatSummarySchema.nullable(),
+    /** 绑定任务引用（互链展示；新建会话响应恒 null，详情/列表随绑定落库/解绑动态） */
+    task: ChatSessionTaskRefSchema.nullable(),
     created_at: z.string(),
     updated_at: z.string(),
   })
@@ -265,6 +279,8 @@ export const ChatSessionListItemSchema = z
     project_id: z.number().int(),
     status: z.enum(CHAT_SESSION_STATUSES),
     summary: ChatSummarySchema.nullable(),
+    /** 绑定任务引用（同 ChatSessionSchema.task：converted 徽章/接续入口/伴随标识） */
+    task: ChatSessionTaskRefSchema.nullable(),
     preview: z.string().nullable(),
     message_count: z.number().int().nonnegative(),
     created_at: z.string(),

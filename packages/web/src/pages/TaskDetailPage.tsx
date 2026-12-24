@@ -225,6 +225,8 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
   const canRequeue = nextStatuses(task.status).includes('pending');
   // 接续自：当前节点在 chain 上的 followup_of（源任务 public 编号；null/悬空不渲染链接）
   const followupParent = detail.chain?.find((n) => n.public_id === task.public_id)?.followup_of ?? null;
+  // 需求沟通会话（T-β 伴随频道互链）：由会话「转为任务」转出时非空；0.x 旧 hub 无此字段容错
+  const chatSessionId = task.chat_session_id ?? null;
   // 创建→完成耗时（看板便签同口径：parseDbTimestamp 修正 UTC 无时区标记串的 +8h 虚高）
   const createdMs = parseDbTimestamp(task.created_at);
   const finishedMs = task.finished_at ? parseDbTimestamp(task.finished_at) : Number.NaN;
@@ -334,6 +336,19 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
               onClick={() => navigate(`#/task/${followupParent}`)}
             >
               接续自 {followupParent}
+            </button>
+          ) : null}
+          {/* 需求沟通会话互链（T-β）：非空 = 本任务由会话转出，会话为其伴随频道
+              （存续期可继续沟通，终态后归档只读） */}
+          {chatSessionId ? (
+            <button
+              type="button"
+              className="meta-link"
+              data-testid="chat-session-link"
+              title="查看本任务的需求沟通会话（伴随频道）"
+              onClick={() => navigate(`#/chats/${chatSessionId}`)}
+            >
+              沟通会话
             </button>
           ) : null}
           <span className="meta-item">创建：{formatDateTime(task.created_at)}</span>

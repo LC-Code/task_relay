@@ -42,7 +42,10 @@ export const PRIORITY_LABELS: Record<Priority, string> = {
 export const CHAT_ERROR_LABELS: Record<string, string> = {
   no_agent_online: '当前项目暂无在线 Agent，请确认 Agent 已连接后重试',
   turn_in_progress: 'Agent 还在回复上一条消息，请稍候…',
-  session_closed: '本次沟通会话已结束（已由其创建任务），请重新发起沟通',
+  session_not_active: '会话不是进行中状态（已转化归档或已结束），不可转为任务',
+  chat_session_occupied: '会话已被其他进行中任务占用，请先处理该任务',
+  chat_session_bound: '会话正随任务执行（伴随频道），请先处理任务再结束会话',
+  session_closed: '会话已结束（只读留档），不可发消息或转任务',
   message_cap: '本会话消息已达上限，请先创建任务后再发起新沟通',
   not_found: '沟通会话不存在或已被删除',
   source_not_found: '接续任务编号不存在或无权访问（须为同项目内自己的任务），请检查后重试',
@@ -61,6 +64,13 @@ export const CHAT_ERROR_LABELS: Record<string, string> = {
   not_image: '仅支持图片文件（png/jpeg/webp/gif）',
   upload_failed: '图片上传失败，请重试',
   size_exceeded: '图片超过大小上限，请压缩后重试',
+};
+
+/** 聊天会话状态标签（T-β 三态）：会话中心徽章与筛选文案 */
+export const CHAT_STATUS_LABELS: Record<string, string> = {
+  active: '进行中',
+  converted: '已转化',
+  closed: '已结束',
 };
 
 /** 聊天错误码 → 中文指引：精确匹配 → executor_error 前缀族（附细节）→ 原文回落 */

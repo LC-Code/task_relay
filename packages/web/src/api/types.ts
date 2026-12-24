@@ -77,6 +77,8 @@ export interface Task {
   schedule_id: number | null;
   followup_of: number | null;
   parent_source: number | null;
+  /** 需求沟通会话（伴随频道，T-β）：会话页互链入口 #/chats/:id；0.x 旧 hub 无此字段容错 */
+  chat_session_id?: number | null;
   kind: string;
   title: string;
   description: string | null;
@@ -217,7 +219,7 @@ export interface CreateTaskInput {
   parent_source?: string;
   /** 预上传图片 id（POST /api/uploads 返回）；建任务时转写为任务附件 */
   image_ids?: number[];
-  /** 需求沟通聊天会话 id：建任务时沟通记录烘入执行上下文，会话随即关闭 */
+  /** 需求沟通聊天会话 id：建任务时沟通记录烘入执行上下文，会话转为任务伴随频道保持 active（T-β） */
   chat_session_id?: number;
 }
 
@@ -228,10 +230,22 @@ export interface ChatSummary {
   description: string;
 }
 
+/** 聊天会话状态（T-β 全生命周期）：active=活跃（未绑定永活可转化/绑定期=伴随频道）；
+ *  converted=已转化归档（绑定任务 done/failed 后，只读+接续入口）；closed=已结束（人工弃置，只读） */
+export type ChatSessionStatus = 'active' | 'converted' | 'closed';
+
+/** 会话绑定任务引用（互链）：converted 徽章「已转化 T-xx」+ 接续入口 / active 伴随标识 */
+export interface ChatSessionTaskRef {
+  public_id: string;
+  status: TaskStatus;
+}
+
 export interface ChatSession {
   id: number;
   project_id: number;
-  status: 'active' | 'closed';
+  status: ChatSessionStatus;
+  /** 绑定任务引用（互链；无绑定 = null；旧 hub 缺省容错） */
+  task?: ChatSessionTaskRef | null;
   /** 最近一轮 Agent CLI 会话（Hub 内部接续用；Web 只读展示） */
   session_id: string | null;
   /** 「从对话生成」最新成功产物（未生成/解析失败为 null） */
@@ -272,7 +286,9 @@ export interface ChatSessionResponse {
 export interface ChatSessionListItem {
   id: number;
   project_id: number;
-  status: 'active' | 'closed';
+  status: ChatSessionStatus;
+  /** 绑定任务引用（converted 徽章/接续入口 + active 伴随标识） */
+  task?: ChatSessionTaskRef | null;
   summary: ChatSummary | null;
   preview: string | null;
   message_count: number;

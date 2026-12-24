@@ -22,7 +22,8 @@ import {
   type TaskStatus,
 } from '../../src/index.js';
 
-/** 转录自 docs/architecture.md §3 主表（from | to | 触发），24 条唯一迁移 */
+/** 转录自 docs/architecture.md §3 主表（from | to | 触发），25 条唯一迁移
+ *  （T-β 修订：+cancelled→pending 手动重排队复活边，经需求方批准） */
 const DOC_ROWS: ReadonlyArray<{ from: TaskStatus; to: TaskStatus; trigger: string }> = [
   { from: 'pending', to: 'assigned', trigger: 'Hub 派发（≤max_concurrency，排除 running_tasks+completed_pending）' },
   { from: 'assigned', to: 'running', trigger: 'started{task_id,session_id} 上行' },
@@ -48,6 +49,7 @@ const DOC_ROWS: ReadonlyArray<{ from: TaskStatus; to: TaskStatus; trigger: strin
   { from: 'interrupted', to: 'done', trigger: '对账 flush 补传终态' },
   { from: 'interrupted', to: 'failed', trigger: '对账 flush 补传终态' },
   { from: 'interrupted', to: 'pending', trigger: '手动重排队（同任务）' },
+  { from: 'cancelled', to: 'pending', trigger: '手动重排队（同任务；T-β 伴随频道模型——cancelled 可复活重跑）' },
 ];
 
 /** 由文档行独立重建期望矩阵 */
@@ -71,7 +73,7 @@ describe('迁移主表：文档行重建 vs 实现（architecture §3）', () =>
       expect(seen.has(key), `duplicate doc row ${key}`).toBe(false);
       seen.add(key);
     }
-    expect(DOC_ROWS).toHaveLength(24);
+    expect(DOC_ROWS).toHaveLength(25);
   });
 
   it('TASK_TRANSITIONS 与文档重建矩阵逐状态一致（含顺序无关比较）', () => {
@@ -89,8 +91,8 @@ describe('迁移主表：文档行重建 vs 实现（architecture §3）', () =>
         if (legal) legalCount++;
       }
     }
-    // 24 条唯一迁移全为合法（主表不含自环）
-    expect(legalCount).toBe(24);
+    // 25 条唯一迁移全为合法（主表不含自环）
+    expect(legalCount).toBe(25);
   });
 
   it('nextStatuses 与 canTransition 一致；列表无重复、目标均为合法状态', () => {
@@ -123,10 +125,14 @@ describe('终止态守卫（done/failed/cancelled 后写入一律拒绝）', () 
     }
   });
 
-  it('终止态零出边：isTerminal ⟺ 无任何合法迁移', () => {
+  it('终止态守卫：done/failed 零出边；cancelled 仅保留 pending 重排队复活边（T-β）', () => {
     for (const s of TASK_STATUSES) {
-      const hasOut = TASK_STATUSES.some((t) => canTransition(s, t));
-      expect(isTerminal(s), s).toBe(!hasOut);
+      const outs = TASK_STATUSES.filter((t) => canTransition(s, t));
+      if (s === 'cancelled') {
+        expect(outs).toEqual(['pending']); // 唯一复活边：手动重排队
+      } else {
+        expect(isTerminal(s), s).toBe(outs.length === 0);
+      }
     }
   });
 

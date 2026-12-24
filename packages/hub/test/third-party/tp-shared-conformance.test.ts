@@ -34,7 +34,8 @@ import { openDatabase } from '../../src/db/index.js';
  * | running | waiting_confirm / done / failed / cancelled / interrupted |
  * | waiting_confirm | running(答复) / done(问题作废) / failed / cancelled / interrupted |
  * | interrupted | running(对账恢复) / done·failed(flush) / pending(手动重排队) |
- * | done/failed/cancelled | （终止态守卫：一律拒绝） |
+ * | done/failed | （终止态守卫：一律拒绝） |
+ * | cancelled | pending(手动重排队——T-β 复活边，经需求方批准；其余守卫语义不变) |
  */
 const SPEC_TRANSITIONS: Record<string, string[]> = {
   pending: ['assigned', 'running', 'cancelled', 'done', 'failed'],
@@ -44,7 +45,7 @@ const SPEC_TRANSITIONS: Record<string, string[]> = {
   interrupted: ['running', 'done', 'failed', 'pending'],
   done: [],
   failed: [],
-  cancelled: [],
+  cancelled: ['pending'],
 };
 
 const sortedSet = (xs: readonly string[]): string[] => [...xs].sort();
@@ -74,8 +75,10 @@ describe('A1 迁移主表对拍（architecture §3 ↔ shared TASK_TRANSITIONS�
     }
   });
 
-  it('终止态无任何出边（终止态守卫常量）', () => {
-    for (const t of TERMINAL_STATUSES) expect(TASK_TRANSITIONS[t]).toEqual([]);
+  it('终止态守卫：done/failed 无任何出边；cancelled 仅 pending 重排队复活边（T-β）', () => {
+    expect(TASK_TRANSITIONS.done).toEqual([]);
+    expect(TASK_TRANSITIONS.failed).toEqual([]);
+    expect(TASK_TRANSITIONS.cancelled).toEqual(['pending']);
   });
 
   it('看板泳道映射 = PRD M8（待领/执行/待确认/交付/终止）且 partition 唯一', () => {

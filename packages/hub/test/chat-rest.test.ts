@@ -433,7 +433,7 @@ describe('DELETE /api/chat/sessions/:id', () => {
 });
 
 describe('POST /api/tasks × chat_session_id', () => {
-  it('带聊天会话建任务 → 201 + 会话关闭；他人会话 → 404', async () => {
+  it('带聊天会话建任务 → 201 + 会话保持 active 伴随频道（T-β 转化不关闭）；他人会话 → 404', async () => {
     const sid = await mkSession(tokA);
     const r = await app.inject({
       method: 'POST',
@@ -443,7 +443,12 @@ describe('POST /api/tasks × chat_session_id', () => {
     });
     expect(r.statusCode).toBe(201);
     expect((r.json().task as Record<string, unknown>).chat_session_id).toBe(sid);
-    expect(chatService.getChatSessionRow(hub.db, sid, idA)?.status).toBe('closed');
+    // 会话转为任务伴随频道：保持 active（无 closeChatSession 调用），绑定落库
+    expect(chatService.getChatSessionRow(hub.db, sid, idA)?.status).toBe('active');
+    const bound = await app.inject({ method: 'GET', url: `/api/chat/sessions/${sid}`, headers: auth(tokA) });
+    expect((bound.json() as { session: { task: { public_id: string } | null } }).session.task?.public_id).toBe(
+      (r.json().task as Record<string, unknown>).public_id,
+    );
 
     const sidB = await (async () => {
       const projB = createProject(hub.db, { user_id: idB, name: 'projB2', repo_path: '/home/b2/proj', base_branch: 'main' });
@@ -602,16 +607,21 @@ describe('GET /api/chat/sessions（会话列表 · T-63 会话中心）', () => 
 });
 
 describe('POST /api/chat/sessions/:id/summarize × closed（T-63 放宽）', () => {
-  it('closed 会话 summarize → 201（转任务通道）；产物落 summary 且状态保持 closed', async () => {
+  it('active 会话 summarize → 201（active 一步转任务通道，T-β）；closed/converted → 409 session_closed', async () => {
     const sid = await mkSession(tokA);
     const post = await app.inject({ method: 'POST', url: `/api/chat/sessions/${sid}/messages`, headers: auth(tokA), payload: { content: '聊聊导出' } });
     chatService.handleChatReply(hub.db, { chat_id: sid, message_id: (post.json().message as { id: number }).id, session_id: 's', result: '好' }, idA, projA.id);
-    await app.inject({ method: 'DELETE', url: `/api/chat/sessions/${sid}`, headers: auth(tokA) }); // 显式结束
+    // active 会话直接总结（不再要求先结束）→ 产物落 summary、状态保持 active（伴随频道）
     const sum = await app.inject({ method: 'POST', url: `/api/chat/sessions/${sid}/summarize`, headers: auth(tokA) });
     expect(sum.statusCode).toBe(201);
     chatService.handleChatReply(hub.db, { chat_id: sid, message_id: sum.json().message_id as number, session_id: 's2', result: '{"title":"转任务","description":"d"}' }, idA, projA.id);
     const listed = await app.inject({ method: 'GET', url: `/api/chat/sessions/${sid}`, headers: auth(tokA) });
     expect(listed.json().session.summary).toEqual({ title: '转任务', description: 'd' });
-    expect(listed.json().session.status).toBe('closed');
+    expect(listed.json().session.status).toBe('active');
+    // closed（人工弃置）不再放行——closed 无转化入口，转化通道统一走 active「转为任务」
+    await app.inject({ method: 'DELETE', url: `/api/chat/sessions/${sid}`, headers: auth(tokA) }); // 显式结束
+    const closedSum = await app.inject({ method: 'POST', url: `/api/chat/sessions/${sid}/summarize`, headers: auth(tokA) });
+    expect(closedSum.statusCode).toBe(409);
+    expect(closedSum.json()).toEqual({ error: 'session_closed' });
   });
 });

@@ -59,9 +59,11 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
       if (!getProject(req.server.db, n, req.user!.id)) return reply.code(404).send({ error: 'project_not_found' });
       projectId = n;
     }
-    let status: 'active' | 'closed' | undefined;
+    let status: 'active' | 'converted' | 'closed' | undefined;
     if (req.query.status !== undefined) {
-      if (req.query.status !== 'active' && req.query.status !== 'closed') return reply.code(400).send({ error: 'invalid_request' });
+      if (req.query.status !== 'active' && req.query.status !== 'converted' && req.query.status !== 'closed') {
+        return reply.code(400).send({ error: 'invalid_request' });
+      }
       status = req.query.status;
     }
     return { sessions: chatService.listChatSessionsForUser(req.server.db, req.user!.id, { projectId, status }) };
@@ -89,11 +91,11 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
       });
       if (!res.ok) return reply.code(errorStatus(res.code)).send({ error: res.code });
       wsHub.agentSend(agentId, res.dispatch.frame);
-      return reply.code(201).send({ session: chatService.toChatSessionDTO(res.session), message: chatService.toChatMessageDTO(res.message) });
+      return reply.code(201).send({ session: chatService.toChatSessionDTO(req.server.db, res.session), message: chatService.toChatMessageDTO(res.message) });
     }
     const res = chatService.createChatSessionForUser(req.server.db, req.user!.id, project_id, followup_of);
     if (!res.ok) return reply.code(errorStatus(res.code)).send({ error: res.code });
-    return reply.code(201).send({ session: chatService.toChatSessionDTO(res.session) });
+    return reply.code(201).send({ session: chatService.toChatSessionDTO(req.server.db, res.session) });
   });
 
   /** 会话详情 + 全量消息（轮询主读路径；closed 会话仍可读历史） */
@@ -103,19 +105,30 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
     const res = chatService.listChatSessionForUser(req.server.db, req.user!.id, id);
     if (!res.ok) return reply.code(errorStatus(res.code)).send({ error: res.code });
     return {
-      session: chatService.toChatSessionDTO(res.session),
+      session: chatService.toChatSessionDTO(req.server.db, res.session),
       messages: res.messages.map(chatService.toChatMessageDTO),
       last_id: res.last_id,
     };
   });
 
-  /** 关闭会话（对话框放弃/取消路径）：历史保留只读；幂等（closed 再关仍 ok） */
+  /** 关闭会话（人工弃置；T-β）：仅未绑定的 active 会话可关——绑定任务存续期为伴随频道,
+   *  人工「结束」禁用（非终态任务绑定 → 409 chat_session_bound,先处理任务：取消/等待完成）;
+   *  converted（已转化归档）不可弃置 → 409 session_not_active（接续入口保留在归档态）;
+   *  closed 幂等再关仍 204 */
   app.delete<{ Params: { id: string } }>('/api/chat/sessions/:id', { preHandler: pre }, (req, reply) => {
     const id = parseSessionId(req, reply);
     if (id === null) return;
-    if (!chatService.getChatSessionRow(req.server.db, id, req.user!.id)) return notFound(reply);
+    const session = chatService.getChatSessionRow(req.server.db, id, req.user!.id);
+    if (!session) return notFound(reply);
+    if (session.status !== 'active') {
+      if (session.status === 'closed') return reply.code(204).send(); // 幂等：再关仍 ok
+      return reply.code(409).send({ error: 'session_not_active' }); // converted：归档态不可人工弃置
+    }
+    if (chatService.countActiveBoundTasks(req.server.db, id) > 0) {
+      return reply.code(409).send({ error: 'chat_session_bound' }); // 绑定期禁用人工结束（先处理任务）
+    }
     chatService.closeChatSession(req.server.db, id);
-    return reply.code(204).send();
+    reply.code(204).send();
   });
 
   /** 发送用户消息：无在线 Agent → 409 no_agent_online（不落行）；回合冲突 → 409；

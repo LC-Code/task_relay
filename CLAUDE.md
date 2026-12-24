@@ -62,20 +62,21 @@ cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web
 - 迁移方式：`openDatabase` 每次启动全量幂等 DDL（IF NOT EXISTS）+ PRAGMA 列迁移（agents/tasks 表）。
 - **需求沟通聊天**（建任务「聊一聊」侧栏 + **会话中心页 T-63**）：`chat_sessions/chat_messages` 表
   + Agent 帧 `chat_assign/chat_reply/chat_fail`（纯对话通道：无标记行/产物/git）+ 用户推送第 8 帧
-  `chat.event{session_id,message}` 实时下行（回传落库后 hub 推会话属主；REST 轮询保留作
-  断线重连兜底；协议基线 7→8 修订经批准，tp conform/doc-alignment 已同步）；
-  `tasks.chat_session_id`（无 FK 同 schedule_id 先例）→ 沟通记录
-  烘入 assign prompt、建任务即关会话。**会话生命周期（T-63 + T-α 草稿态）**：新建任务对话框
-  点「聊一聊」只开**草稿态面板**（不查/不建/不恢复会话——零孤儿空会话；**不再恢复**同项目
-  active 旧会话，改面板顶部轻提示去 `#/chats` 续聊）；**首条消息发出才建会话**——
-  `POST /api/chat/sessions` 携 `first_message{content,image_ids?}` 原子完成建会话+落首条+派发
-  chat_assign（任一步校验失败不落库；不带消息旧调用兼容；web 失败重试经 active 会话 id 快照
-  对账幂等绑定）；首条发出前项目可切换、发出后锁定；移动端聊一聊跳 `#/chats?new=<项目>`
-  新建会话表单（预选项目）。关闭对话框不删会话（active 随时在会话页找回续聊）；结束 = 会话页
-  显式 DELETE（**24h 懒回收已移除**——空会话不再产生，CHAT_SESSION_CAP=20 兜底）；
-  closed 只读但 `POST …/summarize` **放行**（会话页「转为任务」：NewTaskDialog `initialChatSession`
-  注入 + 总结回填）；会话页页头「新建会话」= 项目+主题表单 → 建会话并以主题作第一条消息发出
-  （首句被拒表单保留幂等重试，createdRef 不重复建会话）；列表 API
+  `chat.event{session_id,message}` 实时下行（回传落库后 hub 推会话属主；REST 轮询保留作断线
+  重连兜底）；`tasks.chat_session_id`（无 FK 同 schedule_id 先例）→ 沟通记录烘入 assign prompt。
+  **会话三态（T-β 全生命周期伴随频道）**：active=未绑定永活可转化，绑定任务存续期=伴随频道
+  （可续聊补需求）；converted=绑定任务终态（done/failed 含僵尸处置）→ 归档只读+「接续任务」
+  入口（closed 不复活）；closed=人工弃置（仅未绑定 active 可关），只读无转化入口。
+  **建任务=转化**：带 chat_session_id 四校验（须 active；进行中回合→409 turn_in_progress；
+  被其他非终态任务占用→409 chat_session_occupied；跨项目/他人→404 chat_session_not_found）→
+  会话保持 active **不关闭**，其他任务残留引用清 NULL（转化独占）；取消（含取消并回滚/强制
+  升级取消）→ 软解绑回 active（任务行保留引用）；cancelled→pending 重新排队：原会话 active
+  且未占用则恢复绑定、否则清引用，重跑前重置执行结果列（agent_id 一并清）。DELETE 会话守卫：
+  非终态绑定→409 chat_session_bound；converted→409 session_not_active；closed 幂等 204。
+  summarize 仅 active 放行（busy 回合 409 turn_in_progress；closed 放行旧设计已废除）；会话
+  DTO 带 `task{public_id,status}` 绑定引用，会话中心↔任务详情互链（「沟通会话」`#/chats/:id`）。
+  T-α 草稿态：点「聊一聊」只开草稿面板、首条消息发出才建会话（POST 携 first_message 原子路径；
+  24h 懒回收已移除，CHAT_SESSION_CAP=20 兜底）。列表 API
   `GET /api/chat/sessions?project_id=&status=`（preview/message_count 聚合）。**独立聊天线程**（T-54）：聊天不取 per-workdir 锁、与任务
   并发，安全兜底 = 只读硬约束 `CHAT_DISALLOWED_TOOLS`（deny 写类/委派类，bypass 下仍生效）。
   **图片收发**：消息带 `image_ids`（≤3 张/条、单张 ≤5MB，uploads 表引用）→ `chat_messages.attachments_json`

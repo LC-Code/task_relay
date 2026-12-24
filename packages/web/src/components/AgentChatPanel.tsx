@@ -120,12 +120,12 @@ export function AgentChatPanel({
   onSummarySettledRef.current = onSummarySettled;
   const onFirstSendRef = useRef(onFirstSend);
   onFirstSendRef.current = onFirstSend;
-  // 父层 session prop 状态下降沿（active→closed，如会话页显式「结束」）→ 本地立即转只读，
-  // 不等下一轮轮询（2s 延迟内输入框仍可键入，结束操作应即时生效）
+  // 父层 session prop 状态下降沿（active→converted/closed，如任务终态归档或会话页显式「结束」）
+  // → 本地立即转只读，不等下一轮轮询（2s 延迟内输入框仍可键入，结束操作应即时生效）
   const sessionStatusRef = useRef(session?.status);
   useEffect(() => {
-    if (session && sessionStatusRef.current === 'active' && session.status === 'closed') {
-      setSess((prev) => (prev && prev.id === session.id && prev.status === 'active' ? { ...prev, status: 'closed' } : prev));
+    if (session && sessionStatusRef.current === 'active' && session.status !== 'active') {
+      setSess((prev) => (prev && prev.id === session.id && prev.status === 'active' ? { ...prev, status: session.status } : prev));
     }
     sessionStatusRef.current = session?.status;
   }, [session]);
@@ -233,7 +233,8 @@ export function AgentChatPanel({
   }
 
   const send = async (content: string, imageIds?: number[]): Promise<void> => {
-    if (sending || pending || sess?.status === 'closed') return;
+    // 只读守卫：T-β 三态——converted（随任务终态归档）/closed（人工弃置）均不可再发
+    if (sending || pending || (sess !== null && sess.status !== 'active')) return;
     // 草稿态：首条消息经父层原子建会话（成功后父层绑定会话 + key 重挂载为绑定态）
     if (draft) {
       if (draftNoProject || !onFirstSendRef.current) return;
@@ -345,7 +346,8 @@ export function AgentChatPanel({
   /** Ctrl+V 粘贴截图：剪贴板含图片文件 → 拦截默认粘贴（防占位文本插进输入框）走统一
    *  选图上传管线（类型/大小/条数校验同源）；纯文本粘贴不动（默认行为自然落回 textarea） */
   const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>): void => {
-    if (sess?.status === 'closed' || draftNoProject) return;
+    // 只读守卫同 send：converted/closed 均不可粘贴图片（草稿态仍走选项目提示分支）
+    if ((sess !== null && sess.status !== 'active') || draftNoProject) return;
     const items = e.clipboardData?.items;
     if (!items) return;
     const files: File[] = [];
@@ -373,7 +375,10 @@ export function AgentChatPanel({
     if (idx >= 0) setLightboxIndex(idx);
   };
 
-  const closed = sess?.status === 'closed';
+  // 只读 = 非 active 会话（T-β 三态：converted=随任务终态归档 / closed=人工弃置，均只读）；
+  // 草稿态 sess=null 不禁用输入（会话未建，首条消息建会话）
+  const closed = sess !== null && sess.status !== 'active';
+  const readonlyText = sess?.status === 'converted' ? '会话已随任务终态归档（只读）' : '会话已结束（只读）';
   const canSubmit =
     !closed && !sending && !pending && !uploading && !draftNoProject && (input.trim() !== '' || pendingImages.length > 0);
 
@@ -389,6 +394,8 @@ export function AgentChatPanel({
             {draft
               ? '与 Agent 对话澄清需求、确认方案（可发送图片辅助说明）；发出第一条消息即创建沟通会话并绑定当前所选项目'
               : '与 Agent 对话澄清需求、确认方案（可发送图片辅助说明）；沟通后可用描述框上方「从对话生成」回填标题与描述，对话记录与图片将作为任务起始上下文'}
+            {/* 绑定态（T-β）：会话随任务存续为伴随频道，转任务后仍可继续沟通补充需求 */}
+            {!draft && sess?.task ? '；会话为任务伴随频道，任务存续期间可继续沟通' : ''}
           </p>
         </div>
         {onClose ? (
@@ -533,7 +540,7 @@ export function AgentChatPanel({
             maxLength={CHAT_TEXT_MAX}
             placeholder={
               closed
-                ? '会话已结束（已由其创建任务）'
+                ? readonlyText
                 : draftNoProject
                   ? '请先在左侧选择项目（沟通在项目仓库内进行）…'
                   : pending

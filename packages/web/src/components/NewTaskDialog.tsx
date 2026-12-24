@@ -24,7 +24,8 @@ export interface NewTaskDialogProps {
   /** 聊天面板轮询间隔毫秒（测试注入小值加速；缺省面板内定 2000） */
   chatPollIntervalMs?: number;
   /** 外部注入已有会话（T-63 会话页「转为任务」入口）：挂载即绑定该会话并展开面板，
-   *  项目锁定为会话项目；提交带 chat_session_id → Hub 烘入沟通记录并关闭会话 */
+   *  项目锁定为会话项目；提交带 chat_session_id → Hub 烘入沟通记录，会话保持 active
+   *  成为该任务的伴随频道（T-β：任务存续期间可继续沟通补充需求） */
   initialChatSession?: ChatSession | null;
 }
 
@@ -71,13 +72,15 @@ interface DialogImage {
  * 轻提示去 #/chats 会话中心续聊（不再恢复旧会话——旧语境与新建任务无关，避免误消耗）。
  * 发送失败重试幂等：发送前快照该项目 active 会话 id 集，失败后重查、新增者即本次所建 →
  * 绑定复用不重复建。描述框上方「从对话生成」把对话总结回填标题/描述（覆盖式——显式点击
- * 即授权）；提交带 chat_session_id → Hub 把沟通记录烘入任务起始上下文并关闭会话。
+ * 即授权）；提交带 chat_session_id → Hub 把沟通记录烘入任务起始上下文，会话保持 active
+ * 成为任务伴随频道（T-β）。
  * 移动端（≤640px）：不渲染内嵌 aside 与「从对话生成」行——「聊一聊」跳 #/chats?new=<项目>
  * 新建会话表单（预选当前项目）并关闭对话框；已绑定会话（转为任务注入）「继续沟通」跳
  * #/chats/:id；「转为任务」（initialChatSession 注入）由挂载自动总结回填（已有 summary 直接
  * 回填），总结终态由对话框自身轮询判定（chatSummary.ts 共源）。
- * T-63 会话中心：关闭对话框不删会话——进行中的会话随时在「会话」页找回续聊，closed 只读
- * 可转任务；结束 = 会话页显式操作（T-α 起服务端 24h 懒回收已移除，空会话不再产生）。
+ * T-63 会话中心：关闭对话框不删会话——active 会话随时在「会话」页找回续聊，「转为任务」
+ * 一步直达（转出后成为该任务的伴随频道）；结束 = 会话页显式操作（T-α 起服务端 24h 懒回收
+ * 已移除，空会话不再产生）。
  */
 export function NewTaskDialog({
   projects,
@@ -386,7 +389,7 @@ export function NewTaskDialog({
         auto_commit_push: autoCommit,
         followup_of: followupOf.trim() || undefined,
         image_ids: images.length > 0 ? images.map((im) => im.id) : undefined,
-        // 聊天会话 → Hub 烘入沟通记录为任务起始上下文并关闭会话（compact 剔除 undefined）
+        // 聊天会话 → Hub 烘入沟通记录为任务起始上下文；会话转为任务伴随频道保持 active（compact 剔除 undefined）
         chat_session_id: chatSession?.id,
       });
       onCreated(task.public_id);
@@ -455,7 +458,7 @@ export function NewTaskDialog({
             <span className="hint">
               {summarizing
                 ? 'Agent 正在总结对话，稍候自动回填…'
-                : summaryError ?? summaryNote ?? '已绑定沟通会话，提交时对话记录将烘入任务上下文'}
+                : summaryError ?? summaryNote ?? '会话已转为任务伴随频道：任务存续期间可继续沟通补充需求'}
             </span>
           </div>
         ) : null}

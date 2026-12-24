@@ -72,7 +72,8 @@ agents       (id, user_id, project_id, name, description, location, executor_typ
 tasks        (id, public_id UNIQUE, user_id, project_id, agent_id NULL, schedule_id NULL,
               followup_of NULL, parent_source NULL, kind DEFAULT 'task',
               chat_session_id NULL,                              -- 需求沟通聊天（无 FK 同 schedule_id 先例）：
-                                                                 -- 建任务烘入沟通记录为起始上下文，会话即关闭
+                                                                 -- T-β 建任务=转化绑定：会话保持 active 成为任务
+                                                                 -- 伴随频道（沟通记录烘入起始上下文，会话不关闭）
               title, description, priority, status,
               permission_mode,                                  -- assign 时审计快照（Agent 配置 only）
               timeout_s NULL, max_budget_usd NULL, auto_commit_push DEFAULT 1,
@@ -81,8 +82,11 @@ tasks        (id, public_id UNIQUE, user_id, project_id, agent_id NULL, schedule
               diff_snapshot, commits_json, archived_at, starred_at,
               created_at, assigned_at, started_at, finished_at)
 chat_sessions(id, user_id, project_id, session_id NULL,          -- 最近一轮 CLI 会话（resume 接续；
-              status DEFAULT 'active', summary_json NULL,        -- executor_error 失败清空自愈）
-              created_at, updated_at)                            -- summary_json=「从对话生成」产物 {title,description}
+              status DEFAULT 'active', summary_json NULL,        -- executor_error 失败清空自愈）；
+              created_at, updated_at)                            -- status 三态（T-β）：active=永活可转化/
+                                                                 -- 绑定期伴随频道；converted=绑定任务终态
+                                                                 -- 归档（只读+接续）；closed=人工弃置（只读）
+                                                                 -- summary_json=「从对话生成」产物 {title,description}
 chat_messages(id, chat_session_id, role, kind DEFAULT 'message', -- role=user/agent/system；
               content, status DEFAULT 'replied', error NULL,     -- kind=message/summarize_request/summary；
               created_at)                                        -- status=pending/replied/failed（懒过期置 timeout）
@@ -99,7 +103,7 @@ notifications  (id, user_id, task_id NULL, type, body, read_at NULL, created_at)
 audit_logs   (id, actor_id, actor_type, action, target, ip, ts)
 ```
 
-**状态机主表（全部合法迁移；终止态守卫：done/failed/cancelled 后写入一律 409）**：
+**状态机主表（全部合法迁移；终止态守卫：done/failed/cancelled 后写入一律 409——T-β 例外：cancelled→pending 手动重排队复活边，仅经「重新排队」入口放行）**：
 
 | from | to | 触发 |
 |------|----|----|
@@ -123,6 +127,7 @@ audit_logs   (id, actor_id, actor_type, action, target, ip, ts)
 | interrupted | running | 对账恢复（Agent 重连申报） |
 | interrupted | done / failed | 对账 flush 补传终态 |
 | interrupted | pending | 手动重排队（同任务；重派=新建任务见 §4.1） |
+| cancelled | pending | 手动重排队复活边（T-β 伴随频道模型：取消任务可「重新排队」重跑，重跑前重置执行结果列；绑定会话仍 active 且未占用则恢复绑定。其余终止守卫不变） |
 
 **迁移完整性方法**：每条新机制路径（问答环/补传/interrupted 恢复/abort 定态/双通道/对账）
 逐路径走一遍上表；shared schema 以本表为唯一枚举源+全迁移单测。
@@ -132,12 +137,16 @@ audit_logs   (id, actor_id, actor_type, action, target, ip, ts)
 ### 4.1 REST（用户，JWT Bearer；**全部资源路由(:id/:pubId)** 与 body/查询引用 ID 一律 user 归属校验，违者 404）
 auth(login/register/logout/wechat/wechat-bind/password) · **POST /api/ws/ticket（独立全路径）** · users(admin+audit) ·
 agents(CRUD+reset-key；**无查看明文端点**) · projects(CRUD) ·
-tasks(列表过滤[含 archived]/创建[来源任务参数/timeout/priority/auto_commit_push/max_budget_usd]/详情/取消/重派/
+tasks(列表过滤[含 archived]/创建[来源任务参数/timeout/priority/auto_commit_push/max_budget_usd；带
+chat_session_id=转化绑定伴随频道（T-β），不关会话，转化校验四守卫见 client-connection §1.8]/详情/
+取消[含取消并回滚；绑定会话软解绑回 active]/重派/重新排队[interrupted|cancelled→pending 复活边
+（T-β）：原会话仍 active 且未占用→恢复绑定、否则清引用；重跑前重置执行结果列+agent_id]/
 归档·解档[仅终止态可归档；解档=重新放入看板，状态不变]) ·
 tasks/:pubId/messages(列表/答复/参考图) · tasks/:pubId/artifacts · artifacts/:id(attachment 白名单) ·
 notifications(列表[+unread_count]/单条已读[幂等]/全部已读；IDOR 同总规则) ·
-chat(sessions 创建[绑定项目]/详情[全量消息，轮询主读路径]/messages 发送/summarize 总结回合；
-IDOR 同总规则；机制见 client-connection §1.8) ·
+chat(sessions 创建[绑定项目]/列表[status=active|converted|closed 过滤；列表项含 task 绑定任务引用]/
+详情[全量消息，轮询主读路径]/关闭[仅未绑定 active 可关；绑定守卫 409]/messages 发送/
+summarize 总结回合[仅 active 放行]；IDOR 同总规则；会话三态与全生命周期见 client-connection §1.8) ·
 schedules(CRUD) · ws(ticket)
 
 ### 4.2 Agent 通道

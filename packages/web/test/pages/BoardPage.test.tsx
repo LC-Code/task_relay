@@ -320,7 +320,7 @@ function renderBoardRaw(routes: FakeHandler) {
   return fa;
 }
 
-describe('BoardPage 便签操作（编辑/归档）', () => {
+describe('BoardPage 便签操作（编辑/归档/重新排队）', () => {
   it('终止态卡片显示归档按钮；pending/running 卡片不显示；已归档不显示', async () => {
     renderBoard(
       boardRoutes([
@@ -351,6 +351,55 @@ describe('BoardPage 便签操作（编辑/归档）', () => {
     expect(within(screen.getByTestId('task-T-1')).getByTestId('edit-T-1')).toBeInTheDocument();
     expect(screen.queryByTestId('edit-T-2')).toBeNull();
     expect(screen.queryByTestId('edit-T-4')).toBeNull();
+  });
+
+  it('cancelled 未归档卡片显示「重新排队」按钮；其他状态不显示', async () => {
+    renderBoard(
+      boardRoutes([
+        task({ public_id: 'T-1', status: 'cancelled', project_id: 1 }),
+        task({ public_id: 'T-2', status: 'failed', project_id: 1 }),
+        task({ public_id: 'T-3', status: 'done', project_id: 1 }),
+        task({ public_id: 'T-4', status: 'pending', project_id: 1 }),
+        task({ public_id: 'T-5', status: 'running', project_id: 1, agent_id: 10 }),
+      ]),
+    );
+    await screen.findByTestId('task-T-1');
+    expect(within(screen.getByTestId('task-T-1')).getByTestId('requeue-T-1')).toBeInTheDocument();
+    expect(screen.queryByTestId('requeue-T-2')).toBeNull();
+    expect(screen.queryByTestId('requeue-T-3')).toBeNull();
+    expect(screen.queryByTestId('requeue-T-4')).toBeNull();
+    expect(screen.queryByTestId('requeue-T-5')).toBeNull();
+  });
+
+  it('点击「重新排队」→ POST requeue → 卡片本地回待认领泳道（pending）', async () => {
+    const user = userEvent.setup();
+    renderBoardRaw(
+      routeTable({
+        'GET /api/projects': { body: { projects: [project({ id: 1 })] } },
+        'GET /api/agents': { body: { agents: [] } },
+        'GET /api/tasks': { body: { tasks: [task({ public_id: 'T-8', status: 'cancelled', project_id: 1 })] } },
+        'POST /api/tasks/T-8/requeue': { body: { ok: true } },
+      }),
+    );
+    await user.click(await screen.findByTestId('requeue-T-8'));
+    // 本地状态置 pending → 待认领泳道出现（WS task.status 帧双保险，此处 store=null 无帧）
+    await waitFor(() => expect(within(screen.getByTestId('lane-pending_claim')).getByTestId('task-T-8')).toBeInTheDocument());
+    expect(within(screen.getByTestId('lane-terminated')).queryByTestId('task-T-8')).toBeNull();
+  });
+
+  it('重新排队 409 bad_transition（状态竞态）→ 错误横幅「当前状态不可重新排队」且卡片留在终止泳道', async () => {
+    const user = userEvent.setup();
+    renderBoardRaw(
+      routeTable({
+        'GET /api/projects': { body: { projects: [project({ id: 1 })] } },
+        'GET /api/agents': { body: { agents: [] } },
+        'GET /api/tasks': { body: { tasks: [task({ public_id: 'T-9', status: 'cancelled', project_id: 1 })] } },
+        'POST /api/tasks/T-9/requeue': { status: 409, body: { error: 'bad_transition' } },
+      }),
+    );
+    await user.click(await screen.findByTestId('requeue-T-9'));
+    await waitFor(() => expect(screen.getByTestId('board-action-error')).toHaveTextContent('当前状态不可重新排队'));
+    expect(within(screen.getByTestId('lane-terminated')).getByTestId('task-T-9')).toBeInTheDocument();
   });
 
   it('点击归档 → POST archive → 成功后卡片脱板（归档区语义）', async () => {
