@@ -4,6 +4,7 @@ import { canCancel, isTerminal, nextStatuses, type TaskStatus } from '@taskrelay
 import { ApiError } from '../api/client';
 import { PRIORITY_LABELS, STATUS_LABELS } from '../constants';
 import { formatDateTime, formatDuration, parseDbTimestamp } from '../format';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { navigate } from '../router';
 import { useAuth } from '../state/auth';
 import { ArtifactsGallery, isInlineArtifact } from '../components/ArtifactsGallery';
@@ -71,6 +72,7 @@ export interface TaskDetailPageProps {
 export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement {
   const { client } = useAuth();
   const store = useWsStore();
+  const isMobile = useIsMobile();
   const [detail, setDetail] = useState<TaskDetail | null>(null);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -241,6 +243,17 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
   return (
     <div className="task-detail page" data-testid="task-detail">
       <header className="detail-header">
+        {isMobile ? (
+          <button
+            type="button"
+            className="detail-back"
+            data-testid="detail-back"
+            aria-label="返回看板"
+            onClick={() => navigate('#/board')}
+          >
+            <Icon name="chevron-down" />
+          </button>
+        ) : null}
         <h1>
           <span className="task-pid">{task.public_id}</span> {task.title}
         </h1>

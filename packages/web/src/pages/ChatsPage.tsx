@@ -5,12 +5,15 @@ import { NewTaskDialog } from '../components/NewTaskDialog';
 import { ApiError } from '../api/client';
 import { chatErrorText } from '../constants';
 import { formatDateTime } from '../format';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { useAuth } from '../state/auth';
 import type { ChatSession, ChatSessionListItem, Project } from '../api/types';
 
 export interface ChatsPageProps {
   /** 侧栏中部项目过滤（T-39）：非 null → 仅显示该项目会话（客户端投影） */
   selectedProjectId?: number | null;
+  /** 项目过滤选择回调（移动端顶栏原生 select 用；PC 由侧栏持有） */
+  onSelectProject?: (id: number | null) => void;
 }
 
 /** 会话列表轻轮询间隔（状态/预览同步——他端建任务关会话、Agent 回复后预览更新） */
@@ -23,8 +26,9 @@ const LIST_POLL_MS = 10_000;
  * 布局：左列会话列表（active 优先 + 时间倒序），右列选中会话面板（复用 AgentChatPanel，
  * key=session.id 切换重挂载）+ 操作行（active=结束 / closed=转为任务）。
  */
-export function ChatsPage({ selectedProjectId = null }: ChatsPageProps): ReactElement {
+export function ChatsPage({ selectedProjectId = null, onSelectProject }: ChatsPageProps): ReactElement {
   const { client } = useAuth();
+  const isMobile = useIsMobile();
   const [sessions, setSessions] = useState<ChatSessionListItem[] | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -107,20 +111,63 @@ export function ChatsPage({ selectedProjectId = null }: ChatsPageProps): ReactEl
 
   const visible = (sessions ?? []).filter((s) => selectedProjectId === null || s.project_id === selectedProjectId);
 
+  /** 会话列表项（移动列表页 / PC 左列共用同一份渲染） */
+  const sessionItems = visible.map((s) => (
+    <li key={s.id}>
+      <button
+        type="button"
+        className={s.id === selectedId ? 'chats-item active' : 'chats-item'}
+        data-testid={`chats-item-${s.id}`}
+        aria-pressed={s.id === selectedId}
+        onClick={() => setSelectedId(s.id)}
+      >
+        <span className="chats-item-top">
+          <span className="chats-item-project">{projectName(s.project_id)}</span>
+          <span className={s.status === 'active' ? 'chat-status-badge active' : 'chat-status-badge'} data-testid={`chats-status-${s.id}`}>
+            {s.status === 'active' ? '进行中' : '已结束'}
+          </span>
+        </span>
+        <span className="chats-item-preview">{s.preview ?? (s.summary ? s.summary.title : '（暂无消息）')}</span>
+        <span className="chats-item-meta hint">
+          {s.message_count} 条消息 · {formatDateTime(s.updated_at)}
+        </span>
+      </button>
+    </li>
+  ));
+
   return (
     <div className="chats-page page" data-testid="chats-page">
       <header className="board-header">
         <h1>会话</h1>
-        {selectedProjectId !== null ? (
-          <span className="hint board-filter-chip" data-testid="chats-project-filter">
-            项目：{projectName(selectedProjectId)}
-          </span>
-        ) : null}
-        {sessions !== null ? (
-          <span className="hint" data-testid="chats-count">
-            {visible.filter((s) => s.status === 'active').length} 个进行中 · {visible.length} 个会话
-          </span>
-        ) : null}
+        {isMobile ? (
+          <select
+            className="m-project-select"
+            data-testid="chats-project-select"
+            aria-label="项目筛选"
+            value={selectedProjectId ?? ''}
+            onChange={(e) => onSelectProject?.(e.target.value === '' ? null : Number(e.target.value))}
+          >
+            <option value="">全部项目</option>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <>
+            {selectedProjectId !== null ? (
+              <span className="hint board-filter-chip" data-testid="chats-project-filter">
+                项目：{projectName(selectedProjectId)}
+              </span>
+            ) : null}
+            {sessions !== null ? (
+              <span className="hint" data-testid="chats-count">
+                {visible.filter((s) => s.status === 'active').length} 个进行中 · {visible.length} 个会话
+              </span>
+            ) : null}
+          </>
+        )}
       </header>
       <div className="page-body">
       <p className="page-desc" data-testid="chats-page-desc">
@@ -136,32 +183,53 @@ export function ChatsPage({ selectedProjectId = null }: ChatsPageProps): ReactEl
         <p className="hint">加载中…</p>
       ) : visible.length === 0 ? (
         <p className="empty">暂无会话——在新建任务对话框点「聊一聊」开始与 Agent 沟通需求</p>
+      ) : isMobile ? (
+        selected ? (
+          /* 移动端全屏对话（设计稿⑤）：返回头（状态 + 结束/转为任务）+ 面板吃满；‹ 返回列表 */
+          <div className="chats-mobile-detail" data-testid="chats-mobile-detail">
+            <header className="chats-mobile-head">
+              <button
+                type="button"
+                className="chats-mobile-back"
+                data-testid="chats-mobile-back"
+                aria-label="返回会话列表"
+                onClick={() => setSelectedId(null)}
+              >
+                <Icon name="chevron-down" />
+              </button>
+              <span className="chats-mobile-title">{projectName(selected.project_id)}</span>
+              <span className={selected.status === 'active' ? 'chat-status-badge active' : 'chat-status-badge'}>
+                {selected.status === 'active' ? '进行中' : '已结束'}
+              </span>
+              <span className="chats-detail-actions">
+                {selected.status === 'active' ? (
+                  <button type="button" data-testid="chats-end" disabled={ending} onClick={() => void handleEnd()}>
+                    {ending ? '结束中…' : '结束'}
+                  </button>
+                ) : (
+                  <button type="button" data-testid="chats-to-task" onClick={() => setCreateOpen(true)}>
+                    <Icon name="git-branch" />
+                    转为任务
+                  </button>
+                )}
+              </span>
+            </header>
+            <AgentChatPanel
+              key={selected.id}
+              session={selected}
+              client={client}
+              pollIntervalMs={2_000}
+              onClose={() => setSelectedId(null)}
+            />
+          </div>
+        ) : (
+          <ul className="chats-list m-full" data-testid="chats-list">
+            {sessionItems}
+          </ul>
+        )
       ) : (
         <div className="chats-layout">
-          <ul className="chats-list" data-testid="chats-list">
-            {visible.map((s) => (
-              <li key={s.id}>
-                <button
-                  type="button"
-                  className={s.id === selectedId ? 'chats-item active' : 'chats-item'}
-                  data-testid={`chats-item-${s.id}`}
-                  aria-pressed={s.id === selectedId}
-                  onClick={() => setSelectedId(s.id)}
-                >
-                  <span className="chats-item-top">
-                    <span className="chats-item-project">{projectName(s.project_id)}</span>
-                    <span className={s.status === 'active' ? 'chat-status-badge active' : 'chat-status-badge'} data-testid={`chats-status-${s.id}`}>
-                      {s.status === 'active' ? '进行中' : '已结束'}
-                    </span>
-                  </span>
-                  <span className="chats-item-preview">{s.preview ?? (s.summary ? s.summary.title : '（暂无消息）')}</span>
-                  <span className="chats-item-meta hint">
-                    {s.message_count} 条消息 · {formatDateTime(s.updated_at)}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
+          <ul className="chats-list" data-testid="chats-list">{sessionItems}</ul>
 
           <div className="chats-detail" data-testid="chats-detail">
             {selected ? (

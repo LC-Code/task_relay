@@ -11,8 +11,12 @@ import { ProjectsPage } from './pages/ProjectsPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { SchedulesPage } from './pages/SchedulesPage';
 import { TaskDetailPage } from './pages/TaskDetailPage';
+import { MobileMorePage } from './pages/MobileMorePage';
 import { NotificationToasts } from './components/NotificationToasts';
 import { SideNav, type SideNavProps } from './components/SideNav';
+import { NewTaskDialog } from './components/NewTaskDialog';
+import { BottomTabs, type MobileTab } from './components/mobile/BottomTabs';
+import { useIsMobile } from './hooks/useIsMobile';
 import { AuthProvider, useAuth } from './state/auth';
 import { useNotificationCenter } from './state/notifications';
 import { useProjectFilter } from './state/projectFilter';
@@ -36,6 +40,25 @@ function activeNavOf(route: Route): SideNavProps['active'] {
     case 'notifications':
     case 'admin':
       return route.name;
+    default:
+      return 'board';
+  }
+}
+
+/** 路由 → 移动端底部 Tab 高亮项（低频页从「我的」进入，归 more） */
+function mobileTabOf(route: Route): MobileTab {
+  switch (route.name) {
+    case 'chats':
+      return 'chats';
+    case 'notifications':
+      return 'notifications';
+    case 'more':
+    case 'agents':
+    case 'projects':
+    case 'schedules':
+    case 'archive':
+    case 'admin':
+      return 'more';
     default:
       return 'board';
   }
@@ -90,6 +113,9 @@ function Shell(): ReactElement {
 
   // 侧栏中部项目过滤区（T-39）：项目列表 + 看板/归档页过滤选择单点持有
   const projectFilter = useProjectFilter();
+  // 移动端 App 壳（≤640px）：侧边栏退场，底部 Tab + 中央＋建任务（设计稿 mobile-app-shell-mockup-v1）
+  const isMobile = useIsMobile();
+  const [addOpen, setAddOpen] = useState(false);
 
   if (status === 'loading') return <p className="hint app-hint">加载中…</p>;
 
@@ -101,6 +127,55 @@ function Shell(): ReactElement {
   if (isPublicRoute) {
     return (
       <SocketProvider store={store}>{route.name === 'login' ? <LoginPage /> : <RegisterPage />}</SocketProvider>
+    );
+  }
+
+  // 路由 → 页面（PC/移动共用；移动端由各页 isMobile 分支自适配形态）
+  const pageContent = (
+    <>
+      {route.name === 'board' ? (
+        <BoardPage selectedProjectId={projectFilter.selectedId} onSelectProject={projectFilter.selectProject} />
+      ) : null}
+      {route.name === 'task' ? <TaskDetailPage publicId={route.params.publicId} /> : null}
+      {route.name === 'notifications' ? <NotificationsPage center={notifications} /> : null}
+      {route.name === 'archive' ? <ArchivePage selectedProjectId={projectFilter.selectedId} /> : null}
+      {route.name === 'chats' ? (
+        <ChatsPage selectedProjectId={projectFilter.selectedId} onSelectProject={projectFilter.selectProject} />
+      ) : null}
+      {route.name === 'agents' ? <AgentsPage /> : null}
+      {route.name === 'projects' ? <ProjectsPage onProjectsChanged={projectFilter.refresh} /> : null}
+      {route.name === 'schedules' ? <SchedulesPage /> : null}
+      {route.name === 'admin' ? (user?.role === 'admin' ? <AdminPage /> : <p role="alert">无权访问管理员工具</p>) : null}
+      {route.name === 'more' && user ? (
+        <MobileMorePage user={user} wsStatus={wsStatus} onLogout={() => void logout()} client={client} />
+      ) : null}
+      {route.name === 'notfound' ? <p>页面不存在</p> : null}
+    </>
+  );
+
+  // 移动端 App 壳：底部五槽 Tab（任务/会话/＋/通知/我的），中央＋任意页直达建任务（全屏表单）
+  if (isMobile) {
+    return (
+      <SocketProvider store={store}>
+        <div className="mobile-shell" data-testid="mobile-shell">
+          <main className="mobile-main">{pageContent}</main>
+          <BottomTabs active={mobileTabOf(route)} unreadCount={notifications.unreadCount} onAdd={() => setAddOpen(true)} />
+          {addOpen && projectFilter.projects ? (
+            <NewTaskDialog
+              projects={projectFilter.projects}
+              defaultProjectId={projectFilter.selectedId ?? undefined}
+              client={client}
+              onClose={() => setAddOpen(false)}
+              onCreated={(publicId) => {
+                setAddOpen(false);
+                navigate(`#/task/${publicId}`);
+              }}
+            />
+          ) : null}
+          {/* 悬浮通知 toast（与通知中心同源；未认证 items=null → 不渲染） */}
+          <NotificationToasts center={notifications} />
+        </div>
+      </SocketProvider>
     );
   }
 
@@ -119,18 +194,7 @@ function Shell(): ReactElement {
             onSelectProject={projectFilter.selectProject}
           />
         ) : null}
-        <main className="app-main">
-          {route.name === 'board' ? <BoardPage selectedProjectId={projectFilter.selectedId} /> : null}
-          {route.name === 'task' ? <TaskDetailPage publicId={route.params.publicId} /> : null}
-          {route.name === 'notifications' ? <NotificationsPage center={notifications} /> : null}
-          {route.name === 'archive' ? <ArchivePage selectedProjectId={projectFilter.selectedId} /> : null}
-          {route.name === 'chats' ? <ChatsPage selectedProjectId={projectFilter.selectedId} /> : null}
-          {route.name === 'agents' ? <AgentsPage /> : null}
-          {route.name === 'projects' ? <ProjectsPage onProjectsChanged={projectFilter.refresh} /> : null}
-          {route.name === 'schedules' ? <SchedulesPage /> : null}
-          {route.name === 'admin' ? (user?.role === 'admin' ? <AdminPage /> : <p role="alert">无权访问管理员工具</p>) : null}
-          {route.name === 'notfound' ? <p>页面不存在</p> : null}
-        </main>
+        <main className="app-main">{pageContent}</main>
         {/* 悬浮通知 toast（与通知中心同源；未认证 items=null → 不渲染） */}
         <NotificationToasts center={notifications} />
       </div>

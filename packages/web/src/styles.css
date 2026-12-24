@@ -2806,91 +2806,9 @@ section[aria-label='审计日志'] {
     min-height: 0;
   }
 
-  /* 侧栏 → sticky 顶栏。app-shell 退化为块布局：grid 项的 sticky 被限制在自身
-     grid area 内无法吸顶，块布局下 sticky 相对视口、受 .app-shell 高度约束。
-     同时解锁视口锁高：窄屏恢复自然整页滚动（顶栏模式 + 横排项目区不挤内容）。 */
-  .app-shell {
-    display: block;
-    height: auto;
-    min-height: 100vh;
-  }
-  .app-main {
-    display: block;
-    height: auto;
-    overflow: visible;
-  }
-  .page-body {
-    overflow: visible;
-  }
-  .sidenav {
-    height: auto;
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px 10px;
-    padding: 8px 12px;
-    border-right: none;
-    border-bottom: 1px solid var(--border);
-    z-index: 40;
-  }
-  /* 第一行：品牌（左，可截断）+ 用户区（右） */
-  .sidenav-brand {
-    flex: 1 1 auto;
-    min-width: 0;
-    justify-content: flex-start;
-    padding: 0;
-  }
-  .sidenav-brand span {
-    display: inline; /* 顶栏空间横排，恢复品牌名（900px 块曾隐藏） */
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .sidenav-foot {
-    flex: none;
-    margin-top: 0;
-    margin-left: auto;
-    flex-direction: row;
-    align-items: center;
-    gap: 8px;
-    padding: 0;
-    border-top: none;
-  }
-  .sidenav-foot > button {
-    width: auto;
-    padding: 6px 12px;
-  }
-  /* 第二行：菜单横排，超宽横向滚动（滚动条隐藏） */
-  .sidenav-menu {
-    order: 3;
-    flex: 1 1 100%;
-    min-width: 0;
-    flex-direction: row;
-    gap: 2px;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-  .sidenav-menu::-webkit-scrollbar {
-    display: none;
-  }
-  /* 紧凑内距：admin 五菜单项（含「管理」）在 375px 宽一行放下，免横滚 */
-  .sidenav-item {
-    flex: none;
-    gap: 4px;
-    min-height: 38px;
-    padding: 7px 6px;
-    white-space: nowrap;
-  }
-  .sidenav-item.active {
-    box-shadow: inset 0 -2.5px 0 var(--accent); /* 横排导航：高亮指示改底边 */
-  }
-  .sidenav-label {
-    display: inline; /* 顶栏下恢复文字标签 */
-  }
-
-  .app-main {
-    padding: 12px;
-  }
+  /* 侧边栏「顶栏模式」已退场（2026-12-24 移动 App 壳）：≤640px 由 App.tsx 切换到
+     .mobile-shell（底部五槽 Tab，见文末移动壳样式节），SideNav/app-shell 不再渲染；
+     下述仅保留通用移动适配（表格卡片化/模态全屏/触控目标等）。 */
 
   /* 表格 → 卡片行：隐藏表头，每 tr 一张边框卡，td 用 data-label 生成字段名 */
   table {
@@ -2948,12 +2866,19 @@ section[aria-label='审计日志'] {
     white-space: normal;
   }
 
-  /* 模态：窄边距 + 关闭按钮触控目标 */
+  /* 模态 = 全屏浮层（App 形态，设计稿③建任务）：一律全屏、面板内滚 */
   .modal-backdrop {
-    padding: 12px 8px;
+    padding: 0;
   }
   .modal-panel {
-    padding: 14px 12px;
+    height: 100vh;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+    border: none;
+    padding: 14px 16px calc(14px + env(safe-area-inset-bottom, 0px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
   .modal-close {
     min-width: 36px;
@@ -3283,5 +3208,331 @@ a.notification-main:hover {
     right: 10px;
     bottom: 10px;
     width: min(340px, calc(100vw - 20px));
+  }
+}
+
+/* ---------- 移动端 App 壳（≤640px；设计稿 cc_center_document docs/mobile-app-shell-mockup-v1.svg） ---------- */
+@media (max-width: 640px) {
+  .mobile-shell {
+    height: 100vh;
+    height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+  }
+  .mobile-main {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 12px 14px;
+  }
+
+  /* 底部五槽 Tab：等距栅格；激活药丸高亮 + 主题色加粗；中央＋栏内主色圆钮（不凸出） */
+  .bottom-tabs {
+    flex: none;
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    height: calc(58px + env(safe-area-inset-bottom, 0px));
+    padding: 0 6px env(safe-area-inset-bottom, 0px);
+    background: #101a2c;
+    border-top: 1px solid var(--border);
+  }
+  .tab-item {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    margin: 6px 8px;
+    border-radius: 14px;
+    color: var(--muted);
+    font-size: 10px;
+    text-decoration: none;
+  }
+  .tab-item.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .tab-label {
+    line-height: 1;
+  }
+  .tab-badge {
+    position: absolute;
+    top: -3px;
+    right: 4px;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: var(--danger);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 16px;
+    text-align: center;
+  }
+  .tab-add {
+    justify-self: center;
+    align-self: center;
+    width: 40px;
+    height: 40px;
+    min-height: 40px;
+    border: none;
+    border-radius: 50%;
+    background: var(--accent);
+    color: #0f172a;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+  .tab-add:active {
+    transform: scale(0.92);
+  }
+
+  /* 悬浮 toast 抬到 Tab 之上，不被导航遮住 */
+  .notification-toasts {
+    bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* 移动端顶栏项目筛选（原生 select，OS 级 picker） */
+  .m-project-select {
+    margin-left: auto;
+    max-width: 46vw;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--panel);
+    color: var(--text);
+    padding: 5px 10px;
+    font: inherit;
+    font-size: 13px;
+  }
+
+  /* 任务列表（设计稿①）：状态分段筛选 chips + 纵向卡片流 */
+  .m-chips {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 2px 2px 8px;
+  }
+  .m-chips::-webkit-scrollbar {
+    display: none;
+  }
+  .m-chip {
+    flex: none;
+    min-height: 32px;
+    padding: 5px 13px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--panel);
+    color: var(--muted);
+    font: inherit;
+    font-size: 12px;
+  }
+  .m-chip.active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #0f172a;
+    font-weight: 600;
+  }
+  .m-task-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .m-task-card {
+    width: 100%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 12px 14px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+  }
+  .m-task-card.status-assigned,
+  .m-task-card.status-running {
+    box-shadow: inset 0 2px 0 var(--accent);
+  }
+  .m-task-card.status-done {
+    box-shadow: inset 0 2px 0 var(--ok);
+  }
+  .m-task-card.status-failed {
+    box-shadow: inset 0 2px 0 var(--danger);
+  }
+  .m-task-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .m-task-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+    font-size: 14px;
+  }
+  .m-task-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+  }
+  .m-task-progress {
+    font-size: 12px;
+  }
+
+  /* 会话列表（设计稿④）：单列全宽 */
+  .chats-list.m-full {
+    gap: 10px;
+  }
+
+  /* 会话全屏对话（设计稿⑤）：fixed 全屏（Tab 之上）——返回头 + 面板吃满、消息区内滚 */
+  .chats-mobile-detail {
+    position: fixed;
+    inset: 0;
+    bottom: calc(58px + env(safe-area-inset-bottom, 0px));
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    padding: 10px 14px 12px;
+    background: var(--bg);
+    overscroll-behavior: contain;
+  }
+  .chats-mobile-head {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 10px;
+  }
+  .chats-mobile-back {
+    flex: none;
+    width: 34px;
+    min-height: 34px;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .chats-mobile-back .ic-chevron-down {
+    transform: rotate(90deg);
+  }
+  .chats-mobile-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+    font-size: 14px;
+  }
+  .chats-mobile-detail .chat-panel {
+    height: auto;
+    min-height: 0;
+    flex: 1 1 auto;
+    padding: 10px;
+  }
+
+  /* 任务详情移动返回键（设计稿②顶栏 ‹ 返回看板） */
+  .detail-back {
+    flex: none;
+    width: 34px;
+    min-height: 34px;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin-right: 2px;
+  }
+  .detail-back .ic-chevron-down {
+    transform: rotate(90deg);
+  }
+
+  /* 我的页（设计稿⑥）：用户卡 + 低频入口组 + 登出 */
+  .more-user-card {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    padding: 14px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+  }
+  .more-user-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .more-user-text small {
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .more-entries {
+    margin-top: 14px;
+    display: flex;
+    flex-direction: column;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+  .more-entry {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 13px 14px;
+    border-bottom: 1px solid var(--border);
+    color: var(--text);
+    text-decoration: none;
+    font-size: 14px;
+  }
+  .more-entry:last-child {
+    border-bottom: none;
+  }
+  .more-entry-note {
+    font-size: 12px;
+  }
+  .more-chevron {
+    margin-left: auto;
+    color: var(--muted);
+  }
+  .more-logout {
+    margin-top: 14px;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 12px;
+    background: transparent;
+    border: 1px solid #f8717166;
+    border-radius: 12px;
+    color: var(--danger);
+    font: inherit;
   }
 }

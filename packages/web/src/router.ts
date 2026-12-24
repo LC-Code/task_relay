@@ -11,6 +11,7 @@ export type Route =
   | { name: 'chats' }
   | { name: 'archive' }
   | { name: 'notifications' }
+  | { name: 'more' }
   | { name: 'admin' }
   | { name: 'notfound' };
 
@@ -42,6 +43,8 @@ export function parseRoute(hash: string): Route {
       return segments.length === 1 ? { name: 'chats' } : { name: 'notfound' };
     case 'notifications':
       return segments.length === 1 ? { name: 'notifications' } : { name: 'notfound' };
+    case 'more':
+      return segments.length === 1 ? { name: 'more' } : { name: 'notfound' };
     case 'admin':
       return segments.length === 1 ? { name: 'admin' } : { name: 'notfound' };
     case 'task':

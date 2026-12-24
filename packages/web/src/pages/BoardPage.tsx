@@ -5,16 +5,20 @@ import { ApiError } from '../api/client';
 import { LANE_DESC, LANE_LABELS, LANE_ORDER } from '../constants';
 import { navigate } from '../router';
 import { useAuth } from '../state/auth';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { CancelTaskDialog } from '../components/CancelTaskDialog';
 import { EditTaskDialog } from '../components/EditTaskDialog';
 import { NewTaskDialog } from '../components/NewTaskDialog';
 import { TaskCard } from '../components/TaskCard';
+import { MobileBoardList } from '../components/mobile/MobileBoardList';
 import { useWsStore } from '../ws/context';
 import type { Agent, Project, Task, UserPushFrame } from '../api/types';
 
 export interface BoardPageProps {
   /** 侧栏中部项目过滤（T-39）：非 null → 看板仅显示该项目任务 */
   selectedProjectId?: number | null;
+  /** 项目过滤选择回调（移动端顶栏原生 select 用；PC 由侧栏持有） */
+  onSelectProject?: (id: number | null) => void;
 }
 
 /**
@@ -22,9 +26,10 @@ export interface BoardPageProps {
  * WS 实时：task.created 入板、task.status 换道、重连后 REST 全量校准。
  * 项目过滤为客户端投影：WS 增量仍入全量列表，显示层按 selectedProjectId 收敛。
  */
-export function BoardPage({ selectedProjectId = null }: BoardPageProps): ReactElement {
+export function BoardPage({ selectedProjectId = null, onSelectProject }: BoardPageProps): ReactElement {
   const { client } = useAuth();
   const store = useWsStore();
+  const isMobile = useIsMobile();
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [tasks, setTasks] = useState<Task[] | null>(null);
@@ -194,16 +199,35 @@ export function BoardPage({ selectedProjectId = null }: BoardPageProps): ReactEl
   return (
     <div className="board-page page" data-testid="board">
       <header className="board-header">
-        <h1>看板</h1>
-        {selectedProjectId !== null && projects ? (
-          <span className="hint board-filter-chip" data-testid="board-project-filter">
-            项目：{projects.find((p) => p.id === selectedProjectId)?.name ?? `project#${selectedProjectId}`}
-          </span>
-        ) : null}
-        <button type="button" data-testid="new-task-button" onClick={() => setDialogOpen(true)}>
-          <Icon name="plus" />
-          新建任务
-        </button>
+        <h1>{isMobile ? '任务' : '看板'}</h1>
+        {isMobile ? (
+          <select
+            className="m-project-select"
+            data-testid="board-project-select"
+            aria-label="项目筛选"
+            value={selectedProjectId ?? ''}
+            onChange={(e) => onSelectProject?.(e.target.value === '' ? null : Number(e.target.value))}
+          >
+            <option value="">全部项目</option>
+            {(projects ?? []).map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <>
+            {selectedProjectId !== null && projects ? (
+              <span className="hint board-filter-chip" data-testid="board-project-filter">
+                项目：{projects.find((p) => p.id === selectedProjectId)?.name ?? `project#${selectedProjectId}`}
+              </span>
+            ) : null}
+            <button type="button" data-testid="new-task-button" onClick={() => setDialogOpen(true)}>
+              <Icon name="plus" />
+              新建任务
+            </button>
+          </>
+        )}
       </header>
       <div className="page-body">
       {/* 页面级模块说明（T-40）：看板结构与数据读法，帮陌生用户上手 */}
@@ -226,6 +250,8 @@ export function BoardPage({ selectedProjectId = null }: BoardPageProps): ReactEl
         <p className="hint">加载中…</p>
       ) : projects.length === 0 ? (
         <p className="empty">暂无项目，请先到「项目」页创建。</p>
+      ) : isMobile ? (
+        <MobileBoardList tasks={visibleTasks} projects={projects} agents={agents} />
       ) : (
         <div className="board-wall">
           {LANE_ORDER.map((lane) => {
