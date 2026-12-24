@@ -567,6 +567,7 @@ input[type='radio'] {
   gap: 2px;
   overflow-y: auto;
   scrollbar-width: thin;
+  overscroll-behavior: contain;
 }
 .sidenav-section-label {
   padding: 0;
@@ -823,6 +824,8 @@ input[type='radio'] {
   min-height: 0;
   overflow-y: auto;
   scrollbar-width: thin;
+  /* 滚动链收口：内层滚到边界不再带动外层（骨架锁高后页面级滚动本应不存在） */
+  overscroll-behavior: contain;
 }
 
 @media (max-width: 900px) {
@@ -1295,6 +1298,7 @@ input[type='radio'] {
   flex: 1 1 auto;
   min-height: 0;
   padding: 4px 2px;
+  overscroll-behavior: contain;
 }
 .chat-empty {
   margin: 8px 0;
@@ -1667,15 +1671,26 @@ input[type='radio'] {
   margin: 24px 0;
 }
 /* 会话页双列各自独立滚动（骨架锁高后）：列表列与详情列互不牵连——
-   列表列内滚、详情列 flex 纵向分段（操作行固定 + 面板吃满），消息区在面板内滚、输入常驻底部 */
+   列表列内滚、详情列 flex 纵向分段（操作行固定 + 面板吃满），消息区在面板内滚、输入常驻底部。
+   page-body 同步改 flex 纵向分段：说明段固定 + 双列区吃剩余高度——
+   否则 desc（文档流）+ 100% 双列叠加溢出容器，内容区出现一段幽灵滚动（用户反馈） */
+.chats-page .page-body {
+  display: flex;
+  flex-direction: column;
+}
+.chats-page .page-desc {
+  flex: none;
+}
 .chats-layout {
-  height: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
   align-items: stretch;
 }
 .chats-list {
   height: 100%;
   overflow-y: auto;
   scrollbar-width: thin;
+  overscroll-behavior: contain;
 }
 .chats-detail {
   height: 100%;
