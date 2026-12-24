@@ -71,6 +71,18 @@ describe('移动端 App 壳', () => {
     expect(screen.getByTestId('tab-more')).toHaveAttribute('aria-current', 'page');
     expect(screen.getByTestId('more-agents')).toBeInTheDocument();
   });
+
+  it('二级模块页（Agents）移动端有返回键，点击回真实来源（history.back）', async () => {
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+    const user = userEvent.setup();
+    render(<App client={new ApiClient()} />);
+    await screen.findByTestId('mobile-board');
+    window.location.hash = '#/agents';
+    await screen.findByTestId('mobile-back');
+    await user.click(screen.getByTestId('mobile-back'));
+    expect(back).toHaveBeenCalledOnce();
+    back.mockRestore();
+  });
 });
 
 describe('移动端 App 壳（桌面视口不启用）', () => {

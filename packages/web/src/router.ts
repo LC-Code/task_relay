@@ -72,3 +72,12 @@ export function useHashRoute(): Route {
 export function navigate(hash: string): void {
   window.location.hash = hash;
 }
+
+/**
+ * 返回上一级（移动端返回键）：应用内已有历史则回退到真实来源页
+ * （如 通知→任务详情 返回通知），无历史（深链/新开）时落 fallback 路由。
+ */
+export function goBack(fallback: string): void {
+  if (window.history.length > 1) window.history.back();
+  else navigate(fallback);
+}

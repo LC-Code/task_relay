@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactElement } from 'react';
 import { Icon } from '../components/Icon';
+import { BackButton } from '../components/mobile/BackButton';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { ApiError } from '../api/client';
 import { timezoneOptions } from '../constants';
 import { formatDateTime } from '../format';
@@ -35,6 +37,7 @@ const EMPTY_FORM: ScheduleFormState = { name: '', cron: '', timezone: '', prompt
 /** 调度管理：CRUD（cron + 时区 + prompt 模板 + 项目/agent）+ 启用开关 */
 export function SchedulesPage(): ReactElement {
   const { client } = useAuth();
+  const isMobile = useIsMobile();
   const [schedules, setSchedules] = useState<Schedule[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
@@ -140,6 +143,7 @@ export function SchedulesPage(): ReactElement {
   return (
     <div className="schedules-page page" data-testid="schedules-page">
       <div className="board-header">
+      {isMobile ? <BackButton fallback="#/more" /> : null}
         <h1>调度</h1>
         <button type="button" data-testid="schedule-create-open" onClick={openCreate}>
           <Icon name="plus" />

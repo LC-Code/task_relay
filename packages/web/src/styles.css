@@ -3451,18 +3451,24 @@ a.notification-main:hover {
     padding: 10px;
   }
 
-  /* 任务详情移动返回键（设计稿②顶栏 ‹ 返回看板） */
-  .detail-back {
+  /* 移动端返回键（‹）：任务详情/会话/二级模块页共用——goBack 回真实来源页 */
+  .detail-back,
+  .mobile-back {
     flex: none;
-    width: 34px;
-    min-height: 34px;
+    width: 38px;
+    min-height: 38px;
     padding: 0;
     display: flex;
     align-items: center;
     justify-content: center;
     margin-right: 2px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--panel);
+    color: var(--text);
   }
-  .detail-back .ic-chevron-down {
+  .detail-back .ic-chevron-down,
+  .mobile-back .ic-chevron-down {
     transform: rotate(90deg);
   }
 

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactElement } from 'react';
 import { Icon } from '../components/Icon';
+import { BackButton } from '../components/mobile/BackButton';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { ApiError } from '../api/client';
 import { useAuth } from '../state/auth';
 import { Modal } from '../components/Modal';
@@ -17,6 +19,7 @@ export interface ProjectsPageProps {
 
 export function ProjectsPage({ onProjectsChanged }: ProjectsPageProps): ReactElement {
   const { client } = useAuth();
+  const isMobile = useIsMobile();
   const [projects, setProjects] = useState<Project[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
@@ -120,6 +123,7 @@ export function ProjectsPage({ onProjectsChanged }: ProjectsPageProps): ReactEle
   return (
     <div className="projects-page page" data-testid="projects-page">
       <div className="board-header">
+      {isMobile ? <BackButton fallback="#/more" /> : null}
         <h1>项目</h1>
         <button type="button" data-testid="project-create-open" onClick={openCreate}>
           <Icon name="plus" />

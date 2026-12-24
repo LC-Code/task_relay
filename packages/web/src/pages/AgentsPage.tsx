@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactElement } from 'react';
 import { Icon } from '../components/Icon';
+import { BackButton } from '../components/mobile/BackButton';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { ApiError } from '../api/client';
 import { formatDateTime } from '../format';
 import { useAuth } from '../state/auth';
@@ -110,6 +112,7 @@ const WIN_GUIDE_COMMAND = [
  */
 export function AgentsPage(): ReactElement {
   const { client } = useAuth();
+  const isMobile = useIsMobile();
   const [projects, setProjects] = useState<Project[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -240,6 +243,7 @@ export function AgentsPage(): ReactElement {
   return (
     <div className="agents-page page" data-testid="agents-page">
       <div className="board-header">
+      {isMobile ? <BackButton fallback="#/more" /> : null}
         <h1>Agents</h1>
         <button type="button" data-testid="agent-create-open" onClick={() => setCreateOpen(true)}>
           <Icon name="plus" />

@@ -8,6 +8,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import { navigate } from '../router';
 import { useAuth } from '../state/auth';
 import { ArtifactsGallery, isInlineArtifact } from '../components/ArtifactsGallery';
+import { BackButton } from '../components/mobile/BackButton';
 import { CancelTaskDialog, ROLLBACK_ELIGIBLE_STATUSES } from '../components/CancelTaskDialog';
 import { EditTaskDialog } from '../components/EditTaskDialog';
 import { TaskConversation } from '../components/TaskConversation';
@@ -243,17 +244,7 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
   return (
     <div className="task-detail page" data-testid="task-detail">
       <header className="detail-header">
-        {isMobile ? (
-          <button
-            type="button"
-            className="detail-back"
-            data-testid="detail-back"
-            aria-label="返回看板"
-            onClick={() => navigate('#/board')}
-          >
-            <Icon name="chevron-down" />
-          </button>
-        ) : null}
+        {isMobile ? <BackButton fallback="#/board" testid="detail-back" label="返回" /> : null}
         <h1>
           <span className="task-pid">{task.public_id}</span> {task.title}
         </h1>

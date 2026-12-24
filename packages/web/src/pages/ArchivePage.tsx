@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react';
 import { Icon } from '../components/Icon';
+import { BackButton } from '../components/mobile/BackButton';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { ApiError } from '../api/client';
 import { STATUS_LABELS } from '../constants';
 import { formatDateTime } from '../format';
@@ -20,6 +22,7 @@ export interface ArchivePageProps {
  */
 export function ArchivePage({ selectedProjectId = null }: ArchivePageProps): ReactElement {
   const { client } = useAuth();
+  const isMobile = useIsMobile();
   const store = useWsStore();
   const [projects, setProjects] = useState<Project[]>([]);
   const [tasks, setTasks] = useState<Task[] | null>(null);
@@ -70,6 +73,7 @@ export function ArchivePage({ selectedProjectId = null }: ArchivePageProps): Rea
   return (
     <div className="archive-page page" data-testid="archive-page">
       <header className="board-header">
+      {isMobile ? <BackButton fallback="#/more" /> : null}
         <h1>归档</h1>
         {selectedProjectId !== null ? (
           <span className="hint board-filter-chip" data-testid="archive-project-filter">

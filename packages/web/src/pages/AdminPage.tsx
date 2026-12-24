@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState, type ReactElement } from 'react';
 import { Icon } from '../components/Icon';
+import { BackButton } from '../components/mobile/BackButton';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { Modal } from '../components/Modal';
 import { ApiError } from '../api/client';
 import { formatDateTime } from '../format';
@@ -22,6 +24,7 @@ const STATUS_LABELS: Record<AdminUser['status'], string> = {
  */
 export function AdminPage(): ReactElement {
   const { client } = useAuth();
+  const isMobile = useIsMobile();
   const [users, setUsers] = useState<AdminUser[] | null>(null);
   const [usersError, setUsersError] = useState<string | null>(null);
   const [logs, setLogs] = useState<AuditLog[]>([]);
@@ -92,6 +95,7 @@ export function AdminPage(): ReactElement {
   return (
     <div className="admin-page page" data-testid="admin-page">
       <header className="page-head">
+        {isMobile ? <BackButton fallback="#/more" /> : null}
         <h1>管理员工具</h1>
         {/* 页面级模块说明（T-40） */}
         <p className="page-desc" data-testid="admin-page-desc">

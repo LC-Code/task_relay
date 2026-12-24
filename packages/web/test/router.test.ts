@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { parseRoute } from '../src/router';
+import { describe, expect, it, vi } from 'vitest';
+import { goBack, parseRoute } from '../src/router';
 
 describe('parseRoute', () => {
   it('空 hash → board', () => {
@@ -40,5 +40,32 @@ describe('parseRoute', () => {
     expect(parseRoute('#/nope')).toEqual({ name: 'notfound' });
     expect(parseRoute('#/task/')).toEqual({ name: 'notfound' });
     expect(parseRoute('#/archive/x')).toEqual({ name: 'notfound' });
+  });
+});
+
+describe('goBack（移动端返回键）', () => {
+  it('有历史（length>1）→ history.back()（回真实来源页）', () => {
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+    Object.defineProperty(window.history, 'length', { value: 2, configurable: true });
+    try {
+      goBack('#/more');
+      expect(back).toHaveBeenCalledOnce();
+      expect(window.location.hash).toBe('');
+    } finally {
+      Object.defineProperty(window.history, 'length', { value: 1, configurable: true });
+      back.mockRestore();
+    }
+  });
+
+  it('无历史（深链/新开）→ 落 fallback 路由', () => {
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+    Object.defineProperty(window.history, 'length', { value: 1, configurable: true });
+    try {
+      goBack('#/more');
+      expect(back).not.toHaveBeenCalled();
+      expect(window.location.hash).toBe('#/more');
+    } finally {
+      back.mockRestore();
+    }
   });
 });
