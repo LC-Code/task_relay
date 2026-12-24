@@ -3213,6 +3213,16 @@ a.notification-main:hover {
 
 /* ---------- 移动端 App 壳（≤640px；设计稿 cc_center_document docs/mobile-app-shell-mockup-v1.svg） ---------- */
 @media (max-width: 640px) {
+  /* 文档级滚动锁死：App 壳自身管理全部滚动（mobile-main 内滚）——
+     浮层手势在容器锁死后仍可链到 document（旧 iOS 100vh 回退/body 余量使其可滚，
+     Tab 栏随文档滚走，用户反馈）；html/body 一并禁滚 + 禁 overscroll */
+  html,
+  body {
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+
   .mobile-shell {
     height: 100vh;
     height: 100dvh;
@@ -3453,6 +3463,12 @@ a.notification-main:hover {
     border: none;
     border-radius: 0;
     background: transparent;
+  }
+  /* 撤 1000px 断点遗留的 max-height:40vh（未加作用域，误伤全屏对话——消息区被
+     封顶 40vh，grow 失效，输入框悬在消息流末尾下方留白，用户反馈）；全屏模态同理 */
+  .chats-mobile-detail .chat-messages,
+  .modal-panel .chat-messages {
+    max-height: none;
   }
 
   /* 移动端返回键（‹）：任务详情/会话/二级模块页共用——goBack 回真实来源页 */

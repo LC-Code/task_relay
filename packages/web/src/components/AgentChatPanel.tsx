@@ -41,8 +41,8 @@ export interface AgentChatPanelProps {
   session: ChatSession;
   /** 测试注入；缺省模块单例 */
   client?: ApiClient;
-  /** 收起面板（会话保留，可再展开） */
-  onClose: () => void;
+  /** 收起面板（会话保留，可再展开）；缺省不渲染 ✕（移动端全屏已有顶栏 ‹ 返回，叉冗余） */
+  onClose?: () => void;
   /** 对话框层「从对话生成」点击后设置的总结请求行 id；null/undefined = 无进行中的总结 */
   summarizeFromId?: number | null;
   onSummarySettled?: (result: ChatSummarySettled) => void;
@@ -332,9 +332,11 @@ export function AgentChatPanel({
           </h3>
           <p className="field-hint">与 Agent 对话澄清需求、确认方案（可发送图片辅助说明）；沟通后可用描述框上方「从对话生成」回填标题与描述，对话记录与图片将作为任务起始上下文</p>
         </div>
-        <button type="button" className="modal-close" data-testid="chat-close" aria-label="收起沟通面板" onClick={onClose}>
-          <Icon name="x" size={16} />
-        </button>
+        {onClose ? (
+          <button type="button" className="modal-close" data-testid="chat-close" aria-label="收起沟通面板" onClick={onClose}>
+            <Icon name="x" size={16} />
+          </button>
+        ) : null}
       </div>
 
       <div className="chat-messages" data-testid="chat-messages" ref={scrollRef}>

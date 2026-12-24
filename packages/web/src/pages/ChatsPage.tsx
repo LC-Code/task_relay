@@ -232,7 +232,6 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject }: ChatsPa
               session={selected}
               client={client}
               pollIntervalMs={2_000}
-              onClose={() => setSelectedId(null)}
             />
           </div>
         ) : (
