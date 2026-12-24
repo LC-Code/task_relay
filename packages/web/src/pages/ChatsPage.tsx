@@ -7,6 +7,7 @@ import { chatErrorText } from '../constants';
 import { formatDateTime } from '../format';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useAuth } from '../state/auth';
+import { navigate } from '../router';
 import type { ChatSession, ChatSessionListItem, Project } from '../api/types';
 
 export interface ChatsPageProps {
@@ -14,6 +15,9 @@ export interface ChatsPageProps {
   selectedProjectId?: number | null;
   /** 项目过滤选择回调（移动端顶栏原生 select 用；PC 由侧栏持有） */
   onSelectProject?: (id: number | null) => void;
+  /** 路由注入选中会话（#/chats/:id，App 传入）：移动端进全屏详情、桌面左列选中；
+   *  与列表点击互为同源（点击同步写 URL，路由变化回写本地选中）——URL 可分享/深链直达 */
+  sessionId?: number | null;
 }
 
 /** 会话列表轻轮询间隔（状态/预览同步——他端建任务关会话、Agent 回复后预览更新） */
@@ -26,7 +30,7 @@ const LIST_POLL_MS = 10_000;
  * 布局：左列会话列表（active 优先 + 时间倒序），右列选中会话面板（复用 AgentChatPanel，
  * key=session.id 切换重挂载）+ 操作行（active=结束 / closed=转为任务）。
  */
-export function ChatsPage({ selectedProjectId = null, onSelectProject }: ChatsPageProps): ReactElement {
+export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId = null }: ChatsPageProps): ReactElement {
   const { client } = useAuth();
   const isMobile = useIsMobile();
   const [sessions, setSessions] = useState<ChatSessionListItem[] | null>(null);
@@ -65,6 +69,12 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject }: ChatsPa
     return () => clearInterval(timer);
   }, [load]);
 
+  /** 路由注入选中（#/chats/:id ↔ 列表点击双向同源）：hash 变化回写本地选中，
+   *  点击侧同步写 URL（见 openSession/closeSession）——直连渲染（无路由壳）时本地态独立生效 */
+  useEffect(() => {
+    setSelectedId(sessionId);
+  }, [sessionId]);
+
   /** 选中会话：GET 详情（面板需要完整 ChatSession；列表项不含 session_id） */
   useEffect(() => {
     if (selectedId === null) {
@@ -86,6 +96,16 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject }: ChatsPa
   }, [client, selectedId]);
 
   const projectName = (projectId: number): string => projects.find((p) => p.id === projectId)?.name ?? `project#${projectId}`;
+
+  /** 选中/取消选中会话：本地态与 URL（#/chats[:id]）同步写——返回键、‹、分享链接一致可达 */
+  const openSession = (id: number): void => {
+    setSelectedId(id);
+    navigate(`#/chats/${id}`);
+  };
+  const closeSession = (): void => {
+    setSelectedId(null);
+    navigate('#/chats');
+  };
 
   /** 显式结束（DELETE 幂等关会话）：closed 后刷新列表 + 面板转只读 */
   const handleEnd = async (): Promise<void> => {
@@ -132,7 +152,7 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject }: ChatsPa
         className={s.id === selectedId ? 'chats-item active' : 'chats-item'}
         data-testid={`chats-item-${s.id}`}
         aria-pressed={s.id === selectedId}
-        onClick={() => setSelectedId(s.id)}
+        onClick={() => openSession(s.id)}
       >
         <span className="chats-item-top">
           <span className="chats-item-project">{projectName(s.project_id)}</span>
@@ -194,7 +214,7 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject }: ChatsPa
 
       {sessions === null ? (
         <p className="hint">加载中…</p>
-      ) : visible.length === 0 ? (
+      ) : visible.length === 0 && !selected ? (
         <p className="empty">暂无会话——在新建任务对话框点「聊一聊」开始与 Agent 沟通需求</p>
       ) : isMobile ? (
         selected ? (
@@ -206,7 +226,7 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject }: ChatsPa
                 className="chats-mobile-back"
                 data-testid="chats-mobile-back"
                 aria-label="返回会话列表"
-                onClick={() => setSelectedId(null)}
+                onClick={closeSession}
               >
                 <Icon name="chevron-down" />
               </button>
@@ -272,7 +292,7 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject }: ChatsPa
                   session={selected}
                   client={client}
                   pollIntervalMs={2_000}
-                  onClose={() => setSelectedId(null)}
+                  onClose={closeSession}
                 />
               </>
             ) : (

@@ -8,7 +8,7 @@ export type Route =
   | { name: 'agents' }
   | { name: 'projects' }
   | { name: 'schedules' }
-  | { name: 'chats' }
+  | { name: 'chats'; sessionId: number | null }
   | { name: 'archive' }
   | { name: 'notifications' }
   | { name: 'more' }
@@ -16,6 +16,7 @@ export type Route =
   | { name: 'notfound' };
 
 const PUBLIC_ID_SHAPE = /^T-\d{1,9}$/;
+const SESSION_ID_SHAPE = /^\d{1,9}$/;
 
 /** hash → 路由（纯函数，可单测） */
 export function parseRoute(hash: string): Route {
@@ -40,7 +41,12 @@ export function parseRoute(hash: string): Route {
     case 'archive':
       return segments.length === 1 ? { name: 'archive' } : { name: 'notfound' };
     case 'chats':
-      return segments.length === 1 ? { name: 'chats' } : { name: 'notfound' };
+      // #/chats 会话列表；#/chats/:id 选中会话（移动端全屏详情 / 桌面左列选中，URL 可分享/深链）
+      if (segments.length === 1) return { name: 'chats', sessionId: null };
+      if (segments.length === 2 && param && SESSION_ID_SHAPE.test(param)) {
+        return { name: 'chats', sessionId: Number(param) };
+      }
+      return { name: 'notfound' };
     case 'notifications':
       return segments.length === 1 ? { name: 'notifications' } : { name: 'notfound' };
     case 'more':

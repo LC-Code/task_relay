@@ -14,7 +14,10 @@ import { Markdown } from './Markdown';
 import { ApiClient, ApiError, getDefaultClient } from '../api/client';
 import { chatErrorText } from '../constants';
 import { useWsStore } from '../ws/context';
-import type { ChatMessage, ChatSession, ChatSummary } from '../api/types';
+import { detectChatSummarySettlement, type ChatSummarySettled } from './chatSummary';
+import type { ChatMessage, ChatSession } from '../api/types';
+
+export type { ChatSummarySettled } from './chatSummary';
 
 /**
  * Agent 沟通面板（需求沟通聊天）：新建任务对话框侧栏。
@@ -27,8 +30,6 @@ import type { ChatMessage, ChatSession, ChatSummary } from '../api/types';
  * 气泡缩略图经 GET /api/uploads/:id 取 blob 显示、点击入灯箱（复用 .lightbox 样式族）；
  * 建任务转存后 uploads 行删除 → 拉取 404 回落文件名占位。
  */
-
-export type ChatSummarySettled = { ok: true; summary: ChatSummary } | { ok: false; error: string };
 
 /** 已预上传、待随下一条消息发送的图片（previewUrl 空 = 环境不支持 object URL，回落文件名） */
 interface PendingImage {
@@ -117,18 +118,14 @@ export function AgentChatPanel({
 
   useEffect(() => {
     let alive = true;
+    // 总结终态判定走共享纯函数（chatSummary.ts，与移动端对话框轮询同源）
     const detectSummary = (res: { session: ChatSession; messages: ChatMessage[] }): void => {
       const fromId = summarizeFromIdRef.current;
       if (fromId === null || settledRef.current) return;
-      const summaryRow = res.messages.find((m) => m.kind === 'summary' && m.id > fromId);
-      const reqRow = res.messages.find((m) => m.id === fromId);
-      if (summaryRow) {
+      const result = detectChatSummarySettlement(res, fromId);
+      if (result) {
         settledRef.current = true;
-        if (res.session.summary) onSummarySettledRef.current?.({ ok: true, summary: res.session.summary });
-        else onSummarySettledRef.current?.({ ok: false, error: chatErrorText('parse_failed') });
-      } else if (reqRow && reqRow.status === 'failed') {
-        settledRef.current = true;
-        onSummarySettledRef.current?.({ ok: false, error: chatErrorText(reqRow.error ?? 'failed') });
+        onSummarySettledRef.current?.(result);
       }
     };
     const tick = async (): Promise<void> => {

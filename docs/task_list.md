@@ -175,6 +175,24 @@
       DiffCommitsPanel 收进消息内「变更与提交」折叠卡）；移除原「任务内容」「成果」独立区块与顶部
       错误横幅；页头信息带/谱系带/右栏不动；仅 packages/web，全量测试绿（566 用例），覆盖率 91/83/92/93
 
+## 移动端聊一聊直达全屏会话（2026-12-24；桌面零改动）
+- [x] 根因：NewTaskDialog 沟通面板走 Modal aside，窄屏（≤1000px 断点）纵排垫在长表单下方——
+      移动端点「聊一聊」后界面几乎无变化，无法进入会话讨论
+- [x] 路由新增 `#/chats/:id`（router.ts chats 路由带 sessionId 参数，数字形状校验）→ ChatsPage
+      `sessionId` prop 路由注入：移动端自动进全屏详情、桌面左列选中；列表点击/‹/面板 ✕ 双向同步
+      写 URL（openSession/closeSession 同写本地态与 hash，返回键与分享链接一致可达）
+- [x] NewTaskDialog 移动端分支（useIsMobile）：「聊一聊」沿用恢复 active/新建会话逻辑拿到会话后
+      跳 `#/chats/:id` 并关闭对话框（已绑定时按钮显「继续沟通」同跳；chatStarting 防双击重复建会话）；
+      移动端不渲染内嵌 aside 与「从对话生成/新开沟通」行（新开 = 会话页结束后回来再发起）
+- [x] 转为任务移动端闭环：initialChatSession 注入 → 挂载自动总结回填（已有 summary 直接回填）；
+      总结终态判定抽取为共享纯函数 `chatSummary.ts`（detectChatSummarySettlement，AgentChatPanel
+      与移动端对话框轮询单一事实源）+ 对话框自身轮询承接（桌面仍由内嵌面板轮询，零改动）
+- [x] 空列表 + 选中并存门控修正（`visible.length === 0 && !selected`）：跳转/深链后会话列表未载
+      或项目过滤不一致时详情仍可渲染
+- [x] 仅 packages/web；全量测试绿（616 用例），覆盖率 92/83/92/94；一次性 hub+playwright 移动端
+      （390×844）+ 桌面（1440×900）截图验收 7 张（对话关闭跳转/全屏会话/返回列表/回填锁定/提交后
+      会话关闭/桌面列表选中/桌面 aside 完好）
+
 ## 里程碑验收
 - M1（P0-P1）：Hub 启动；主表/对账全分支/守卫/IDOR(body 引用)/审计/DST 测试全绿
 - M2（P2）：真机 Agent 跑通 SDK 任务（ASK 答复恢复/abort 取消/sandbox 硬门/洁净检查/降级切换）

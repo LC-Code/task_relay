@@ -140,7 +140,11 @@ function Shell(): ReactElement {
       {route.name === 'notifications' ? <NotificationsPage center={notifications} /> : null}
       {route.name === 'archive' ? <ArchivePage selectedProjectId={projectFilter.selectedId} /> : null}
       {route.name === 'chats' ? (
-        <ChatsPage selectedProjectId={projectFilter.selectedId} onSelectProject={projectFilter.selectProject} />
+        <ChatsPage
+          selectedProjectId={projectFilter.selectedId}
+          onSelectProject={projectFilter.selectProject}
+          sessionId={route.sessionId}
+        />
       ) : null}
       {route.name === 'agents' ? <AgentsPage /> : null}
       {route.name === 'projects' ? <ProjectsPage onProjectsChanged={projectFilter.refresh} /> : null}

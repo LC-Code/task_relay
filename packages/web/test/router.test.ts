@@ -31,6 +31,14 @@ describe('parseRoute', () => {
     expect(parseRoute('#/notifications/x')).toEqual({ name: 'notfound' });
   });
 
+  it('会话页带选中会话参数（#/chats/:id）', () => {
+    expect(parseRoute('#/chats')).toEqual({ name: 'chats', sessionId: null });
+    expect(parseRoute('#/chats/12')).toEqual({ name: 'chats', sessionId: 12 });
+    expect(parseRoute('#/chats/abc')).toEqual({ name: 'notfound' });
+    expect(parseRoute('#/chats/1/x')).toEqual({ name: 'notfound' });
+    expect(parseRoute('#/chats/9999999999')).toEqual({ name: 'notfound' });
+  });
+
   it('移动端「我的」页（App 壳 Tab 路由）', () => {
     expect(parseRoute('#/more')).toEqual({ name: 'more' });
     expect(parseRoute('#/more/x')).toEqual({ name: 'notfound' });
