@@ -1872,21 +1872,17 @@ input[type='radio'] {
 
 /* ---------- 任务详情 ---------- */
 
-/* 阅读体验重构：1000~1439px 单栏限宽 1080；≥1440px 撤限宽铺满 app-main（双栏见 .detail-columns） */
+/* T-67 布局改版：撤 1000~1439px 1080px 限宽，桌面任意窗口宽度铺满 app-main；
+   可读性由气泡自身限宽（.message-thread .msg-*）保证，不再靠页面级限宽。
+   骨架锁高：固定头部（标题栏/属性行/链条行）+ 内容区，页面级滚动消失（≥1440px）。 */
 .task-detail {
-  max-width: 1080px;
-  margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 16px;
-}
-@media (min-width: 1440px) {
-  .task-detail {
-    max-width: none;
-  }
+  gap: 12px;
 }
 
-/* 双栏：≥1440px 主栏弹性 + 右栏固定 340px sticky（随滚动常驻）；窄于 1440 单栏堆叠 */
+/* 双栏：≥1440px 骨架锁高——page-body 停止页面级滚动，两列各自内部滚动
+   （主栏消息区内滚+输入钉底，右栏时间线/信息卡/画廊列内滚）；窄于 1440 单栏随页滚。 */
 .detail-columns {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1906,33 +1902,85 @@ input[type='radio'] {
   gap: 16px;
 }
 @media (min-width: 1440px) {
+  .task-detail .page-body {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden; /* 页面级滚动收口：滚动下沉到消息区/右栏 */
+  }
   .detail-columns {
+    flex: 1 1 auto;
+    min-height: 0;
     grid-template-columns: minmax(0, 1fr) 340px;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+  }
+  .detail-main {
+    min-height: 0;
   }
   .detail-aside {
-    position: sticky;
-    top: 20px;
-    max-height: calc(100vh - 40px);
+    position: static;
+    max-height: none;
+    min-height: 0;
     overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
     padding-right: 2px;
   }
 }
 
+/* 固定头部（flex:none，随内容自适应高度）：标题栏 → 属性行 → 链条行 */
 .detail-header {
-  flex: none; /* 页面三段式：页头信息带固定，谱系/双栏/对话流在内容区滚 */
+  flex: none;
 }
-.detail-header h1 {
+
+/* 标题栏：返回看板（桌面+移动统一）+ 编号/标题（单行省略）+ 状态徽标 + 动作组；
+   窄屏 flex-wrap 动作组自然换行，不再隐藏入口 */
+.detail-titlebar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.detail-titlebar .detail-back {
+  flex: none;
+  width: 34px;
+  min-height: 34px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  background: var(--panel);
+}
+.detail-titlebar .detail-back .ic-chevron-down {
+  transform: rotate(90deg); /* ‹ 返回方向 */
+}
+.detail-title {
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   gap: 8px;
   align-items: baseline;
+  margin: 0;
+  font-size: 18px;
 }
-
+.detail-title-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.detail-titlebar .status-badge,
+.detail-titlebar .archived-badge {
+  flex: none;
+}
 .detail-meta {
   display: flex;
   gap: 12px;
   flex-wrap: wrap;
   color: var(--muted);
-  margin: 8px 0;
+  margin: 8px 0 0;
   align-items: center;
 }
 .meta-item {
@@ -1943,6 +1991,82 @@ input[type='radio'] {
   font-size: 12px;
   color: var(--accent);
   border-color: var(--border);
+}
+
+/* 链条行：折叠谱系带 + 动作图例同线（固定头部合计 ≤3 行）；谱系展开时独占整行、图例退到下一行 */
+.detail-chainrow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.detail-chainrow .detail-actions-hint {
+  flex: 1 1 200px;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap; /* 单行省略，全文见 title 提示 */
+}
+/* 折叠谱系带 = 无卡面一行（固定头部轻量化）；展开态保留卡面并整行铺满 */
+.detail-chainrow .task-chain-collapsed {
+  background: none;
+  border: none;
+  padding: 0;
+  flex: none;
+  max-width: 100%;
+}
+.detail-chainrow .task-chain-expanded {
+  flex: 1 1 100%;
+}
+.chain-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.chain-head h3 {
+  margin: 0;
+}
+.chain-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.chain-toggle .ic-chevron-down {
+  transition: transform 0.15s ease;
+}
+.task-chain-expanded .chain-toggle .ic-chevron-down {
+  transform: rotate(180deg);
+}
+.chain-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.chain-summary-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.chain-summary .task-pid {
+  font-size: 12px;
+}
+.chain-summary-current {
+  color: var(--accent);
+  font-weight: 600;
+}
+.chain-summary-more {
+  flex: none;
+  color: var(--muted);
 }
 
 .status-badge {
@@ -2089,6 +2213,9 @@ input[type='radio'] {
 .detail-actions {
   display: flex;
   gap: 8px;
+  flex: none;
+  flex-wrap: wrap;
+  margin-left: auto; /* 标题栏内右贴边 */
 }
 
 .message-thread {
@@ -2105,6 +2232,47 @@ input[type='radio'] {
   background: transparent;
   border: none;
   padding: 0;
+  /* T-67：消息区内部滚动、输入框钉底——线程吃满对话卡剩余高度（<1440px 对话卡自身定高，
+       ≥1440px 骨架锁高链路 flex 传递），新消息滚在区内、composer 恒在卡底可见 */
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+/* 对话卡纵向分段：标题/说明/统计行固定，消息区 flex 吃满，输入框（或终止态提示）钉底。
+   <1440px 单栏随页滚形态：卡高锚定视口剩余高度（≈ 头部高度），输入框不随消息增长下压出屏 */
+.task-conversation {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: calc(100dvh - 220px);
+  min-height: 420px;
+}
+.task-conversation > h3 {
+  margin-bottom: 0;
+}
+.task-conversation .composer {
+  flex: none;
+  margin-top: 0;
+  max-width: 980px; /* 铺满宽度后输入区限宽（与 Agent 气泡同量级） */
+}
+@media (min-width: 1440px) {
+  /* 骨架锁高链路：page-body(锁) → columns(1fr) → main(flex) → 本卡 flex 吃满列高 */
+  .task-conversation {
+    height: auto;
+    min-height: 0;
+    flex: 1 1 auto;
+  }
+}
+
+/* 铺满 app-main 后的气泡可读性限宽：超宽主栏下不再无限拉长（与旧 1080px 页宽同量级） */
+.task-conversation .msg-user {
+  max-width: min(78%, 860px);
+}
+.task-conversation .msg-agent {
+  max-width: min(92%, 960px);
 }
 
 .msg {
@@ -3083,12 +3251,11 @@ section[aria-label='审计日志'] {
     padding: 0 10px;
   }
 
-  /* 任务详情：标题/操作按钮允许换行；气泡加宽；参数说明单列 */
-  .detail-header h1 {
-    flex-wrap: wrap;
-  }
-  .detail-actions {
-    flex-wrap: wrap;
+  /* 任务详情（T-67 标题栏改版）：标题单行省略（不再换行铺多行），动作组在标题栏内自然换行；
+     对话卡锚高上调（移动端头部换行更高），气泡加宽；参数说明单列 */
+  .task-conversation {
+    height: calc(100dvh - 260px);
+    min-height: 360px;
   }
   .msg {
     max-width: 92%;

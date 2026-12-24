@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { TaskDetailPage } from '../../src/pages/TaskDetailPage';
@@ -34,6 +34,28 @@ function renderDetail(taskOver: Partial<ReturnType<typeof task>>, over: { messag
 describe('TaskDetailPage 阅读体验重构（双栏/属性行/里程碑）', () => {
   beforeEach(() => {
     localStorage.clear();
+  });
+
+  it('标题栏（T-67）：返回看板常驻 + 编号/标题 + 状态徽标 + 动作组同栏，点击返回看板', async () => {
+    const user = userEvent.setup();
+    window.location.hash = '';
+    renderDetail({ status: 'running', title: '标题栏改版验证' });
+    await screen.findByTestId('detail-columns');
+    const bar = screen.getByTestId('task-detail').querySelector('.detail-titlebar') as HTMLElement;
+    expect(bar).not.toBeNull();
+    // 返回看板入口（桌面+移动统一，不再仅移动端渲染）
+    const back = within(bar).getByTestId('detail-back');
+    expect(back.getAttribute('aria-label')).toBe('返回任务看板');
+    // 编号 + 标题 + 状态徽标 + 动作组收进标题栏
+    const title = within(bar).getByTestId('detail-title');
+    expect(within(title).getByText('T-1')).toBeTruthy();
+    expect(within(title).getByText('标题栏改版验证')).toBeTruthy();
+    expect(within(bar).getByTestId('task-status')).toHaveTextContent('执行中');
+    expect(within(bar).getByTestId('followup-task')).toBeTruthy();
+    // 钉死无历史分支（goBack 依 history.length 分流）：落 fallback → 返回任务看板
+    vi.spyOn(window.history, 'length', 'get').mockReturnValue(1);
+    await user.click(back);
+    expect(window.location.hash).toBe('#/board');
   });
 
   it('双栏结构：主栏 = 单一对话流（首条任务消息 → … → 末条结果消息），右栏含里程碑/信息卡/附件', async () => {

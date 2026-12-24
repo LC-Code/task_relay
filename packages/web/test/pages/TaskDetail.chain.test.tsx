@@ -56,9 +56,58 @@ const linearChain = (): TaskChainNode[] => [
 ];
 
 describe('TaskDetailPage 任务链条（前置任务追溯）', () => {
-  it('渲染任务链条区：节点含编号/标题/状态标签，状态色区分，当前任务标「当前」', async () => {
+  /** T-67 布局改版：链条在固定头部默认折叠为一行摘要，先展开再见完整谱系带。
+   *  展开/收起是两棵不同元素树（React 卸载重建 section），点击后须重新查询。 */
+  async function expandChain(): Promise<HTMLElement> {
+    const user = userEvent.setup();
+    await screen.findByRole('region', { name: /任务链条/ });
+    await user.click(screen.getByTestId('chain-toggle'));
+    return screen.getByRole('region', { name: /任务链条/ });
+  }
+
+  it('折叠态（默认）：一行谱系摘要（pid → pid · +N 后续），当前任务强调；不含完整节点/标题', async () => {
     renderDetail(linearChain());
     const section = await screen.findByRole('region', { name: /任务链条/ });
+    const summary = within(section).getByTestId('chain-summary');
+    expect(within(summary).getByText('T-1')).toBeTruthy();
+    expect(within(summary).getByText('T-2')).toBeTruthy();
+    expect(within(summary).getByText('T-3')).toBeTruthy();
+    // 当前任务（T-2）强调色标记
+    expect(within(summary).getByText('T-2').className).toContain('chain-summary-current');
+    // 折叠态不渲染完整谱系带与标题/状态徽章
+    expect(within(section).queryByTestId('chain-band')).toBeNull();
+    expect(within(section).queryByText('源任务')).toBeNull();
+  });
+
+  it('折叠态摘要超限收敛：>4 节点收进「+N 后续」，展开后完整可见', async () => {
+    const user = userEvent.setup();
+    renderDetail([
+      chainNode({ public_id: 'T-1', title: '一', status: 'done' }),
+      chainNode({ public_id: 'T-2', title: '二', status: 'done', followup_of: 'T-1' }),
+      chainNode({ public_id: 'T-3', title: '三', status: 'done', followup_of: 'T-2' }),
+      chainNode({ public_id: 'T-4', title: '四', status: 'done', followup_of: 'T-3' }),
+      chainNode({ public_id: 'T-5', title: '五', status: 'running', followup_of: 'T-4' }),
+      chainNode({ public_id: 'T-6', title: '六', status: 'pending', followup_of: 'T-5' }),
+    ]);
+    const section = await screen.findByRole('region', { name: /任务链条/ });
+    const summary = within(section).getByTestId('chain-summary');
+    expect(within(summary).getByText('T-4')).toBeTruthy();
+    expect(within(summary).queryByText('T-5')).toBeNull();
+    expect(within(summary).getByText('+2 后续')).toBeTruthy();
+    // 展开后 6 个节点完整可见，再点收起回到折叠摘要（section 重建 → 重新查询）
+    await user.click(screen.getByTestId('chain-toggle'));
+    const expanded = screen.getByRole('region', { name: /任务链条/ });
+    expect(within(expanded).getByTestId('chain-band')).toBeTruthy();
+    expect(within(expanded).getByTestId('chain-node-T-6')).toBeTruthy();
+    await user.click(within(expanded).getByTestId('chain-toggle'));
+    const collapsedAgain = screen.getByRole('region', { name: /任务链条/ });
+    expect(within(collapsedAgain).queryByTestId('chain-band')).toBeNull();
+    expect(within(collapsedAgain).getByTestId('chain-summary')).toBeTruthy();
+  });
+
+  it('展开态：节点含编号/标题/状态标签，状态色区分，当前任务标「当前」', async () => {
+    renderDetail(linearChain());
+    const section = await expandChain();
     expect(within(section).getByText('T-1')).toBeTruthy();
     expect(within(section).getByText('T-2')).toBeTruthy();
     expect(within(section).getByText('T-3')).toBeTruthy();
@@ -80,7 +129,7 @@ describe('TaskDetailPage 任务链条（前置任务追溯）', () => {
   it('点击非当前节点 → hash 导航到该任务详情', async () => {
     const user = userEvent.setup();
     renderDetail(linearChain());
-    const section = await screen.findByRole('region', { name: /任务链条/ });
+    const section = await expandChain();
     await user.click(within(section).getByTestId('chain-node-T-1'));
     expect(window.location.hash).toBe('#/task/T-1');
   });
@@ -94,7 +143,7 @@ describe('TaskDetailPage 任务链条（前置任务追溯）', () => {
       ],
       'T-1',
     );
-    const section = await screen.findByRole('region', { name: /任务链条/ });
+    const section = await expandChain();
     expect(within(section).getByText('接续 B')).toBeTruthy();
     expect(within(section).getByText('接续 C')).toBeTruthy();
     expect(within(section).getByText('失败').className).toContain('status-failed');

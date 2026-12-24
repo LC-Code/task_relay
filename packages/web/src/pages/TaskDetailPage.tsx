@@ -4,11 +4,9 @@ import { canCancel, isTerminal, nextStatuses, type TaskStatus } from '@taskrelay
 import { ApiError } from '../api/client';
 import { PRIORITY_LABELS, STATUS_LABELS } from '../constants';
 import { formatDateTime, formatDuration, parseDbTimestamp } from '../format';
-import { useIsMobile } from '../hooks/useIsMobile';
-import { navigate } from '../router';
+import { goBack, navigate } from '../router';
 import { useAuth } from '../state/auth';
 import { ArtifactsGallery, isInlineArtifact } from '../components/ArtifactsGallery';
-import { BackButton } from '../components/mobile/BackButton';
 import { CancelTaskDialog, ROLLBACK_ELIGIBLE_STATUSES } from '../components/CancelTaskDialog';
 import { EditTaskDialog } from '../components/EditTaskDialog';
 import { TaskConversation } from '../components/TaskConversation';
@@ -65,15 +63,16 @@ export interface TaskDetailPageProps {
 }
 
 /**
- * 任务详情（全对话化）：页头信息带（标题/动作/属性行）+ 横向谱系带 + 双栏布局——
- * 左主栏 = 单一对话流（首条任务消息(描述+参考图) → question 选项答复/实时进度/消息/效果图 →
- * 末条结果消息(result_summary/error/diff/commits)）；右栏 sticky = 里程碑时间线 + 信息卡 + 产物画廊。
- * 原「任务内容」「成果」独立区块已收敛为对话流首尾消息；cancel/requeue/followup + WS 实时刷新/重连校准。
+ * 任务详情（全对话化 · T-67 布局改版）：固定头部（标题栏[返回看板+编号/标题+状态+动作] →
+ * 属性行 → 谱系链条折叠带[与动作图例同线]）+ 双栏内容区——左主栏 = 单一对话流
+ * （消息区内部滚动、输入框钉底；首条任务消息(描述+参考图) → question 选项答复/实时进度/
+ * 消息/效果图 → 末条结果消息）；右栏 = 里程碑时间线 + 信息卡 + 产物画廊（列内独立滚动）。
+ * ≥1440px 骨架锁高（页面级滚动消失，两列各自内滚）；窄屏单栏随页滚、对话卡定高内滚。
+ * cancel/requeue/followup + WS 实时刷新/重连校准。
  */
 export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement {
   const { client } = useAuth();
   const store = useWsStore();
-  const isMobile = useIsMobile();
   const [detail, setDetail] = useState<TaskDetail | null>(null);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -244,11 +243,24 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
   return (
     <div className="task-detail page" data-testid="task-detail">
       <header className="detail-header">
-        {isMobile ? <BackButton fallback="#/board" testid="detail-back" label="返回" /> : null}
-        <h1>
-          <span className="task-pid">{task.public_id}</span> {task.title}
-        </h1>
-        <div className="detail-meta">
+        {/* 标题栏（桌面+移动统一）：返回看板 + 编号/标题（单行省略）+ 状态徽标 + 动作组 */}
+        <div className="detail-titlebar">
+          <button
+            type="button"
+            className="detail-back"
+            data-testid="detail-back"
+            aria-label="返回任务看板"
+            title="返回任务看板（优先回上一页，深链回落看板）"
+            onClick={() => goBack('#/board')}
+          >
+            <Icon name="chevron-down" />
+          </button>
+          <h1 className="detail-title" data-testid="detail-title">
+            <span className="task-pid">{task.public_id}</span>
+            <span className="detail-title-text" title={task.title}>
+              {task.title}
+            </span>
+          </h1>
           <span className={`status-badge status-${task.status}`} data-testid="task-status">
             {STATUS_LABELS[task.status]}
           </span>
@@ -257,6 +269,59 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
               已归档
             </span>
           ) : null}
+          <div className="detail-actions">
+            {task.status === 'pending' ? (
+              <button type="button" data-testid="edit-task" onClick={() => setEditOpen(true)}>
+                <Icon name="square-pen" />
+                编辑任务
+              </button>
+            ) : null}
+            {canCancel(task.status) ? (
+              <button type="button" data-testid="cancel-task" onClick={() => void handleCancel(false)}>
+                <Icon name="ban" />
+                取消任务
+              </button>
+            ) : null}
+            {ROLLBACK_ELIGIBLE_STATUSES.includes(task.status) && task.agent_id !== null ? (
+              /* §9 取消并回滚独立入口（tp- 契约：主按钮钉死即时普通取消）；running/waiting_confirm 专属。
+                 agent 无 caps 时对话框内提示「版本过旧」并降级普通取消。 */
+              <button
+                type="button"
+                data-testid="cancel-rollback-task"
+                title="取消任务并回滚其更改（工作区恢复执行前基线，已推送提交 revert）"
+                onClick={() => setCancelOpen(true)}
+              >
+                <Icon name="undo-2" />
+                取消并回滚
+              </button>
+            ) : null}
+            {canRequeue ? (
+              <button type="button" data-testid="requeue-task" onClick={() => void handleRequeue()}>
+                <Icon name="rotate-ccw" />
+                重新排队
+              </button>
+            ) : null}
+            {terminal && !task.archived_at ? (
+              <button type="button" data-testid="archive-task" onClick={() => void handleArchive()}>
+                <Icon name="archive" />
+                归档任务
+              </button>
+            ) : null}
+            {task.archived_at ? (
+              <button type="button" data-testid="unarchive-task" onClick={() => void handleUnarchive()}>
+                <Icon name="archive-restore" />
+                取消归档
+              </button>
+            ) : null}
+            <button type="button" data-testid="followup-task" onClick={() => setFollowupOpen(true)}>
+              <Icon name="git-branch" />
+              接续任务
+            </button>
+          </div>
+        </div>
+
+        {/* 属性行：优先级/项目/Agent/接续自/创建→完成（耗时） */}
+        <div className="detail-meta">
           <span className="meta-item">优先级：{PRIORITY_LABELS[task.priority]}</span>
           <span className="meta-item">项目：{projectName}</span>
           {agentName ? <span className="meta-item">Agent：{agentName}</span> : null}
@@ -279,64 +344,20 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
             </span>
           ) : null}
         </div>
-        <div className="detail-actions">
-          {task.status === 'pending' ? (
-            <button type="button" data-testid="edit-task" onClick={() => setEditOpen(true)}>
-              <Icon name="square-pen" />
-              编辑任务
-            </button>
-          ) : null}
-          {canCancel(task.status) ? (
-            <button type="button" data-testid="cancel-task" onClick={() => void handleCancel(false)}>
-              <Icon name="ban" />
-              取消任务
-            </button>
-          ) : null}
-          {ROLLBACK_ELIGIBLE_STATUSES.includes(task.status) && task.agent_id !== null ? (
-            /* §9 取消并回滚独立入口（tp- 契约：主按钮钉死即时普通取消）；running/waiting_confirm 专属。
-               agent 无 caps 时对话框内提示「版本过旧」并降级普通取消。 */
-            <button
-              type="button"
-              data-testid="cancel-rollback-task"
-              title="取消任务并回滚其更改（工作区恢复执行前基线，已推送提交 revert）"
-              onClick={() => setCancelOpen(true)}
-            >
-              <Icon name="undo-2" />
-              取消并回滚
-            </button>
-          ) : null}
-          {canRequeue ? (
-            <button type="button" data-testid="requeue-task" onClick={() => void handleRequeue()}>
-              <Icon name="rotate-ccw" />
-              重新排队
-            </button>
-          ) : null}
-          {terminal && !task.archived_at ? (
-            <button type="button" data-testid="archive-task" onClick={() => void handleArchive()}>
-              <Icon name="archive" />
-              归档任务
-            </button>
-          ) : null}
-          {task.archived_at ? (
-            <button type="button" data-testid="unarchive-task" onClick={() => void handleUnarchive()}>
-              <Icon name="archive-restore" />
-              取消归档
-            </button>
-          ) : null}
-          <button type="button" data-testid="followup-task" onClick={() => setFollowupOpen(true)}>
-            <Icon name="git-branch" />
-            接续任务
-          </button>
+
+        {/* 链条行：折叠谱系带 + 动作图例同线（固定头部合计 ≤3 行：标题栏/属性行/本行）；
+            无谱系时 TaskChain 不渲染、图例独占整行 */}
+        <div className="detail-chainrow">
+          {/* 任务链条（前置任务追溯）：followup_of 谱系；旧版响应缺 chain 字段时容错为空 */}
+          <TaskChain chain={detail.chain ?? []} currentPublicId={task.public_id} collapsible />
+          {/* 动作图例（T-40）：解释当前可见动作按钮的含义 */}
+          <p className="field-hint detail-actions-hint" data-testid="detail-actions-hint" title={actionHints.join('；')}>
+            {actionHints.join('；')}
+          </p>
         </div>
-        {/* 动作图例（T-40）：解释当前可见动作按钮的含义 */}
-        <p className="field-hint detail-actions-hint" data-testid="detail-actions-hint">
-          {actionHints.join('；')}
-        </p>
       </header>
 
       <div className="page-body">
-      {/* 任务链条（前置任务追溯）：followup_of 谱系；旧版响应缺 chain 字段时容错为空 */}
-      <TaskChain chain={detail.chain ?? []} currentPublicId={task.public_id} />
 
       {error ? (
         <p role="alert" data-testid="detail-error" className="form-error">
@@ -344,9 +365,9 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
         </p>
       ) : null}
 
-      {/* 双栏布局（≥1440px）：左主栏 = 单一对话流（首条任务消息 → 过程 → 末条结果消息，
-          原「任务内容」「成果」区块已消息化）；右栏 sticky = 里程碑时间线 + 信息卡 + 文档产物
-          gallery。<1440px 单栏堆叠（CSS 断点控制）。 */}
+      {/* 双栏布局（≥1440px，骨架锁高）：左主栏 = 单一对话流（首条任务消息 → 过程 → 末条结果消息，
+          消息区内部滚动、输入框钉底；原「任务内容」「成果」区块已消息化）；右栏 = 里程碑时间线 +
+          信息卡 + 文档产物 gallery（列内独立滚动）。<1440px 单栏随页滚、对话卡定高内滚（CSS 断点控制）。 */}
       <div className="detail-columns" data-testid="detail-columns">
         <div className="detail-main">
           <TaskConversation
