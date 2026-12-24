@@ -95,8 +95,9 @@ cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web
   （覆盖率达标）+ 行为变更类任务经一次性 hub E2E 验证；**不再要求每任务构建 all-in-one 镜像部署**。
   测试一律用轻量形态、不依赖 all-in-one：vitest（hub `app.inject` + 临时 SQLite / web jsdom）、一次性
   hub 进程（随机端口 + 假 CLI + 真 git fixture，脚本在 `~/taskrelay-verify/`）、无头浏览器截图。
-- **all-in-one 部署时机 = 发版节点**：发版时批量部署（发版仍必须 all-in-one 单容器形态，禁用两容器
-  compose 栈代替；生产服务器同形态）；任务明确要求部署验证或发版类任务仍即时部署。步骤：
+- **部署分工（2026-12-24 起，用户决定）**：**发版 = 服务器端一键发版**（生产：标签先行 +
+  `deploy/server-release.sh`，见下条）；**本地 WSL 8082 all-in-one 仅作开发测试实例，不再随发版同步**
+  （本地镜像允许落后生产）。本地开发测试形态构建/运行步骤：
   `docker build -f deploy/Dockerfile.allinone --build-arg BUILD_SHA=$(git rev-parse --short HEAD) -t taskrelay-allinone:latest .`（仓库根目录）→
   `docker rm -f taskrelay`（如存在）→ `docker run -d --name taskrelay --restart unless-stopped
   -p 127.0.0.1:8082:8082 -e HUB_JWT_SECRET="$(grep '^HUB_JWT_SECRET=' deploy/.env | cut -d= -f2)"
