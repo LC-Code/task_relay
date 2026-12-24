@@ -437,31 +437,30 @@ export function AgentChatPanel({
       ) : null}
 
       <form className="chat-input-row" onSubmit={onSubmit} data-testid="chat-form" noValidate>
-        {pendingImages.length > 0 ? (
-          <div className="img-strip" data-testid="chat-pending-images">
-            {pendingImages.map((im, i) => (
-              <span key={im.id} className="img-item">
-                {im.previewUrl ? <img src={im.previewUrl} alt={im.filename} /> : <span className="img-fallback">{im.filename}</span>}
-                <button type="button" aria-label={`移除 ${im.filename}`} data-testid={`chat-pending-remove-${i}`} onClick={() => removePendingImage(i)}>
-                  <Icon name="x" size={12} />
-                </button>
-              </span>
-            ))}
-          </div>
-        ) : null}
-        <textarea
-          data-testid="chat-input"
-          aria-label="聊天内容"
-          value={input}
-          rows={3}
-          maxLength={CHAT_TEXT_MAX}
-          placeholder={closed ? '会话已结束（已由其创建任务）' : pending ? '等待 Agent 回复…' : '输入你的问题或补充（Enter 发送，Shift+Enter 换行）'}
-          disabled={closed || sending}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={onKeyDown}
-          onPaste={onPaste}
-        />
-        <div className="chat-input-actions">
+        {/* 相册添加格形态：缩略图格 + 虚线占位格同排（占位格即图片入口，替代原独立图片按钮；
+            上限/关闭/上传中禁用逻辑沿用原图片按钮）；发送按钮移入输入框同行右侧 */}
+        <div className="img-tiles" data-testid="chat-pending-images">
+          {pendingImages.map((im, i) => (
+            <span key={im.id} className="img-tile">
+              {im.previewUrl ? <img src={im.previewUrl} alt={im.filename} /> : <span className="img-fallback">{im.filename}</span>}
+              <button type="button" aria-label={`移除 ${im.filename}`} data-testid={`chat-pending-remove-${i}`} onClick={() => removePendingImage(i)}>
+                <Icon name="x" size={12} />
+              </button>
+            </span>
+          ))}
+          <button
+            type="button"
+            className="img-add-tile"
+            data-testid="chat-image-pick"
+            disabled={closed || uploading || pendingImages.length >= CHAT_IMAGE_MAX_PER_MSG}
+            aria-label="发送图片"
+            title={`发送图片或 Ctrl+V 粘贴截图（每条 ≤${CHAT_IMAGE_MAX_PER_MSG} 张、单张 ≤5MB）`}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Icon name={uploading ? 'clock' : 'image-plus'} size={20} />
+            <span>{uploading ? '上传中…' : '图片'}</span>
+            <span className="img-add-hint">点击或 Ctrl+V</span>
+          </button>
           <input
             ref={fileInputRef}
             data-testid="chat-image-input"
@@ -471,18 +470,20 @@ export function AgentChatPanel({
             hidden
             onChange={onFilePicked}
           />
-          <button
-            type="button"
-            className="chat-image-btn"
-            data-testid="chat-image-pick"
-            disabled={closed || uploading || pendingImages.length >= CHAT_IMAGE_MAX_PER_MSG}
-            aria-label="发送图片"
-            title={`发送图片或 Ctrl+V 粘贴截图（每条 ≤${CHAT_IMAGE_MAX_PER_MSG} 张、单张 ≤5MB）`}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            <Icon name={uploading ? 'clock' : 'image-plus'} />
-            {uploading ? '上传中…' : '图片'}
-          </button>
+        </div>
+        <div className="chat-send-line">
+          <textarea
+            data-testid="chat-input"
+            aria-label="聊天内容"
+            value={input}
+            rows={3}
+            maxLength={CHAT_TEXT_MAX}
+            placeholder={closed ? '会话已结束（已由其创建任务）' : pending ? '等待 Agent 回复…' : '输入你的问题或补充（Enter 发送，Shift+Enter 换行）'}
+            disabled={closed || sending}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={onKeyDown}
+            onPaste={onPaste}
+          />
           <button type="submit" data-testid="chat-send" disabled={!canSubmit}>
             <Icon name="send" />
             {sending ? '发送中…' : '发送'}

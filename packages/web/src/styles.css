@@ -1591,16 +1591,15 @@ input[type='radio'] {
 }
 
 /* 输入区操作行（选图 + 发送）：右对齐；选图按钮与发送按钮同族 */
-.chat-input-actions {
+/* 发送行：输入框与发送按钮同行（发送按钮随于输入框之后、底边对齐） */
+.chat-send-line {
   display: flex;
-  align-items: center;
-  justify-content: flex-end;
+  align-items: flex-end;
   gap: 8px;
 }
-.chat-image-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.chat-send-line textarea {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .chat-input-row {
@@ -1619,6 +1618,8 @@ input[type='radio'] {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex: none; /* 同行布局下不被 textarea 挤压折行 */
+  white-space: nowrap;
 }
 
 /* 对话框表单：描述标签行（标签 + 聊一聊按钮）与「从对话生成」行 */

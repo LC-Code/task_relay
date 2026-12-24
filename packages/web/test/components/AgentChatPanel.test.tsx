@@ -269,7 +269,8 @@ describe('AgentChatPanel 图片收发', () => {
     // 待发送缩略图（本地 objectURL 预览）
     expect(screen.getByTestId('chat-pending-images').querySelector('img')).toBeInTheDocument();
     await user.click(screen.getByTestId('chat-pending-remove-0'));
-    await waitFor(() => expect(screen.queryByTestId('chat-pending-images')).toBeNull());
+    // 占位格行常驻：移除最后一张缩略图后容器仍在、缩略图格归零（UI 改相册添加格形态）
+    await waitFor(() => expect(screen.getByTestId('chat-pending-images').querySelectorAll('.img-tile')).toHaveLength(0));
     expect(URL.revokeObjectURL).toHaveBeenCalled();
   });
 
@@ -297,7 +298,8 @@ describe('AgentChatPanel 图片收发', () => {
     // 发送后待发送队列清空，气泡缩略图上屏（fetch blob → objectURL）
     await waitFor(() => expect(screen.getByTestId('chat-thumb-201')).toBeInTheDocument());
     expect(screen.getByTestId('chat-thumb-202')).toBeInTheDocument();
-    await waitFor(() => expect(screen.queryByTestId('chat-pending-images')).toBeNull());
+    // 占位格行常驻：发送后队列清空 = 缩略图格归零（容器仍在）
+    await waitFor(() => expect(screen.getByTestId('chat-pending-images').querySelectorAll('.img-tile')).toHaveLength(0));
     await user.click(screen.getByTestId('chat-thumb-201'));
     expect(screen.getByTestId('chat-image-lightbox')).toBeInTheDocument();
     expect(screen.getByTestId('chat-image-lightbox-counter')).toHaveTextContent('1 / 2');
@@ -358,7 +360,7 @@ describe('AgentChatPanel 图片收发', () => {
     await user.upload(screen.getByTestId('chat-image-input'), big);
     await waitFor(() => expect(screen.getByTestId('chat-send-error')).toHaveTextContent('不能超过 5MB'));
     expect(calls.filter((c) => c.path === '/api/uploads')).toHaveLength(0);
-    expect(screen.queryByTestId('chat-pending-images')).toBeNull();
+    expect(screen.getByTestId('chat-pending-images').querySelectorAll('.img-tile')).toHaveLength(0);
   });
 
   it('每条 ≤3 张：一次选 4 张 → 仅前 3 张入队 + image_cap 提示；满 3 张后选图按钮禁用', async () => {
@@ -430,7 +432,7 @@ describe('AgentChatPanel Ctrl+V 粘贴图片', () => {
     expect(event.defaultPrevented).toBe(false);
     await new Promise((r) => setTimeout(r, 30));
     expect(calls.filter((c) => c.path === '/api/uploads')).toHaveLength(0);
-    expect(screen.queryByTestId('chat-pending-images')).toBeNull();
+    expect(screen.getByTestId('chat-pending-images').querySelectorAll('.img-tile')).toHaveLength(0);
   });
 
   it('粘贴超限大图 → 客户端拦截（image_too_large），不发上传请求', async () => {
