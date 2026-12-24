@@ -195,3 +195,44 @@ describe('commitAndPush', () => {
     rmSync(remote, { recursive: true, force: true });
   });
 });
+
+describe('仓库自身 .gitignore 已忽略 .taskrelay/（回归：git 2.34 对点名被忽略路径的 pathspec 报错退出 1）', () => {
+  beforeEach(() => {
+    writeFileSync(join(dir, '.gitignore'), '.taskrelay/\n');
+    mkdirSync(join(dir, '.taskrelay', 'screenshots'), { recursive: true });
+    writeFileSync(join(dir, '.taskrelay', 'screenshots', 'ui.png'), 'fake-png-bytes');
+    git(dir, 'add', '.gitignore');
+    git(dir, 'commit', '-m', 'ignore .taskrelay');
+  });
+
+  it('树干净（执行器已提交）时：add 不再失败，存量提交被推送，且不造空提交', async () => {
+    // Arrange：执行器已把工作全部提交，只剩被忽略的 .taskrelay/ 与干净树
+    const remote = mkdtempSync(join(tmpdir(), 'tr-remote-ig-'));
+    git(remote, 'init', '--bare', '-b', 'main');
+    git(dir, 'remote', 'add', 'origin', remote);
+
+    // Act
+    const res = await commitAndPush(dir, 'taskrelay: T-63');
+
+    // Assert：推送成功、远端拿到执行器提交、本地未新增空提交
+    expect(res.ok).toBe(true);
+    expect(git(remote, 'log', '--oneline', 'main')).toContain('ignore .taskrelay');
+    expect(git(dir, 'log', '-1', '--pretty=%s').trim()).toBe('ignore .taskrelay');
+    rmSync(remote, { recursive: true, force: true });
+  });
+
+  it('快照不静默降级：captureBaseline 返回 tree 而非 null，内部工件不进成果', async () => {
+    // Arrange：基线时刻树干净（只剩被忽略的 .taskrelay/）
+    const base = await captureBaseline(dir);
+    // 执行器改动（进成果）；.taskrelay/ 为内部工件（不进成果）
+    writeFileSync(join(dir, 'executor-change.txt'), 'wip');
+
+    // Act
+    const snap = await captureChanges(dir, base);
+
+    // Assert
+    expect(base).toMatch(/^[0-9a-f]{40}$/);
+    expect(snap!.diff).toContain('executor-change.txt');
+    expect(snap!.diff).not.toContain('.taskrelay/screenshots/ui.png');
+  });
+});

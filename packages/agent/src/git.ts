@@ -43,6 +43,25 @@ async function gitSafe(cwd: string, args: string[]): Promise<string> {
 }
 
 /**
+ * 全量暂存并排除 .taskrelay/ 内部工件（architecture §5，快照与自动提交共用）。
+ * 仓库 .gitignore 已忽略 .taskrelay 时走普通 `add -A`（忽略语义天然排除）——
+ * git（如 2.34.1）对「pathspec 显式点名了被忽略路径」会报错退出 1，exclude
+ * 魔法也绕不开；仅在未忽略的仓库（外来项目）才追加 exclude pathspec 作安全网。
+ */
+async function stageAllExcludingTaskrelay(cwd: string, env?: NodeJS.ProcessEnv): Promise<void> {
+  let ignored = false;
+  try {
+    await git(cwd, ['check-ignore', '-q', '.taskrelay']); // 退出 0 = 命中忽略规则
+    ignored = true;
+  } catch {
+    ignored = false;
+  }
+  const args = ignored ? ['add', '-A', '--', '.'] : ['add', '-A', '--', '.', ':(exclude).taskrelay'];
+  if (env) await gitWithEnv(cwd, args, env);
+  else await git(cwd, args);
+}
+
+/**
  * 工作区状态 → git tree 对象 sha：临时索引（GIT_INDEX_FILE 落 .git 内，随用随删）
  * add -A + write-tree；不含 ignored 文件（.gitignore 语义），排除 .taskrelay/
  * （architecture §5 快照裁定）。非 git 目录/失败返回 null，由调用方降级。
@@ -57,7 +76,7 @@ async function worktreeTree(workdir: string): Promise<string | null> {
   const idxPath = join(gitDir, `taskrelay-snap-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`);
   const env = { ...process.env, GIT_INDEX_FILE: idxPath };
   try {
-    await gitWithEnv(workdir, ['add', '-A', '--', '.', ':(exclude).taskrelay'], env);
+    await stageAllExcludingTaskrelay(workdir, env);
     const tree = (await gitWithEnv(workdir, ['write-tree'], env)).trim();
     return tree.length > 0 ? tree : null;
   } catch {
@@ -127,8 +146,16 @@ export async function captureChanges(workdir: string, baselineTree?: string | nu
 export async function commitAndPush(workdir: string, message: string): Promise<{ ok: boolean; reason?: string; sha?: string }> {
   try {
     // 与快照裁定一致：.taskrelay/（效果图截图等内部工件）不进仓库
-    await git(workdir, ['add', '-A', '--', '.', ':(exclude).taskrelay']);
-    await git(workdir, ['commit', '-m', message]);
+    await stageAllExcludingTaskrelay(workdir);
+    try {
+      await git(workdir, ['commit', '-m', message]);
+    } catch (err) {
+      // 执行器可能已自行提交（树干净）——nothing to commit 不是失败，继续推送存量提交。
+      // 注意该提示在 git 的 stdout（退出码 1），execFile 的 message 里没有，需拼 stdout/stderr。
+      const e = err as { message?: string; stdout?: string; stderr?: string };
+      const detail = `${e.message ?? ''}\n${e.stdout ?? ''}\n${e.stderr ?? ''}`;
+      if (!detail.includes('nothing to commit')) throw err;
+    }
   } catch (err) {
     return { ok: false, reason: err instanceof Error ? err.message : String(err) };
   }
