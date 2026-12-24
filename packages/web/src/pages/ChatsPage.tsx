@@ -1,7 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement } from 'react';
+import { CHAT_TEXT_MAX } from '@taskrelay/shared';
 import { AgentChatPanel } from '../components/AgentChatPanel';
 import { Icon } from '../components/Icon';
+import { Modal } from '../components/Modal';
 import { NewTaskDialog } from '../components/NewTaskDialog';
+import { Select } from '../components/Select';
 import { ApiError } from '../api/client';
 import { chatErrorText } from '../constants';
 import { formatDateTime } from '../format';
@@ -27,6 +30,8 @@ const LIST_POLL_MS = 10_000;
  * 会话中心（T-63）：按项目浏览全部聊一聊会话——active 可继续聊（关闭对话框/刷新/换设备
  * 均可找回），closed 只读但可「从对话生成」转任务（summarize 已放宽 closed）。
  * 生命周期：显式「结束」操作 + 服务端 24h 超时回收兜底（对话框关闭不再删除会话）。
+ * 新建会话：页头「新建会话」→ 项目 + 主题表单 → 建会话并以主题作为第一条用户消息发出，
+ * 随即打开新会话（首句被拒如表单错误指引保留，重试只补发不重复建会话）。
  * 布局：左列会话列表（active 优先 + 时间倒序），右列选中会话面板（复用 AgentChatPanel，
  * key=session.id 切换重挂载）+ 操作行（active=结束 / closed=转为任务）。
  */
@@ -129,6 +134,83 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
     load();
   };
 
+  /* ---------- 新建会话（主题作为第一条消息） ---------- */
+
+  const [newOpen, setNewOpen] = useState(false);
+  const [newProjectId, setNewProjectId] = useState('');
+  const [newTopic, setNewTopic] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [newError, setNewError] = useState<string | null>(null);
+  /** 已建但首句未发出（如 Agent 离线被拒）的会话：重试只补发首句，不重复建会话；
+   *  换项目 / 关闭对话框 / 成功后清空——遗留 active 会话可在列表找回（同 T-63 生命周期语义） */
+  const createdRef = useRef<ChatSession | null>(null);
+
+  /** 打开新建表单：项目预选当前过滤（缺省首个项目），主题清空 */
+  const openNewForm = (): void => {
+    setNewProjectId(selectedProjectId !== null ? String(selectedProjectId) : projects.length > 0 ? String(projects[0].id) : '');
+    setNewTopic('');
+    setNewError(null);
+    createdRef.current = null;
+    setNewOpen(true);
+  };
+
+  const closeNewForm = (): void => {
+    createdRef.current = null;
+    setNewOpen(false);
+  };
+
+  /** 提交：建会话（createdRef 幂等一次）→ 主题作为第一条用户消息发出 → 刷新列表并打开新会话。
+   *  首句被拒（409 no_agent_online 等）→ 表单保留主题与错误指引，重试只补发消息 */
+  const submitNew = async (): Promise<void> => {
+    if (creating) return;
+    const topic = newTopic.trim();
+    if (!newProjectId || Number.isNaN(Number(newProjectId))) {
+      setNewError('请选择项目（沟通在项目仓库内进行）');
+      return;
+    }
+    if (!topic) {
+      setNewError('请填写会话主题（将作为第一条消息发给 Agent）');
+      return;
+    }
+    setCreating(true);
+    setNewError(null);
+    try {
+      let s = createdRef.current;
+      if (s === null) {
+        s = await client.createChatSession(Number(newProjectId));
+        createdRef.current = s;
+      }
+      await client.postChatMessage(s.id, topic);
+      createdRef.current = null;
+      setNewOpen(false);
+      load();
+      openSession(s.id);
+    } catch (err) {
+      setNewError(err instanceof ApiError ? chatErrorText(err.code) : '创建失败，请重试');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const onNewSubmit = (e: FormEvent<HTMLFormElement>): void => {
+    e.preventDefault();
+    void submitNew();
+  };
+
+  /** Enter 提交 / Shift+Enter 换行（与聊天面板输入框一致的手感） */
+  const onNewTopicKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      void submitNew();
+    }
+  };
+
+  /** 换项目 = 丢弃已建的会话归属（重试将另建新会话；旧会话保留 active 可在列表找回） */
+  const onNewProjectChange = (value: string): void => {
+    setNewProjectId(value);
+    createdRef.current = null;
+  };
+
   const visible = (sessions ?? []).filter((s) => selectedProjectId === null || s.project_id === selectedProjectId);
 
   // 移动端全屏对话打开期间锁定背景滚动：浮层 fixed 但 DOM 挂在页面树内，
@@ -172,39 +254,45 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
     <div className="chats-page page" data-testid="chats-page">
       <header className="board-header">
         <h1>会话</h1>
-        {isMobile ? (
-          <select
-            className="m-project-select"
-            data-testid="chats-project-select"
-            aria-label="项目筛选"
-            value={selectedProjectId ?? ''}
-            onChange={(e) => onSelectProject?.(e.target.value === '' ? null : Number(e.target.value))}
-          >
-            <option value="">全部项目</option>
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <>
-            {selectedProjectId !== null ? (
-              <span className="hint board-filter-chip" data-testid="chats-project-filter">
-                项目：{projectName(selectedProjectId)}
-              </span>
-            ) : null}
-            {sessions !== null ? (
-              <span className="hint" data-testid="chats-count">
-                {visible.filter((s) => s.status === 'active').length} 个进行中 · {visible.length} 个会话
-              </span>
-            ) : null}
-          </>
-        )}
+        <span className="chats-header-actions">
+          <button type="button" data-testid="chats-new" disabled={projects.length === 0} onClick={openNewForm}>
+            <Icon name="plus" />
+            新建会话
+          </button>
+          {isMobile ? (
+            <select
+              className="m-project-select"
+              data-testid="chats-project-select"
+              aria-label="项目筛选"
+              value={selectedProjectId ?? ''}
+              onChange={(e) => onSelectProject?.(e.target.value === '' ? null : Number(e.target.value))}
+            >
+              <option value="">全部项目</option>
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <>
+              {selectedProjectId !== null ? (
+                <span className="hint board-filter-chip" data-testid="chats-project-filter">
+                  项目：{projectName(selectedProjectId)}
+                </span>
+              ) : null}
+              {sessions !== null ? (
+                <span className="hint" data-testid="chats-count">
+                  {visible.filter((s) => s.status === 'active').length} 个进行中 · {visible.length} 个会话
+                </span>
+              ) : null}
+            </>
+          )}
+        </span>
       </header>
       <div className="page-body">
       <p className="page-desc" data-testid="chats-page-desc">
-        需求沟通会话中心：进行中的会话可随时回来继续聊（关闭新建任务对话框不会丢失）；已结束的会话只读留档，可「转为任务」把对话总结回填建任务；超 24h 无活动的会话由服务端自动结束。
+        需求沟通会话中心：点「新建会话」选项目、填主题（主题作为第一条消息开启沟通）；进行中的会话可随时回来继续聊（关闭新建任务对话框不会丢失）；已结束的会话只读留档，可「转为任务」把对话总结回填建任务；超 24h 无活动的会话由服务端自动结束。
       </p>
       {error ? (
         <p role="alert" data-testid="chats-error" className="form-error">
@@ -215,7 +303,7 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
       {sessions === null ? (
         <p className="hint">加载中…</p>
       ) : visible.length === 0 && !selected ? (
-        <p className="empty">暂无会话——在新建任务对话框点「聊一聊」开始与 Agent 沟通需求</p>
+        <p className="empty">暂无会话——点「新建会话」输入主题直接开聊，或在新建任务对话框点「聊一聊」</p>
       ) : isMobile ? (
         selected ? (
           /* 移动端全屏对话（设计稿⑤）：返回头（状态 + 结束/转为任务）+ 面板吃满；‹ 返回列表 */
@@ -310,6 +398,53 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
           onClose={() => setCreateOpen(false)}
           onCreated={handleCreated}
         />
+      ) : null}
+
+      {newOpen ? (
+        <Modal testId="chats-new-dialog" title="新建会话" onClose={closeNewForm}>
+          <form onSubmit={onNewSubmit} data-testid="chats-new-form" noValidate>
+            <label htmlFor="chats-new-project">项目</label>
+            <Select
+              selectId="chats-new-project"
+              testId="chats-new-project"
+              value={newProjectId}
+              placeholder="选择项目…"
+              disabled={creating}
+              options={projects.map((p) => ({ value: String(p.id), label: p.name }))}
+              onChange={onNewProjectChange}
+            />
+            <span className="field-hint">沟通在该项目的仓库内进行，Agent 就地澄清需求</span>
+
+            <label htmlFor="chats-new-topic">会话主题</label>
+            <textarea
+              id="chats-new-topic"
+              data-testid="chats-new-topic"
+              rows={3}
+              maxLength={CHAT_TEXT_MAX}
+              value={newTopic}
+              placeholder="想沟通的需求或问题，例如「我想给报表页加导出功能，不确定 CSV 还是 Excel」"
+              disabled={creating}
+              onChange={(e) => setNewTopic(e.target.value)}
+              onKeyDown={onNewTopicKeyDown}
+            />
+            <span className="field-hint">主题将作为第一条消息发给 Agent，开启沟通（Enter 提交，Shift+Enter 换行）</span>
+
+            {newError ? (
+              <p role="alert" className="form-error" data-testid="chats-new-error">
+                {newError}
+              </p>
+            ) : null}
+
+            <div className="form-actions">
+              <button type="button" onClick={closeNewForm} disabled={creating}>
+                取消
+              </button>
+              <button type="submit" data-testid="chats-new-submit" disabled={creating || !newProjectId}>
+                {creating ? '创建中…' : '开始沟通'}
+              </button>
+            </div>
+          </form>
+        </Modal>
       ) : null}
       </div>
     </div>

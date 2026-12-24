@@ -379,3 +379,72 @@ describe('AgentChatPanel 图片收发', () => {
     expect(screen.getByTestId('chat-image-pick')).toBeDisabled(); // 满上限
   });
 });
+
+/** 构造带图片文件的 paste 事件（jsdom 无完整 DataTransfer：clipboardData 以属性注入） */
+function pasteData(target: HTMLElement, items: Array<{ kind: string; type: string; file?: File }>): Event {
+  const event = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'clipboardData', {
+    value: {
+      items: items.map((it) => ({ kind: it.kind, type: it.type, getAsFile: () => it.file ?? null })),
+    },
+  });
+  target.dispatchEvent(event);
+  return event;
+}
+
+describe('AgentChatPanel Ctrl+V 粘贴图片', () => {
+  it('输入框粘贴截图 → 拦截默认粘贴 + POST /api/uploads 预上传 → 待发送缩略图入队（随消息发送）', async () => {
+    const user = userEvent.setup();
+    const state = { messages: [] as ChatMessage[] };
+    const calls: Array<{ method: string; path: string; body: unknown }> = [];
+    const handler = imageRoutes(state);
+    fakeApi((call) => {
+      calls.push(call as never);
+      return handler(call as never);
+    });
+    render(<AgentChatPanel session={session()} pollIntervalMs={10} onClose={() => undefined} />);
+    const file = pngFile('shot.png', 6);
+    const event = pasteData(screen.getByTestId('chat-input'), [{ kind: 'file', type: 'image/png', file }]);
+    expect(event.defaultPrevented).toBe(true); // 不把占位文本插进输入框
+    await waitFor(() => expect(calls.filter((c) => c.method === 'POST' && c.path === '/api/uploads')).toHaveLength(1));
+    await waitFor(() => expect(screen.getByTestId('chat-pending-images')).toBeInTheDocument());
+    // 粘贴入队的图随下一条消息发出（image_ids）
+    await user.type(screen.getByTestId('chat-input'), '按这张截图改');
+    await user.click(screen.getByTestId('chat-send'));
+    await waitFor(() => {
+      const post = calls.find((c) => c.method === 'POST' && c.path === '/api/chat/sessions/1/messages');
+      expect(post?.body).toEqual({ content: '按这张截图改', image_ids: [201] });
+    });
+  });
+
+  it('粘贴纯文本 → 放行默认行为，不触发上传', async () => {
+    const state = { messages: [] as ChatMessage[] };
+    const calls: Array<{ method: string; path: string }> = [];
+    const handler = imageRoutes(state);
+    fakeApi((call) => {
+      calls.push(call as never);
+      return handler(call as never);
+    });
+    render(<AgentChatPanel session={session()} pollIntervalMs={10} onClose={() => undefined} />);
+    const event = pasteData(screen.getByTestId('chat-input'), [{ kind: 'string', type: 'text/plain' }]);
+    expect(event.defaultPrevented).toBe(false);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(calls.filter((c) => c.path === '/api/uploads')).toHaveLength(0);
+    expect(screen.queryByTestId('chat-pending-images')).toBeNull();
+  });
+
+  it('粘贴超限大图 → 客户端拦截（image_too_large），不发上传请求', async () => {
+    const state = { messages: [] as ChatMessage[] };
+    const calls: Array<{ method: string; path: string }> = [];
+    const handler = imageRoutes(state);
+    fakeApi((call) => {
+      calls.push(call as never);
+      return handler(call as never);
+    });
+    render(<AgentChatPanel session={session()} pollIntervalMs={10} onClose={() => undefined} />);
+    const big = new File([new Uint8Array(5 * 1024 * 1024 + 1)], 'big.png', { type: 'image/png' });
+    pasteData(screen.getByTestId('chat-input'), [{ kind: 'file', type: 'image/png', file: big }]);
+    await waitFor(() => expect(screen.getByTestId('chat-send-error')).toHaveTextContent('不能超过 5MB'));
+    expect(calls.filter((c) => c.path === '/api/uploads')).toHaveLength(0);
+  });
+});

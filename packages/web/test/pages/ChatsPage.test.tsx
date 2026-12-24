@@ -47,6 +47,15 @@ interface State {
   detail: ChatSession;
   messages: ChatMessage[];
   deleted: number[];
+  /** 新建会话（POST /api/chat/sessions）记录的 project_id */
+  createdProjects: number[];
+  /** 首句消息（POST /:id/messages）记录的 {sessionId, content} */
+  sentFirst: Array<{ sessionId: number; content: string }>;
+  /** 首句发送被拒状态码（0/缺省 = 放行；测试中切换模拟 Agent 离线→恢复） */
+  firstMsgReject?: number;
+  /** 建会话被拒状态码 + 错误码（缺省放行） */
+  createReject?: { status: number; error: string };
+  nextSessionId?: number;
 }
 
 function harness(state: State): { calls: FakeCall[] } {
@@ -64,6 +73,27 @@ function harness(state: State): { calls: FakeCall[] } {
       state.detail = { ...state.detail, status: 'closed' };
       state.items = state.items.map((it) => (it.id === state.detail.id ? { ...it, status: 'closed' as const } : it));
       return { status: 204 };
+    }
+    if (call.method === 'POST' && call.path === '/api/chat/sessions') {
+      if (state.createReject) return { status: state.createReject.status, body: { error: state.createReject.error } };
+      state.createdProjects.push(Number((call.body as { project_id?: number }).project_id));
+      const id = state.nextSessionId ?? 50;
+      state.nextSessionId = id + 1;
+      state.detail = sess({ id });
+      state.messages = [];
+      state.items = [item({ id, preview: null }), ...state.items];
+      return { status: 201, body: { session: sess({ id }) } };
+    }
+    if (call.method === 'POST' && /^\/api\/chat\/sessions\/(\d+)\/messages$/.test(call.path)) {
+      const content = String((call.body as { content?: string }).content ?? '');
+      if (state.firstMsgReject) {
+        return { status: state.firstMsgReject, body: { error: 'no_agent_online' } };
+      }
+      const sessionId = Number(call.path.split('/')[4]);
+      state.sentFirst.push({ sessionId, content });
+      const m = msg({ id: state.messages.length + 500, role: 'user', content, status: 'pending' });
+      state.messages = [...state.messages, m];
+      return { status: 201, body: { message: m } };
     }
     return { status: 404, body: { error: 'not_found' } };
   });
@@ -90,6 +120,8 @@ describe('ChatsPage（会话中心）', () => {
       detail: sess({ id: 1 }),
       messages: [],
       deleted: [],
+      createdProjects: [],
+      sentFirst: [],
     };
     harness(state);
     await waitFor(() => expect(screen.getByTestId('chats-list')).toBeInTheDocument());
@@ -101,7 +133,7 @@ describe('ChatsPage（会话中心）', () => {
   });
 
   it('空态：无会话时引导去新建任务聊一聊', async () => {
-    harness({ items: [], detail: sess({ id: 1 }), messages: [], deleted: [] });
+    harness({ items: [], detail: sess({ id: 1 }), messages: [], deleted: [], createdProjects: [], sentFirst: [] });
     await waitFor(() => expect(screen.getByTestId('chats-count')).toHaveTextContent('0 个会话'));
     expect(screen.getByText(/暂无会话/)).toBeInTheDocument();
   });
@@ -113,6 +145,8 @@ describe('ChatsPage（会话中心）', () => {
       detail: sess({ id: 1 }),
       messages: [msg({ id: 10, role: 'user', content: '之前聊到一半' })],
       deleted: [],
+      createdProjects: [],
+      sentFirst: [],
     };
     harness(state);
     await waitFor(() => expect(screen.getByTestId('chats-item-1')).toBeInTheDocument());
@@ -131,6 +165,8 @@ describe('ChatsPage（会话中心）', () => {
       detail: sess({ id: 1 }),
       messages: [],
       deleted: [],
+      createdProjects: [],
+      sentFirst: [],
     };
     const { calls } = harness(state);
     await waitFor(() => expect(screen.getByTestId('chats-item-1')).toBeInTheDocument());
@@ -152,6 +188,8 @@ describe('ChatsPage（会话中心）', () => {
       detail: sess({ id: 3, status: 'closed' }),
       messages: [msg({ id: 20, role: 'agent', content: '方案已确认' })],
       deleted: [],
+      createdProjects: [],
+      sentFirst: [],
     };
     harness(state);
     await waitFor(() => expect(screen.getByTestId('chats-item-3')).toBeInTheDocument());
@@ -167,5 +205,127 @@ describe('ChatsPage（会话中心）', () => {
     expect(screen.getAllByText('方案已确认').length).toBeGreaterThanOrEqual(1); // 会话页面板 + 对话框注入面板
     // 项目锁定为会话项目
     expect(screen.getByLabelText('项目')).toBeDisabled();
+  });
+});
+
+describe('ChatsPage 新建会话（主题作为第一条消息）', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    window.location.hash = '';
+  });
+
+  it('「新建会话」→ 表单（项目预选）→ 填主题提交 → 建会话 + 主题作首句发出 + 打开新会话', async () => {
+    const user = userEvent.setup();
+    const state: State = {
+      items: [],
+      detail: sess({ id: 1 }),
+      messages: [],
+      deleted: [],
+      createdProjects: [],
+      sentFirst: [],
+    };
+    const { calls } = harness(state);
+    await waitFor(() => expect(screen.getByTestId('chats-new')).toBeInTheDocument());
+
+    await user.click(screen.getByTestId('chats-new'));
+    await waitFor(() => expect(screen.getByTestId('chats-new-dialog')).toBeInTheDocument());
+    // 项目预选首个项目
+    expect(screen.getByTestId('chats-new-project')).toHaveValue('1');
+
+    await user.type(screen.getByTestId('chats-new-topic'), '我想给报表页加导出功能');
+    await user.click(screen.getByTestId('chats-new-submit'));
+
+    await waitFor(() => expect(state.createdProjects).toEqual([1]));
+    await waitFor(() => expect(state.sentFirst).toEqual([{ sessionId: 50, content: '我想给报表页加导出功能' }]));
+    // 请求体：建会话带 project_id、消息带主题
+    expect(calls.find((c) => c.method === 'POST' && c.path === '/api/chat/sessions')?.body).toEqual({ project_id: 1 });
+    // 对话框关闭 + 新会话打开（面板渲染 + URL 直达）
+    await waitFor(() => expect(screen.queryByTestId('chats-new-dialog')).toBeNull());
+    await waitFor(() => expect(screen.getByTestId('chat-panel')).toBeInTheDocument());
+    expect(window.location.hash).toBe('#/chats/50');
+    // 首句在面板消息区可见（pending 态）
+    await waitFor(() => expect(screen.getByTestId('chat-msg-user')).toHaveTextContent('我想给报表页加导出功能'));
+  });
+
+  it('校验：主题为空提交 → 错误提示，不发任何请求；Enter 提交 / Shift+Enter 换行', async () => {
+    const user = userEvent.setup();
+    const state: State = {
+      items: [],
+      detail: sess({ id: 1 }),
+      messages: [],
+      deleted: [],
+      createdProjects: [],
+      sentFirst: [],
+    };
+    harness(state);
+    await waitFor(() => expect(screen.getByTestId('chats-new')).toBeInTheDocument());
+    await user.click(screen.getByTestId('chats-new'));
+
+    await user.click(screen.getByTestId('chats-new-submit'));
+    await waitFor(() => expect(screen.getByTestId('chats-new-error')).toHaveTextContent('请填写会话主题'));
+    expect(state.createdProjects).toHaveLength(0);
+
+    // Enter 触发提交（换行不触发）
+    await user.type(screen.getByTestId('chats-new-topic'), '主题A{Shift>}{Enter}{/Shift}补充');
+    expect(state.sentFirst).toHaveLength(0);
+    await user.type(screen.getByTestId('chats-new-topic'), '{Enter}');
+    await waitFor(() => expect(state.sentFirst).toEqual([{ sessionId: 50, content: '主题A\n补充' }]));
+  });
+
+  it('首句被拒（409 no_agent_online）→ 中文指引 + 表单保留；重试不重复建会话、只补发消息', async () => {
+    const user = userEvent.setup();
+    const state: State = {
+      items: [],
+      detail: sess({ id: 1 }),
+      messages: [],
+      deleted: [],
+      createdProjects: [],
+      sentFirst: [],
+      firstMsgReject: 409,
+    };
+    harness(state);
+    await waitFor(() => expect(screen.getByTestId('chats-new')).toBeInTheDocument());
+    await user.click(screen.getByTestId('chats-new'));
+    await user.type(screen.getByTestId('chats-new-topic'), '聊聊导出方案');
+    await user.click(screen.getByTestId('chats-new-submit'));
+
+    // 会话已建、首句被拒 → 错误指引可见、表单保留（主题不丢）
+    await waitFor(() => expect(state.createdProjects).toEqual([1]));
+    await waitFor(() => expect(screen.getByTestId('chats-new-error')).toHaveTextContent('当前项目暂无在线 Agent'));
+    expect(screen.getByTestId('chats-new-dialog')).toBeInTheDocument();
+    expect(screen.getByTestId('chats-new-topic')).toHaveValue('聊聊导出方案');
+
+    // Agent 恢复在线 → 重试：不再 POST /api/chat/sessions，只补发首句
+    state.firstMsgReject = undefined;
+    await user.click(screen.getByTestId('chats-new-submit'));
+    await waitFor(() => expect(state.sentFirst).toEqual([{ sessionId: 50, content: '聊聊导出方案' }]));
+    expect(state.createdProjects).toHaveLength(1);
+    await waitFor(() => expect(screen.queryByTestId('chats-new-dialog')).toBeNull());
+    await waitFor(() => expect(screen.getByTestId('chat-panel')).toBeInTheDocument());
+  });
+
+  it('建会话被拒（429 chat_session_cap）→ 错误指引；取消关闭表单不残留', async () => {
+    const user = userEvent.setup();
+    const state: State = {
+      items: [],
+      detail: sess({ id: 1 }),
+      messages: [],
+      deleted: [],
+      createdProjects: [],
+      sentFirst: [],
+      createReject: { status: 429, error: 'chat_session_cap' },
+    };
+    const { calls } = harness(state);
+    await waitFor(() => expect(screen.getByTestId('chats-new')).toBeInTheDocument());
+    await user.click(screen.getByTestId('chats-new'));
+    await user.type(screen.getByTestId('chats-new-topic'), '新主题');
+    await user.click(screen.getByTestId('chats-new-submit'));
+    await waitFor(() => expect(screen.getByTestId('chats-new-error')).toHaveTextContent('活跃沟通会话过多'));
+    expect(calls.filter((c) => c.method === 'POST' && c.path === '/api/chat/sessions')).toHaveLength(1);
+    // 首句未发（会话都没建起来）
+    expect(state.sentFirst).toHaveLength(0);
+
+    await user.click(screen.getByTestId('chats-new-dialog-close'));
+    await waitFor(() => expect(screen.queryByTestId('chats-new-dialog')).toBeNull());
   });
 });

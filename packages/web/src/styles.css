@@ -1594,6 +1594,23 @@ input[type='radio'] {
 
 /* ---------- 会话中心（T-63）：左列列表 + 右列选中会话面板 ---------- */
 
+/* 页头操作区：新建会话按钮 + 项目筛选/统计同行（窄屏可换行） */
+.chats-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.chats-header-actions [data-testid='chats-new'] {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--accent);
+  border-color: #0ea5e966;
+}
+
 .chats-layout {
   display: grid;
   grid-template-columns: 340px minmax(0, 1fr);

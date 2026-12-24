@@ -42,11 +42,15 @@ interface HarnessOpts {
 interface HarnessState {
   summarizeCalls: number;
   taskBody: Record<string, unknown> | null;
+  /** 新建会话（POST /api/chat/sessions）记录 */
+  createdProjects: number[];
+  /** 首句消息（POST /:id/messages）记录 */
+  sentFirst: Array<{ sessionId: number; content: string }>;
 }
 
 function harness(opts: HarnessOpts = {}): { calls: FakeCall[]; state: HarnessState } {
   const detail = opts.detail ?? sess({ id: 11 });
-  const state: HarnessState = { summarizeCalls: 0, taskBody: null };
+  const state: HarnessState = { summarizeCalls: 0, taskBody: null, createdProjects: [], sentFirst: [] };
   const { calls } = fakeApi((call) => {
     if (call.method === 'GET' && call.path === '/api/auth/me') {
       return { body: { id: 1, email: 'a@tp.test', name: 'a', role: 'user', status: 'active', created_at: '2026-12-01 00:00:00' } };
@@ -64,6 +68,14 @@ function harness(opts: HarnessOpts = {}): { calls: FakeCall[]; state: HarnessSta
     if (call.method === 'POST' && call.path === '/api/tasks') {
       state.taskBody = call.body as Record<string, unknown>;
       return { status: 201, body: { task: task({ public_id: 'T-99' }) } };
+    }
+    if (call.method === 'POST' && call.path === '/api/chat/sessions') {
+      state.createdProjects.push(Number((call.body as { project_id?: number }).project_id));
+      return { status: 201, body: { session: sess({ id: 50 }) } };
+    }
+    if (call.method === 'POST' && /^\/api\/chat\/sessions\/\d+\/messages$/.test(call.path)) {
+      state.sentFirst.push({ sessionId: Number(call.path.split('/')[4]), content: String((call.body as { content?: string }).content ?? '') });
+      return { status: 201, body: { message: msg({ id: 60, role: 'user', content: 'topic', status: 'pending' }) } };
     }
     if (call.method === 'GET' && call.path === '/api/projects') return { body: { projects: [project({ id: 1, name: 'proj-a' })] } };
     return { status: 404, body: { error: 'not_found' } };
@@ -124,6 +136,25 @@ describe('ChatsPage 移动端（列表 ↔ 全屏对话）', () => {
     await userEvent.setup().click(screen.getByTestId('chats-item-12'));
     await screen.findByTestId('chats-mobile-detail');
     expect(screen.getByTestId('chats-to-task')).toBeInTheDocument();
+  });
+
+  it('页头「新建会话」→ 项目 + 主题表单 → 创建并以主题作首句 → 直接进全屏对话（URL 直达）', async () => {
+    const user = userEvent.setup();
+    const { state } = harness();
+    await screen.findByTestId('chats-list');
+
+    await user.click(screen.getByTestId('chats-new'));
+    await screen.findByTestId('chats-new-dialog');
+    // 项目预选首个项目；主题 Enter 提交
+    expect(screen.getByTestId('chats-new-project')).toHaveValue('1');
+    await user.type(screen.getByTestId('chats-new-topic'), '移动端开聊主题{Enter}');
+
+    await waitFor(() => expect(state.createdProjects).toEqual([1]));
+    await waitFor(() => expect(state.sentFirst).toEqual([{ sessionId: 50, content: '移动端开聊主题' }]));
+    // 创建成功 → 全屏对话打开（列表隐藏）+ URL 同步
+    await screen.findByTestId('chats-mobile-detail');
+    expect(screen.queryByTestId('chats-list')).toBeNull();
+    expect(window.location.hash).toBe('#/chats/50');
   });
 
   it('转为任务（closed 注入）：挂载自动总结 + 项目锁定 + 提交携带 chat_session_id + 会话转已结束', async () => {

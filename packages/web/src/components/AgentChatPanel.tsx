@@ -3,6 +3,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type ClipboardEvent,
   type FormEvent,
   type KeyboardEvent,
   type ReactElement,
@@ -303,6 +304,24 @@ export function AgentChatPanel({
     if (files.length > 0) void pickImages(files);
   };
 
+  /** Ctrl+V 粘贴截图：剪贴板含图片文件 → 拦截默认粘贴（防占位文本插进输入框）走统一
+   *  选图上传管线（类型/大小/条数校验同源）；纯文本粘贴不动（默认行为自然落回 textarea） */
+  const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>): void => {
+    if (sess.status === 'closed') return;
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const files: File[] = [];
+    for (const item of Array.from(items)) {
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length === 0) return;
+    e.preventDefault();
+    void pickImages(files);
+  };
+
   const removePendingImage = (index: number): void => {
     setPendingImages((prev) => {
       const target = prev[index];
@@ -338,7 +357,7 @@ export function AgentChatPanel({
 
       <div className="chat-messages" data-testid="chat-messages" ref={scrollRef}>
         {visible.length === 0 ? (
-          <p className="hint chat-empty">说说你的大致想法，例如「我想给报表页加导出功能，不确定 CSV 还是 Excel 合适」，Agent 会帮你澄清需求、确认方案；也可点「图片」发送截图辅助说明</p>
+          <p className="hint chat-empty">说说你的大致想法，例如「我想给报表页加导出功能，不确定 CSV 还是 Excel 合适」，Agent 会帮你澄清需求、确认方案；也可点「图片」或 Ctrl+V 粘贴截图辅助说明</p>
         ) : (
           visible.map((m) => (
             <div key={m.id} className={`chat-msg chat-msg-${m.role}`} data-testid={`chat-msg-${m.role}`}>
@@ -440,6 +459,7 @@ export function AgentChatPanel({
           disabled={closed || sending}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={onKeyDown}
+          onPaste={onPaste}
         />
         <div className="chat-input-actions">
           <input
@@ -457,7 +477,7 @@ export function AgentChatPanel({
             data-testid="chat-image-pick"
             disabled={closed || uploading || pendingImages.length >= CHAT_IMAGE_MAX_PER_MSG}
             aria-label="发送图片"
-            title={`发送图片（每条 ≤${CHAT_IMAGE_MAX_PER_MSG} 张、单张 ≤5MB）`}
+            title={`发送图片或 Ctrl+V 粘贴截图（每条 ≤${CHAT_IMAGE_MAX_PER_MSG} 张、单张 ≤5MB）`}
             onClick={() => fileInputRef.current?.click()}
           >
             <Icon name={uploading ? 'clock' : 'image-plus'} />

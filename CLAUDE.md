@@ -69,12 +69,14 @@ cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web
   （active 随时在 `#/chats` 会话页找回续聊）；结束 = 会话页显式 DELETE + 服务端 24h 懒回收兜底
   （创建与列表读取两路径）；新建任务点聊一聊**恢复**同项目 active 会话（显式「新开沟通」保留）；
   closed 只读但 `POST …/summarize` **放行**（会话页「转为任务」：NewTaskDialog `initialChatSession`
-  注入 + 总结回填）；列表 API `GET /api/chat/sessions?project_id=&status=`（preview/message_count
-  聚合）。**独立聊天线程**（T-54）：聊天不取 per-workdir 锁、与任务
+  注入 + 总结回填）；会话页页头「新建会话」= 项目+主题表单 → 建会话并以主题作第一条消息发出
+  （首句被拒表单保留幂等重试，createdRef 不重复建会话）；列表 API
+  `GET /api/chat/sessions?project_id=&status=`（preview/message_count 聚合）。**独立聊天线程**（T-54）：聊天不取 per-workdir 锁、与任务
   并发，安全兜底 = 只读硬约束 `CHAT_DISALLOWED_TOOLS`（deny 写类/委派类，bypass 下仍生效）。
   **图片收发**：消息带 `image_ids`（≤3 张/条、单张 ≤5MB，uploads 表引用）→ `chat_messages.attachments_json`
   + `chat_assign.images?` 元数据（不内联 base64）；agent 经 `GET /api/agent/uploads/:id` 下载到仓库外
-  临时目录供 Read（回合末清理），web 经 `GET /api/uploads/:id`（JWT）显示缩略图/灯箱；Agent 可用
+  临时目录供 Read（回合末清理），web 经 `GET /api/uploads/:id`（JWT）显示缩略图/灯箱；web 输入框
+  支持选图与 **Ctrl+V 粘贴截图**（同一 pickImages 上传管线，校验同源）；Agent 可用
   svg 围栏代码块回复线框图（web 渲染为 data-URI `<img>`，DOM 零 svg 节点）；「从对话生成」建任务时
   会话图片**完整转存**为任务 screenshot 附件。机制详解见 `docs/client-connection.md` §1.8。
 - **升级通道与取消回滚**（二期）：`agents.caps_json/upgrade_state/upgrade_state_json` 列 + 帧

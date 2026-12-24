@@ -193,6 +193,22 @@
       （390×844）+ 桌面（1440×900）截图验收 7 张（对话关闭跳转/全屏会话/返回列表/回填锁定/提交后
       会话关闭/桌面列表选中/桌面 aside 完好）
 
+## 会话中心新建会话 + 聊天图片 Ctrl+V 粘贴（2026-12-24；T-65 交付）
+- [x] 会话页页头新增「新建会话」入口（桌面/移动端同按钮，窄屏可换行）：Modal 表单 =
+      项目（Select 预选当前过滤项目，缺省首个）+ 会话主题（textarea，Enter 提交/Shift+Enter 换行，
+      上限 CHAT_TEXT_MAX）；提交 = 建会话（POST /api/chat/sessions）→ 主题作为第一条用户消息发出
+      （POST /:id/messages）→ 刷新列表并直接打开新会话（移动端进全屏、URL `#/chats/:id` 直达）
+- [x] 首句失败幂等重试：409 no_agent_online 等被拒时表单保留主题 + chatErrorText 中文指引，
+      createdRef 记住已建会话——重试只补发消息不重复建会话；换项目/关闭表单/成功后清空
+      （遗留 active 会话可在列表找回，同 T-63 生命周期语义）；空主题/无项目客户端校验不发请求
+- [x] AgentChatPanel 输入框支持 Ctrl+V 粘贴截图：clipboardData.items 图片文件 → 拦截默认粘贴
+      （防占位文本入框）走统一 pickImages 上传管线（类型/≤5MB/≤3 张校验同源，随消息 image_ids 发送）；
+      纯文本粘贴放行默认行为；选图按钮 title 与空态/字段提示同步「可粘贴」文案
+- [x] 仅 packages/web；全量测试绿（624 用例），覆盖率 94/83/92/94；一次性 hub（8091）+ 静态代理
+      （8090）+ 假 agent（WS 反连 hello/chat_reply）+ playwright 截图验收 8 张：桌面列表/表单/
+      创建后会话（主题首句→Agent 回复）/粘贴入队/带图发送（气泡缩略图+看图回复）、移动端列表/
+      表单/全屏会话
+
 ## 里程碑验收
 - M1（P0-P1）：Hub 启动；主表/对账全分支/守卫/IDOR(body 引用)/审计/DST 测试全绿
 - M2（P2）：真机 Agent 跑通 SDK 任务（ASK 答复恢复/abort 取消/sandbox 硬门/洁净检查/降级切换）
