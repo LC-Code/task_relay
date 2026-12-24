@@ -1217,6 +1217,11 @@ input[type='radio'] {
   width: 100%;
   max-width: 760px;
 }
+/* 模态内表单字段铺满面板：覆盖全局 form max-width:560——收起沟通的单面板形态
+   与并排形态同根因的死空带（面板 760 vs 表单 560），开启/收起两态饱满度一致 */
+.modal-panel form {
+  max-width: none;
+}
 
 .modal-header {
   display: flex;
