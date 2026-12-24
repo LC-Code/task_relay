@@ -1614,7 +1614,8 @@ input[type='radio'] {
   min-height: 64px;
 }
 .chat-input-row button[type='submit'] {
-  align-self: flex-end;
+  /* 不设 align-self：旧纵排布局遗留的 flex-end 会压过容器 align-items:center，
+     使按钮始终底边贴齐（垂直居中失效）；居中交给 .chat-send-line 容器 */
   display: inline-flex;
   align-items: center;
   gap: 8px;
