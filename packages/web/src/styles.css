@@ -1240,43 +1240,50 @@ input[type='radio'] {
 /* ---------- 需求沟通聊天（新建任务对话框侧栏 AgentChatPanel） ---------- */
 
 /* 主面板与沟通面板并排：表单左、沟通右（窄屏经媒体查询纵排）。
-   并排形态统一视口高度（backdrop 上下内边距各 48px）：两栏等高、永不超视口，
-   backdrop 不再滚动；表单内容超高时内部滚动、操作按钮吸底；沟通面板始终可见
-   （统一高度后粘性不再必要，已移除 sticky） */
+   高度基准 = 表单内容高：沟通列绝对定位填满行高、不参与行高计算（不会反向撑高表单），
+   两栏恒等高；行以视口封顶（backdrop 上下内边距各 48px），表单超高时内部滚动。
+   宽度 = 两栏等分（各 (100%-16)/2，行上限 1536 → 宽屏各 760），宽屏同胖、窄屏随视口收 */
 .modal-with-aside {
+  position: relative;
   display: flex;
   align-items: stretch;
   gap: 16px;
   width: 100%;
-  max-width: 1216px; /* 表单 600 + 沟通 600 + 间隙 16 */
-  height: calc(100vh - 96px);
+  max-width: 1536px;
+  height: auto;
+  max-height: calc(100vh - 96px);
 }
 .modal-with-aside .modal-panel {
-  flex: 1 1 auto;
+  flex: 0 0 auto;
+  width: calc((100% - 16px) / 2);
   min-width: 0;
-  max-width: 600px; /* 收窄贴合表单：消除面板 760 vs 全局 form max-width:560 的死空带 */
   display: flex;
   flex-direction: column;
 }
-/* 表单区 = 滚动容器：flex 吃剩余高度、超高内部滚动；max-width:none 让字段铺满面板 */
+/* 表单区 = 滚动容器（仅行被视口封顶时真滚动）：flex 吃剩余高度；max-width:none 让字段铺满面板 */
 .modal-with-aside .modal-panel > form {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   max-width: none;
 }
-/* 内容短时操作按钮吸底（auto margin 吸收剩余空间；内容长时 auto=0 正常滚动） */
+/* 内容长被封顶时操作按钮仍随内容流（auto margin 无剩余空间即 0）；短内容时贴合行底 */
 .modal-with-aside .form-actions {
   margin-top: auto;
   padding-top: 8px;
 }
+/* 沟通列 = 绝对定位填满行高：与表单同宽（Markdown 可读性）、等高且不对行高产生贡献 */
 .modal-aside {
-  flex: 0 0 600px; /* 与表单面板同宽：Agent Markdown 回复在 600 宽下可读（380 过窄、代码块/表格挤行） */
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: calc((100% - 16px) / 2);
   min-width: 0;
   display: flex;
   flex-direction: column;
 }
-/* 沟通面板吃满侧栏高度（侧栏 = 统一视口高度），消息区 flex 吃剩余空间 */
+/* 沟通面板吃满侧栏高度，消息区 flex 吃剩余空间、内部滚动 */
 .modal-aside .chat-panel {
   flex: 1 1 auto;
   min-height: 0;
@@ -1575,13 +1582,15 @@ input[type='radio'] {
 @media (max-width: 1000px) {
   .modal-with-aside {
     flex-direction: column;
-    height: auto; /* 纵排退化：统一视口高度仅适用并排形态 */
+    gap: 16px;
+    height: auto; /* 纵排退化：视口封顶/等分宽仅适用并排形态 */
+    max-height: none;
   }
   .modal-with-aside .modal-panel {
-    max-width: none; /* 纵排时表单全宽，不继承并排形态的 600 收窄上限 */
+    width: auto; /* 纵排时表单全宽，不继承并排等分宽 */
   }
   .modal-aside {
-    flex: none;
+    position: static; /* 纵排回归文档流、垫在表单下方 */
     width: 100%;
   }
   .chat-panel {
