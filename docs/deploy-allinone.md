@@ -21,6 +21,9 @@
 ## 2. 构建与推送（发布机）
 
 前置：发布机 docker `daemon.json` 的 `insecure-registries` 含 `47.94.48.220:5000`（WSL 已配置）。
+基镜像走镜像源：本网络直连 Docker Hub 会黑洞（2026-12-24 实测 build 卡 55 分钟无进展、0.4% CPU），
+与 §8 Caddy 同因——先 `docker pull docker.1ms.run/library/node:24-bookworm-slim` 再
+`docker tag … node:24-bookworm-slim`，本地有镜像后 BuildKit 不再拉取，构建内 apt/npm 均可达。
 
 **Agent 版本 bump 纪律（docs/agent-upgrade.md §3，发版必守）**：凡本次发版改动
 `packages/agent` 或 `packages/shared` 代码，必须 bump `packages/agent/package.json` 版本（semver，
