@@ -192,7 +192,7 @@ export function BoardPage({ selectedProjectId = null }: BoardPageProps): ReactEl
   );
 
   return (
-    <div className="board-page" data-testid="board">
+    <div className="board-page page" data-testid="board">
       <header className="board-header">
         <h1>看板</h1>
         {selectedProjectId !== null && projects ? (
@@ -205,6 +205,7 @@ export function BoardPage({ selectedProjectId = null }: BoardPageProps): ReactEl
           新建任务
         </button>
       </header>
+      <div className="page-body">
       {/* 页面级模块说明（T-40）：看板结构与数据读法，帮陌生用户上手 */}
       <p className="page-desc" data-testid="board-page-desc">
         看板按任务生命周期组织：每条横带是一个状态泳道（自上而下：待认领 → 执行中 → 待确认 → 交付 → 终止），
@@ -302,6 +303,7 @@ export function BoardPage({ selectedProjectId = null }: BoardPageProps): ReactEl
           onConfirm={(rollback) => void handleCancelConfirm(cancelTarget, rollback)}
         />
       ) : null}
+      </div>
     </div>
   );
 }

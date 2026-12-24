@@ -68,7 +68,7 @@ export function ArchivePage({ selectedProjectId = null }: ArchivePageProps): Rea
   );
 
   return (
-    <div className="archive-page" data-testid="archive-page">
+    <div className="archive-page page" data-testid="archive-page">
       <header className="board-header">
         <h1>归档</h1>
         {selectedProjectId !== null ? (
@@ -82,6 +82,7 @@ export function ArchivePage({ selectedProjectId = null }: ArchivePageProps): Rea
           </span>
         ) : null}
       </header>
+      <div className="page-body">
       {/* 页面级模块说明（T-40） */}
       <p className="page-desc" data-testid="archive-page-desc">
         归档区收纳已手动归档的终态任务（已完成/失败/已取消）留档，不再占用看板；「重新放入看板」即按原状态恢复回板，可继续接续或复核。
@@ -116,6 +117,7 @@ export function ArchivePage({ selectedProjectId = null }: ArchivePageProps): Rea
           ))}
         </ul>
       )}
+      </div>
     </div>
   );
 }

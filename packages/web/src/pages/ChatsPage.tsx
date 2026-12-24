@@ -108,7 +108,7 @@ export function ChatsPage({ selectedProjectId = null }: ChatsPageProps): ReactEl
   const visible = (sessions ?? []).filter((s) => selectedProjectId === null || s.project_id === selectedProjectId);
 
   return (
-    <div className="chats-page" data-testid="chats-page">
+    <div className="chats-page page" data-testid="chats-page">
       <header className="board-header">
         <h1>会话</h1>
         {selectedProjectId !== null ? (
@@ -122,6 +122,7 @@ export function ChatsPage({ selectedProjectId = null }: ChatsPageProps): ReactEl
           </span>
         ) : null}
       </header>
+      <div className="page-body">
       <p className="page-desc" data-testid="chats-page-desc">
         需求沟通会话中心：进行中的会话可随时回来继续聊（关闭新建任务对话框不会丢失）；已结束的会话只读留档，可「转为任务」把对话总结回填建任务；超 24h 无活动的会话由服务端自动结束。
       </p>
@@ -210,6 +211,7 @@ export function ChatsPage({ selectedProjectId = null }: ChatsPageProps): ReactEl
           onCreated={handleCreated}
         />
       ) : null}
+      </div>
     </div>
   );
 }

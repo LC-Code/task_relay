@@ -238,7 +238,7 @@ export function AgentsPage(): ReactElement {
   };
 
   return (
-    <div className="agents-page" data-testid="agents-page">
+    <div className="agents-page page" data-testid="agents-page">
       <div className="board-header">
         <h1>Agents</h1>
         <button type="button" data-testid="agent-create-open" onClick={() => setCreateOpen(true)}>
@@ -246,6 +246,7 @@ export function AgentsPage(): ReactElement {
           创建 Agent
         </button>
       </div>
+      <div className="page-body">
       {/* 页面级模块说明（T-40）：Agent 语义 + 列表关键列读法 */}
       <p className="page-desc" data-testid="agents-page-desc">
         Agent = 目标机上的常驻执行进程（无头运行 Claude Code）。创建后按下方接入指导安装到目标机，状态变「在线」即可派发任务；
@@ -577,6 +578,7 @@ export function AgentsPage(): ReactElement {
           </div>
         </Modal>
       ) : null}
+      </div>
     </div>
   );
 }

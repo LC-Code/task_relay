@@ -206,7 +206,7 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
 
   if (!detail || !task) {
     return (
-      <div className="task-detail" data-testid="task-detail">
+      <div className="task-detail page" data-testid="task-detail">
         {error ? (
           <p role="alert" data-testid="detail-error" className="form-error">
             {error}
@@ -239,7 +239,7 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
   actionHints.push('接续：以本任务上下文新建后续任务');
 
   return (
-    <div className="task-detail" data-testid="task-detail">
+    <div className="task-detail page" data-testid="task-detail">
       <header className="detail-header">
         <h1>
           <span className="task-pid">{task.public_id}</span> {task.title}
@@ -330,6 +330,7 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
         </p>
       </header>
 
+      <div className="page-body">
       {/* 任务链条（前置任务追溯）：followup_of 谱系；旧版响应缺 chain 字段时容错为空 */}
       <TaskChain chain={detail.chain ?? []} currentPublicId={task.public_id} />
 
@@ -406,6 +407,7 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
           onConfirm={(rollback) => void handleCancel(rollback)}
         />
       ) : null}
+      </div>
     </div>
   );
 }

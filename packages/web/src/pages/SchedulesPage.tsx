@@ -138,7 +138,7 @@ export function SchedulesPage(): ReactElement {
   };
 
   return (
-    <div className="schedules-page" data-testid="schedules-page">
+    <div className="schedules-page page" data-testid="schedules-page">
       <div className="board-header">
         <h1>调度</h1>
         <button type="button" data-testid="schedule-create-open" onClick={openCreate}>
@@ -146,6 +146,7 @@ export function SchedulesPage(): ReactElement {
           新建调度
         </button>
       </div>
+      <div className="page-body">
       {/* 页面级模块说明（T-40） */}
       <p className="page-desc" data-testid="schedules-page-desc">
         调度按 cron 时间表自动创建任务并派发给指定 Agent（或进入待认领泳道等待认领），适合每日构建、周期巡检等重复性任务。
@@ -257,6 +258,7 @@ export function SchedulesPage(): ReactElement {
           ))}
         </tbody>
       </table>
+      </div>
     </div>
   );
 }

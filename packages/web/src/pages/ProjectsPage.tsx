@@ -118,7 +118,7 @@ export function ProjectsPage({ onProjectsChanged }: ProjectsPageProps): ReactEle
   };
 
   return (
-    <div className="projects-page" data-testid="projects-page">
+    <div className="projects-page page" data-testid="projects-page">
       <div className="board-header">
         <h1>项目</h1>
         <button type="button" data-testid="project-create-open" onClick={openCreate}>
@@ -126,6 +126,7 @@ export function ProjectsPage({ onProjectsChanged }: ProjectsPageProps): ReactEle
           创建项目
         </button>
       </div>
+      <div className="page-body">
       {/* 页面级模块说明（T-40） */}
       <p className="page-desc" data-testid="projects-page-desc">
         项目 = 目标机上的一个代码仓库 + 基线分支。任务都在所属项目的仓库目录内执行；看板分类板与侧栏项目过滤也按项目组织。
@@ -226,6 +227,7 @@ export function ProjectsPage({ onProjectsChanged }: ProjectsPageProps): ReactEle
           </div>
         </Modal>
       ) : null}
+      </div>
     </div>
   );
 }

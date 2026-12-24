@@ -44,6 +44,17 @@ const NAV_ITEMS: NavItem[] = [
 
 const ADMIN_ITEM: NavItem = { key: 'admin', href: '#/admin', label: '管理', testid: 'nav-admin', icon: AdminIcon };
 
+/** 项目区折叠状态持久化键（'1' 折叠 / '0' 展开；缺省展开） */
+const PROJECTS_COLLAPSED_KEY = 'taskrelay.sidenav.projectsCollapsed';
+
+function readProjectsCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(PROJECTS_COLLAPSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 /**
  * 全局侧边导航三段结构（T-39）：
  * 上＝品牌 + 页面菜单（含通知入口/未读角标）；中＝用户所属项目过滤区；
@@ -64,7 +75,22 @@ export function SideNav({
   const items = user.role === 'admin' ? [...NAV_ITEMS, ADMIN_ITEM] : NAV_ITEMS;
   const initial = (user.name || user.email).charAt(0).toUpperCase();
   const [panelOpen, setPanelOpen] = useState(false);
+  const [projectsCollapsed, setProjectsCollapsed] = useState(readProjectsCollapsed);
   const showAllSelected = (selectedProjectId ?? null) === null;
+  const selectedProject = projects?.find((p) => p.id === (selectedProjectId ?? null));
+
+  /** 折叠/展开项目组并记住上次状态（localStorage） */
+  const toggleProjects = (): void => {
+    setProjectsCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(PROJECTS_COLLAPSED_KEY, next ? '1' : '0');
+      } catch {
+        /* 私隐模式等场景下静默降级：本次会话内仍可折叠 */
+      }
+      return next;
+    });
+  };
 
   return (
     <aside className="sidenav" data-testid="sidenav" aria-label="主导航">
@@ -97,38 +123,59 @@ export function SideNav({
       </nav>
 
       <div className="sidenav-projects" data-testid="sidenav-projects" aria-label="项目过滤">
-        <div className="sidenav-section-label">项目</div>
-        {projects === null || projects === undefined ? (
-          <p className="hint sidenav-projects-hint">加载项目…</p>
-        ) : (
-          <>
-            <button
-              type="button"
-              data-testid="project-filter-all"
-              className={showAllSelected ? 'sidenav-project active' : 'sidenav-project'}
-              aria-pressed={showAllSelected}
-              onClick={() => onSelectProject?.(null)}
-            >
-              <span className="project-dot project-dot-all" aria-hidden="true" />
-              <span className="sidenav-project-name">全部项目</span>
-            </button>
-            {projects.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                data-testid={`project-filter-${p.id}`}
-                className={selectedProjectId === p.id ? 'sidenav-project active' : 'sidenav-project'}
-                aria-pressed={selectedProjectId === p.id}
-                title={p.name}
-                onClick={() => onSelectProject?.(p.id)}
-              >
-                <span className="project-dot" style={{ background: p.color }} aria-hidden="true" />
-                <span className="sidenav-project-name">{p.name}</span>
-              </button>
-            ))}
-            {projects.length === 0 ? <p className="hint sidenav-projects-hint">暂无项目</p> : null}
-          </>
-        )}
+        <button
+          type="button"
+          className="sidenav-projects-toggle"
+          data-testid="sidenav-projects-toggle"
+          aria-expanded={!projectsCollapsed}
+          aria-controls="sidenav-projects-list"
+          onClick={toggleProjects}
+        >
+          <Icon name="chevron-down" size={12} />
+          <span className="sidenav-section-label sidenav-projects-toggle-text">项目</span>
+          {projectsCollapsed ? (
+            <span className="sidenav-projects-current" data-testid="sidenav-projects-current">
+              · {selectedProject ? selectedProject.name : '全部'}
+            </span>
+          ) : projects && projects.length > 0 ? (
+            <span className="sidenav-projects-count">{projects.length}</span>
+          ) : null}
+        </button>
+        {!projectsCollapsed ? (
+          <div className="sidenav-projects-list" id="sidenav-projects-list" role="group" aria-label="项目列表">
+            {projects === null || projects === undefined ? (
+              <p className="hint sidenav-projects-hint">加载项目…</p>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  data-testid="project-filter-all"
+                  className={showAllSelected ? 'sidenav-project active' : 'sidenav-project'}
+                  aria-pressed={showAllSelected}
+                  onClick={() => onSelectProject?.(null)}
+                >
+                  <span className="project-dot project-dot-all" aria-hidden="true" />
+                  <span className="sidenav-project-name">全部项目</span>
+                </button>
+                {projects.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    data-testid={`project-filter-${p.id}`}
+                    className={selectedProjectId === p.id ? 'sidenav-project group-child active' : 'sidenav-project group-child'}
+                    aria-pressed={selectedProjectId === p.id}
+                    title={p.name}
+                    onClick={() => onSelectProject?.(p.id)}
+                  >
+                    <span className="project-dot" style={{ background: p.color }} aria-hidden="true" />
+                    <span className="sidenav-project-name">{p.name}</span>
+                  </button>
+                ))}
+                {projects.length === 0 ? <p className="hint sidenav-projects-hint">暂无项目</p> : null}
+              </>
+            )}
+          </div>
+        ) : null}
       </div>
 
       <div className="sidenav-foot">

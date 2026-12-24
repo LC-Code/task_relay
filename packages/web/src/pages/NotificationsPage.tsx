@@ -19,7 +19,7 @@ export interface NotificationsPageProps {
 export function NotificationsPage({ center }: NotificationsPageProps): ReactElement {
   const { items, unreadCount, error } = center;
   return (
-    <div className="notifications-page" data-testid="notifications-page">
+    <div className="notifications-page page" data-testid="notifications-page">
       <header className="board-header">
         <h1>系统通知</h1>
         {items !== null ? (
@@ -32,6 +32,7 @@ export function NotificationsPage({ center }: NotificationsPageProps): ReactElem
           全部已读
         </button>
       </header>
+      <div className="page-body">
       {/* 页面级模块说明（T-40） */}
       <p className="page-desc" data-testid="notifications-page-desc">
         通知中心汇总任务关键事件：任务完成（可查看结果）、任务失败（含错误信息）、任务待确认（Agent 在等你答复）。
@@ -63,6 +64,7 @@ export function NotificationsPage({ center }: NotificationsPageProps): ReactElem
           ))}
         </ul>
       )}
+      </div>
     </div>
   );
 }

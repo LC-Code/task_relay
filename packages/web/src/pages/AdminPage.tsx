@@ -90,12 +90,15 @@ export function AdminPage(): ReactElement {
   };
 
   return (
-    <div className="admin-page" data-testid="admin-page">
-      <h1>管理员工具</h1>
-      {/* 页面级模块说明（T-40） */}
-      <p className="page-desc" data-testid="admin-page-desc">
-        管理员工具仅管理员可见：审批新用户注册、管理角色与密码，并查看平台关键操作的审计日志。
-      </p>
+    <div className="admin-page page" data-testid="admin-page">
+      <header className="page-head">
+        <h1>管理员工具</h1>
+        {/* 页面级模块说明（T-40） */}
+        <p className="page-desc" data-testid="admin-page-desc">
+          管理员工具仅管理员可见：审批新用户注册、管理角色与密码，并查看平台关键操作的审计日志。
+        </p>
+      </header>
+      <div className="page-body">
       {actionError ? (
         <p role="alert" className="form-error">
           {actionError}
@@ -232,6 +235,7 @@ export function AdminPage(): ReactElement {
           </form>
         </Modal>
       ) : null}
+      </div>
     </div>
   );
 }

@@ -394,8 +394,10 @@ input[type='radio'] {
 
 /* ---------- 布局/导航 ---------- */
 
+/* 骨架锁高：视口即应用边界，页面滚动关进各页内容区（页面三段式：标题固定 + 内容独立滚 + 可选底区） */
 .app-shell {
-  min-height: 100vh;
+  height: 100vh;
+  height: 100dvh; /* 移动端动态视口（地址栏收展） */
   display: grid;
   grid-template-columns: 232px minmax(0, 1fr);
 }
@@ -514,11 +516,60 @@ input[type='radio'] {
   margin-top: 10px;
   padding-top: 10px;
   border-top: 1px solid var(--border);
+}
+/* 组头：chevron + 标签 +（展开）计数 /（折叠）当前项目名——折叠记住上次状态（localStorage） */
+.sidenav-projects-toggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  padding: 0 10px 6px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  text-align: left;
+  cursor: pointer;
+}
+.sidenav-projects-toggle:hover {
+  color: var(--text);
+}
+.sidenav-projects-toggle .ic-chevron-down {
+  flex: none;
+  transition: transform 150ms ease;
+}
+.sidenav-projects-toggle[aria-expanded='false'] .ic-chevron-down {
+  transform: rotate(-90deg);
+}
+.sidenav-projects-current {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.sidenav-projects-count {
+  margin-left: auto;
+  flex: none;
+  font-size: 10px;
+  line-height: 16px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+}
+.sidenav-projects-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   overflow-y: auto;
   scrollbar-width: thin;
 }
 .sidenav-section-label {
-  padding: 0 10px 6px;
+  padding: 0;
   font-size: 11px;
   letter-spacing: 0.05em;
   color: var(--muted);
@@ -548,6 +599,9 @@ input[type='radio'] {
   background: var(--accent-soft);
   color: var(--accent);
   box-shadow: inset 2.5px 0 0 var(--accent);
+}
+.sidenav-project.group-child {
+  padding-left: 24px; /* 归属层级：全部项目为组首，项目行缩进挂靠 */
 }
 .project-dot {
   flex: none;
@@ -695,6 +749,7 @@ input[type='radio'] {
 /* 响应式：900px 收起态只留项目色点；640px 顶栏模式项目区横排滚动 */
 @media (max-width: 900px) {
   .sidenav-section-label,
+  .sidenav-projects-current,
   .sidenav-project-name,
   .sidenav-projects-hint {
     display: none;
@@ -702,6 +757,9 @@ input[type='radio'] {
   .sidenav-project {
     justify-content: center;
     padding: 7px 0;
+  }
+  .sidenav-project.group-child {
+    padding-left: 0;
   }
 }
 @media (max-width: 640px) {
@@ -713,10 +771,21 @@ input[type='radio'] {
     margin-top: 0;
     padding-top: 0;
     border-top: none;
+  }
+  .sidenav-projects-toggle {
+    flex: none;
+    padding: 7px 4px;
+  }
+  .sidenav-projects-list {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: row;
+    gap: 4px;
     overflow-x: auto;
     scrollbar-width: none;
   }
-  .sidenav-projects::-webkit-scrollbar {
+  .sidenav-projects-list::-webkit-scrollbar {
     display: none;
   }
   .sidenav-project {
@@ -731,6 +800,29 @@ input[type='radio'] {
 .app-main {
   min-width: 0;
   padding: 20px 24px;
+  height: 100vh;
+  height: 100dvh;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* 页面三段式（配合骨架锁高）：根容器纵向分段，标题区固定、内容区独立滚动 */
+.page {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.page-head {
+  flex: none;
+}
+.page-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 @media (max-width: 900px) {
@@ -798,6 +890,7 @@ input[type='radio'] {
   align-items: center;
   justify-content: space-between;
   margin-bottom: 12px;
+  flex: none; /* 页面三段式：标题区不随内容区滚动 */
 }
 
 /* 便利贴墙：阶段竖向编列（全幅横带自上而下堆叠），带内便利贴全宽 2D 横铺 */
@@ -1573,19 +1666,47 @@ input[type='radio'] {
 .chats-detail-empty {
   margin: 24px 0;
 }
-/* 页面形态的沟通面板：无 modal backdrop，扣除页头/操作行后的视口高度（窄屏回落自动高） */
+/* 会话页双列各自独立滚动（骨架锁高后）：列表列与详情列互不牵连——
+   列表列内滚、详情列 flex 纵向分段（操作行固定 + 面板吃满），消息区在面板内滚、输入常驻底部 */
+.chats-layout {
+  height: 100%;
+  align-items: stretch;
+}
+.chats-list {
+  height: 100%;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.chats-detail {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.chats-detail-bar {
+  flex: none;
+}
 .chats-detail .chat-panel {
   position: static;
-  height: calc(100vh - 250px);
-  min-height: 420px;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
 }
 @media (max-width: 1000px) {
   .chats-layout {
     grid-template-columns: 1fr;
+    height: auto;
+  }
+  .chats-list {
+    height: auto;
+    overflow: visible;
+  }
+  .chats-detail {
+    height: auto;
   }
   .chats-detail .chat-panel {
-    height: auto;
-    min-height: 0;
+    flex: none;
+    min-height: 420px;
   }
   .chats-detail .chat-messages {
     max-height: 48vh;
@@ -1640,6 +1761,9 @@ input[type='radio'] {
   }
 }
 
+.detail-header {
+  flex: none; /* 页面三段式：页头信息带固定，谱系/双栏/对话流在内容区滚 */
+}
 .detail-header h1 {
   display: flex;
   gap: 8px;
@@ -2668,9 +2792,20 @@ section[aria-label='审计日志'] {
   }
 
   /* 侧栏 → sticky 顶栏。app-shell 退化为块布局：grid 项的 sticky 被限制在自身
-     grid area 内无法吸顶，块布局下 sticky 相对视口、受 .app-shell 高度约束。 */
+     grid area 内无法吸顶，块布局下 sticky 相对视口、受 .app-shell 高度约束。
+     同时解锁视口锁高：窄屏恢复自然整页滚动（顶栏模式 + 横排项目区不挤内容）。 */
   .app-shell {
     display: block;
+    height: auto;
+    min-height: 100vh;
+  }
+  .app-main {
+    display: block;
+    height: auto;
+    overflow: visible;
+  }
+  .page-body {
+    overflow: visible;
   }
   .sidenav {
     height: auto;

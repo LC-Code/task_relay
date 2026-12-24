@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { SideNav } from '../../src/components/SideNav';
@@ -103,5 +103,60 @@ describe('SideNav 三段布局：中部项目过滤区 + 底部用户面板入�
     renderNav();
     await user.click(screen.getByTestId('user-panel-button'));
     expect(await screen.findByRole('dialog', { name: '用户面板' })).toBeInTheDocument();
+  });
+});
+
+describe('SideNav 项目区折叠组（记住上次状态）', () => {
+  const PROJECTS = [project({ id: 1, name: 'proj-a' }), project({ id: 2, name: 'fusion' })];
+  const STORAGE_KEY = 'taskrelay.sidenav.projectsCollapsed';
+
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  it('默认展开；点击组头折叠（aria-expanded=false、项目行不可见）；再点恢复', async () => {
+    const user = userEvent.setup();
+    renderNav({ projects: PROJECTS, selectedProjectId: 1 });
+    const section = screen.getByTestId('sidenav-projects');
+    const toggle = within(section).getByTestId('sidenav-projects-toggle');
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(within(section).getByTestId('project-filter-1')).toBeVisible();
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(within(section).queryByTestId('project-filter-1')).toBeNull();
+    expect(within(section).queryByTestId('project-filter-all')).toBeNull();
+
+    await user.click(toggle);
+    expect(within(section).getByTestId('project-filter-1')).toBeVisible();
+  });
+
+  it('折叠状态持久化：折叠写入 localStorage 并在重新挂载后保持；展开写回', async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(
+      <SideNav user={USER} wsStatus="open" active="board" onLogout={vi.fn()} projects={PROJECTS} selectedProjectId={1} />,
+    );
+    await user.click(screen.getByTestId('sidenav-projects-toggle'));
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe('1');
+    unmount();
+
+    renderNav({ projects: PROJECTS, selectedProjectId: 1 });
+    expect(screen.getByTestId('sidenav-projects-toggle')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('project-filter-1')).toBeNull();
+
+    await userEvent.setup().click(screen.getByTestId('sidenav-projects-toggle'));
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe('0');
+  });
+
+  it('折叠时组头保留上下文：选中项目 → 显示项目名；全部 → 显示「全部」', async () => {
+    const user = userEvent.setup();
+    renderNav({ projects: PROJECTS, selectedProjectId: 2 });
+    const toggle = screen.getByTestId('sidenav-projects-toggle');
+    await user.click(toggle);
+    expect(toggle).toHaveTextContent('fusion');
+
+    cleanup();
+    renderNav({ projects: PROJECTS, selectedProjectId: null });
+    expect(screen.getByTestId('sidenav-projects-toggle')).toHaveTextContent('全部');
   });
 });
