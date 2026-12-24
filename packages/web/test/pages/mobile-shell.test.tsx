@@ -49,7 +49,9 @@ describe('移动端 App 壳', () => {
     expect(screen.queryByTestId('sidenav')).toBeNull();
     expect(screen.queryByTestId('board-wall')).toBeNull();
     expect(screen.getByTestId('m-chip-all')).toBeInTheDocument();
-    expect(screen.getByTestId('m-task-T-9')).toHaveTextContent('第 3 回合');
+    // T-69 精简卡：耗时（已进行口径）在卡面，回合进度行已下沉详情页
+    expect(screen.getByTestId('m-task-T-9')).toHaveTextContent('已进行');
+    expect(screen.getByTestId('m-task-T-9')).not.toHaveTextContent('第 3 回合');
   });
 
   it('中央＋打开全屏建任务对话框（项目已加载）', async () => {

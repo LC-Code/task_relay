@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ChatsPage } from '../../src/pages/ChatsPage';
 import { AuthProvider } from '../../src/state/auth';
 import { ApiClient, TOKEN_KEY } from '../../src/api/client';
 import { fakeApi, type FakeCall } from '../helpers/fakeApi';
 import { stubMatchMedia } from '../helpers/mobile';
+import { formatDateTime } from '../../src/format';
 import { project, task } from '../helpers/fixtures';
 import type { ChatMessage, ChatSession, ChatSessionListItem } from '../../src/api/types';
 
@@ -103,6 +104,53 @@ describe('ChatsPage 移动端（列表 ↔ 全屏对话）', () => {
     expect(screen.getByTestId('chats-item-11')).toBeInTheDocument();
     expect(screen.getByTestId('chats-status-12')).toHaveTextContent('已结束');
     expect(screen.queryByTestId('chats-detail')).toBeNull();
+  });
+
+  it('T-69 移动端精简：主题行（preview）替代项目名行；meta = 消息数 + 相对时间', async () => {
+    harness();
+    const list = await screen.findByTestId('chats-list');
+    const card = within(list).getByTestId('chats-item-11');
+    // 主行 = 会话内容（preview），不再是重复的项目名
+    expect(within(card).getByTestId('chats-item-topic-11')).toHaveTextContent('preview-a');
+    expect(card.textContent).not.toContain('proj-a');
+    // meta：消息数 + 相对时间（非精确到秒的本地化时间）
+    expect(card.textContent).toContain('3 条消息');
+    expect(card.textContent).not.toContain(formatDateTime('2026-12-24 09:00:00'));
+    expect(card.textContent).toMatch(/(\d+ 分钟前|\d+ 小时前|\d+ 天前|刚刚)/);
+  });
+
+  it('T-69 冗余收敛：无消息会话「（暂无消息）」与「0 条消息」只出现一处', async () => {
+    localStorage.clear();
+    window.location.hash = '';
+    stubMatchMedia(true);
+    fakeApi((call) => {
+      if (call.method === 'GET' && call.path === '/api/auth/me') {
+        return { body: { id: 1, email: 'a@tp.test', name: 'a', role: 'user', status: 'active', created_at: '2026-12-01 00:00:00' } };
+      }
+      if (call.method === 'GET' && call.path.split('?')[0] === '/api/chat/sessions') {
+        return { body: { sessions: [item({ id: 21, preview: null, summary: null, message_count: 0 })] } };
+      }
+      if (call.method === 'GET' && call.path === '/api/projects') return { body: { projects: [project({ id: 1, name: 'proj-a' })] } };
+      return { status: 404, body: { error: 'not_found' } };
+    });
+    localStorage.setItem(TOKEN_KEY, 'tok-test');
+    render(
+      <AuthProvider client={new ApiClient()}>
+        <ChatsPage />
+      </AuthProvider>,
+    );
+    const list = await screen.findByTestId('chats-list');
+    const card = within(list).getByTestId('chats-item-21');
+    expect(card.textContent).toContain('（暂无消息）');
+    expect(card.textContent).not.toContain('0 条消息');
+    // meta 只剩相对时间
+    expect(within(card).getByText(/(\d+ 分钟前|\d+ 小时前|\d+ 天前|刚刚)/, { exact: false })).toBeInTheDocument();
+  });
+
+  it('T-69 移动端不渲染页头说明（page-desc）', async () => {
+    harness();
+    await screen.findByTestId('chats-list');
+    expect(document.querySelector('.chats-page .page-desc')).toBeNull();
   });
 
   it('点会话 → 全屏对话（返回头 + 面板）+ URL 同步 #/chats/:id；‹ 返回列表并复位 #/chats', async () => {

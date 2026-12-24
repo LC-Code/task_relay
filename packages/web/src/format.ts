@@ -68,6 +68,28 @@ export function formatDateTime(iso: string | null | undefined): string {
   return new Date(t).toLocaleString();
 }
 
+/** 相对时间档位上限（天）：超过即回退本地日期，避免「365 天前」这类无信息量表述 */
+const RELATIVE_DAYS_MAX = 30;
+
+/**
+ * 相对时间（T-69 移动端列表卡片）：刚刚 / N 分钟前 / N 小时前 / N 天前；
+ * 超 30 天回退本地日期。未来时刻（客户端时钟偏差）按「刚刚」兜底；
+ * 时间戳经 parseDbTimestamp 解析（SQLite 无时区标记串按 UTC）。
+ */
+export function formatRelativeTime(iso: string | null | undefined, nowMs: number = Date.now()): string {
+  const t = parseDbTimestamp(iso);
+  if (Number.isNaN(t)) return '—';
+  const diff = nowMs - t;
+  if (diff < 60_000) return '刚刚';
+  const minutes = Math.floor(diff / 60_000);
+  if (minutes < 60) return `${minutes} 分钟前`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} 小时前`;
+  const days = Math.floor(hours / 24);
+  if (days <= RELATIVE_DAYS_MAX) return `${days} 天前`;
+  return new Date(t).toLocaleDateString();
+}
+
 /** 安全 JSON 解析（DB JSON 列 / options_json 等）：失败返回 fallback */
 export function parseJsonSafe<T>(raw: string | null | undefined, fallback: T | null = null): T | null {
   if (raw === null || raw === undefined || raw === '') return fallback;

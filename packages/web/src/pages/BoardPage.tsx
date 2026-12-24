@@ -230,12 +230,14 @@ export function BoardPage({ selectedProjectId = null, onSelectProject }: BoardPa
         )}
       </header>
       <div className="page-body">
-      {/* 页面级模块说明（T-40）：看板结构与数据读法，帮陌生用户上手 */}
-      <p className="page-desc" data-testid="board-page-desc">
-        看板按任务生命周期组织：每条横带是一个状态泳道（自上而下：待认领 → 执行中 → 待确认 → 交付 → 终止），
-        便签按项目分类板分组（顶边色条=项目色）、颜色代表优先级；便签上标有所属项目/Agent 与接续链谱系，
-        时间口径：待认领=未认领时长、终态=创建→完成耗时。悬停便签浮现编辑/归档按钮，点击便签查看任务详情。
-      </p>
+      {/* 页面级模块说明（T-40）：看板结构与数据读法，帮陌生用户上手（T-69 移动端不再展示） */}
+      {isMobile ? null : (
+        <p className="page-desc" data-testid="board-page-desc">
+          看板按任务生命周期组织：每条横带是一个状态泳道（自上而下：待认领 → 执行中 → 待确认 → 交付 → 终止），
+          便签按项目分类板分组（顶边色条=项目色）、颜色代表优先级；便签上标有所属项目/Agent 与接续链谱系，
+          时间口径：待认领=未认领时长、终态=创建→完成耗时。悬停便签浮现编辑/归档按钮，点击便签查看任务详情。
+        </p>
+      )}
       {error ? (
         <p role="alert" className="form-error">
           看板加载失败：{error}
@@ -251,7 +253,7 @@ export function BoardPage({ selectedProjectId = null, onSelectProject }: BoardPa
       ) : projects.length === 0 ? (
         <p className="empty">暂无项目，请先到「项目」页创建。</p>
       ) : isMobile ? (
-        <MobileBoardList tasks={visibleTasks} projects={projects} agents={agents} />
+        <MobileBoardList tasks={visibleTasks} />
       ) : (
         <div className="board-wall">
           {LANE_ORDER.map((lane) => {

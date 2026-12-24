@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatBytes, formatDateTime, formatDuration, parseDbTimestamp, parseJsonSafe, taskTimeInfo } from '../src/format';
+import { formatBytes, formatDateTime, formatDuration, formatRelativeTime, parseDbTimestamp, parseJsonSafe, taskTimeInfo } from '../src/format';
 import { task } from './helpers/fixtures';
 
 describe('parseDbTimestamp', () => {
@@ -79,6 +79,32 @@ describe('taskTimeInfo', () => {
   it('回归：终态 finished_at 空格分隔 UTC → 耗时正确（创建→完成）', () => {
     const t = task({ status: 'done', created_at: '2026-12-18 01:00:00', finished_at: '2026-12-18 01:10:00' });
     expect(taskTimeInfo(t, now)).toMatchObject({ label: '耗时', value: '10m 0s' });
+  });
+});
+
+describe('formatRelativeTime（移动端列表卡片）', () => {
+  const now = Date.parse('2026-12-18T02:00:00.000Z');
+
+  it('1 分钟内（含未来时刻时钟偏差）→ 刚刚', () => {
+    expect(formatRelativeTime('2026-12-18T01:59:30.000Z', now)).toBe('刚刚');
+    expect(formatRelativeTime('2026-12-18T02:05:00.000Z', now)).toBe('刚刚');
+  });
+  it('分钟 / 小时 / 天 阶梯', () => {
+    expect(formatRelativeTime('2026-12-18T01:30:00.000Z', now)).toBe('30 分钟前');
+    expect(formatRelativeTime('2026-12-18T00:00:00.000Z', now)).toBe('2 小时前');
+    expect(formatRelativeTime('2026-12-16T02:00:00.000Z', now)).toBe('2 天前');
+  });
+  it('超 30 天 → 回退本地日期（不出现「365 天前」）', () => {
+    expect(formatRelativeTime('2025-12-18T02:00:00.000Z', now)).toBe(
+      new Date(Date.parse('2025-12-18T02:00:00.000Z')).toLocaleDateString(),
+    );
+  });
+  it('null / 非法日期 → "—"', () => {
+    expect(formatRelativeTime(null, now)).toBe('—');
+    expect(formatRelativeTime('not-a-date', now)).toBe('—');
+  });
+  it('SQLite 空格分隔 UTC → 按 UTC 解析（不因时区误判提前 8h）', () => {
+    expect(formatRelativeTime('2026-12-18 01:30:00', now)).toBe('30 分钟前');
   });
 });
 

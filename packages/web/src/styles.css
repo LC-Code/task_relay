@@ -1244,6 +1244,8 @@ input[type='radio'] {
 .task-pid {
   font-family: var(--mono);
   color: var(--accent);
+  /* T-69：编号 token 不折行——flex 行空间不足时曾断成「T-」/「68」两行 */
+  white-space: nowrap;
 }
 
 .task-title {
@@ -3687,6 +3689,16 @@ a.notification-main:hover {
     font-size: 13px;
   }
 
+  /* 页头窄屏（T-69）：标题永不折行（会话页曾因右侧双控件挤压竖排成「会/话」两行）；
+     一行放不下时操作区整行换到标题下方 */
+  .board-header {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+  .board-header h1 {
+    white-space: nowrap;
+  }
+
   /* 任务列表（设计稿①）：状态分段筛选 chips + 纵向卡片流 */
   .m-chips {
     display: flex;
@@ -3753,6 +3765,9 @@ a.notification-main:hover {
     gap: 8px;
     min-width: 0;
   }
+  .m-task-top .task-pid {
+    flex: none;
+  }
   .m-task-title {
     flex: 1 1 auto;
     min-width: 0;
@@ -3768,8 +3783,49 @@ a.notification-main:hover {
     gap: 6px;
     font-size: 12px;
   }
-  .m-task-progress {
+  /* T-69 精简卡第二行：耗时在左、相对时间靠右 */
+  .m-task-reltime {
+    margin-left: auto;
+  }
+
+  /* 通知卡移动端精简（T-69）：行1 = 徽章 + T-编号 + 相对时间；行2 = 一行摘要截断 */
+  .notification-main.m-compact {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .notification-headline {
+    flex: 1 1 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .notification-headline .task-pid {
+    flex: none;
+  }
+  .notification-headline .notification-time {
+    margin-left: auto;
+  }
+  .notification-summary {
+    flex: 1 1 100%;
+    min-width: 0;
+    color: var(--muted);
     font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* 会话卡移动端精简（T-69）：主题行单行截断（替代项目名行） */
+  .chats-item-topic {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+    font-size: 13px;
+    color: var(--text);
   }
 
   /* 会话列表（设计稿④）：单列全宽 */

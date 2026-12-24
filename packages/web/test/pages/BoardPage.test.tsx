@@ -8,6 +8,7 @@ import { SocketProvider } from '../../src/ws/context';
 import { UserSocketStore } from '../../src/ws/socket';
 import { MockWebSocket, lastSocket } from '../helpers/mockSocket';
 import { fakeApi, routeTable, type FakeHandler } from '../helpers/fakeApi';
+import { stubMatchMedia } from '../helpers/mobile';
 import { agent, project, task } from '../helpers/fixtures';
 
 function makeTestStore(): UserSocketStore {
@@ -486,5 +487,23 @@ describe('BoardPage 项目过滤（侧栏中部选择联动）', () => {
     await user.click(await screen.findByTestId('new-task-button'));
     const dialog = await screen.findByTestId('new-task-dialog');
     expect(within(dialog).getByTestId('task-project')).toHaveValue('2');
+  });
+});
+
+describe('BoardPage 移动端（T-69 列表精简）', () => {
+  it('移动端不渲染页头说明（page-desc），任务以精简列表承载', async () => {
+    stubMatchMedia(true);
+    fakeApi(
+      boardRoutes([
+        task({ public_id: 'T-1', status: 'pending', project_id: 1, created_at: '2026-12-18T01:00:00.000Z' }),
+      ]),
+    );
+    render(
+      <AuthProvider client={new ApiClient()}>
+        <BoardPage />
+      </AuthProvider>,
+    );
+    expect(await screen.findByTestId('m-task-T-1')).toBeInTheDocument();
+    expect(document.querySelector('.board-page .page-desc')).toBeNull();
   });
 });

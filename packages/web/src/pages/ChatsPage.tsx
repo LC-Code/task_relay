@@ -7,7 +7,7 @@ import { NewTaskDialog } from '../components/NewTaskDialog';
 import { Select } from '../components/Select';
 import { ApiError } from '../api/client';
 import { chatErrorText } from '../constants';
-import { formatDateTime } from '../format';
+import { formatDateTime, formatRelativeTime } from '../format';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useAuth } from '../state/auth';
 import { navigate } from '../router';
@@ -226,7 +226,8 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
     };
   }, [isMobile, selectedId]);
 
-  /** 会话列表项（移动列表页 / PC 左列共用同一份渲染） */
+  /** 会话列表项：移动端 = 主题行 + 状态徽章 + 消息数/相对时间（T-69 精简，约 2 行）；
+   *  PC 左列 = 项目名行 + 预览 + 消息数/精确时间（原形态不动） */
   const sessionItems = visible.map((s) => (
     <li key={s.id}>
       <button
@@ -236,16 +237,36 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
         aria-pressed={s.id === selectedId}
         onClick={() => openSession(s.id)}
       >
-        <span className="chats-item-top">
-          <span className="chats-item-project">{projectName(s.project_id)}</span>
-          <span className={s.status === 'active' ? 'chat-status-badge active' : 'chat-status-badge'} data-testid={`chats-status-${s.id}`}>
-            {s.status === 'active' ? '进行中' : '已结束'}
-          </span>
-        </span>
-        <span className="chats-item-preview">{s.preview ?? (s.summary ? s.summary.title : '（暂无消息）')}</span>
-        <span className="chats-item-meta hint">
-          {s.message_count} 条消息 · {formatDateTime(s.updated_at)}
-        </span>
+        {isMobile ? (
+          <>
+            <span className="chats-item-top">
+              <span className="chats-item-topic" data-testid={`chats-item-topic-${s.id}`}>
+                {s.preview ?? (s.summary ? s.summary.title : '（暂无消息）')}
+              </span>
+              <span className={s.status === 'active' ? 'chat-status-badge active' : 'chat-status-badge'} data-testid={`chats-status-${s.id}`}>
+                {s.status === 'active' ? '进行中' : '已结束'}
+              </span>
+            </span>
+            {/* 无消息时主题行已示「（暂无消息）」，meta 不再重复「0 条消息」 */}
+            <span className="chats-item-meta hint">
+              {s.message_count > 0 ? `${s.message_count} 条消息 · ` : ''}
+              {formatRelativeTime(s.updated_at)}
+            </span>
+          </>
+        ) : (
+          <>
+            <span className="chats-item-top">
+              <span className="chats-item-project">{projectName(s.project_id)}</span>
+              <span className={s.status === 'active' ? 'chat-status-badge active' : 'chat-status-badge'} data-testid={`chats-status-${s.id}`}>
+                {s.status === 'active' ? '进行中' : '已结束'}
+              </span>
+            </span>
+            <span className="chats-item-preview">{s.preview ?? (s.summary ? s.summary.title : '（暂无消息）')}</span>
+            <span className="chats-item-meta hint">
+              {s.message_count} 条消息 · {formatDateTime(s.updated_at)}
+            </span>
+          </>
+        )}
       </button>
     </li>
   ));
@@ -291,9 +312,12 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
         </span>
       </header>
       <div className="page-body">
-      <p className="page-desc" data-testid="chats-page-desc">
-        需求沟通会话中心：点「新建会话」选项目、填主题（主题作为第一条消息开启沟通）；进行中的会话可随时回来继续聊（关闭新建任务对话框不会丢失）；已结束的会话只读留档，可「转为任务」把对话总结回填建任务；超 24h 无活动的会话由服务端自动结束。
-      </p>
+      {/* 页面级模块说明（T-63；T-69 移动端不再展示） */}
+      {isMobile ? null : (
+        <p className="page-desc" data-testid="chats-page-desc">
+          需求沟通会话中心：点「新建会话」选项目、填主题（主题作为第一条消息开启沟通）；进行中的会话可随时回来继续聊（关闭新建任务对话框不会丢失）；已结束的会话只读留档，可「转为任务」把对话总结回填建任务；超 24h 无活动的会话由服务端自动结束。
+        </p>
+      )}
       {error ? (
         <p role="alert" data-testid="chats-error" className="form-error">
           操作失败：{error}
