@@ -3412,6 +3412,7 @@ a.notification-main:hover {
     padding: 10px 14px 12px;
     background: var(--bg);
     overscroll-behavior: contain;
+    touch-action: pan-y; /* 浮层自身仅纵向手势，阻断杂向穿透 */
   }
   .chats-mobile-head {
     flex: none;

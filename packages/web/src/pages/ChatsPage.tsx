@@ -111,6 +111,19 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject }: ChatsPa
 
   const visible = (sessions ?? []).filter((s) => selectedProjectId === null || s.project_id === selectedProjectId);
 
+  // 移动端全屏对话打开期间锁定背景滚动：浮层 fixed 但 DOM 挂在页面树内，
+  // 浮层非滚动区的手势会沿滚动链穿透到 .mobile-main（用户反馈：列表滑到对话后面）
+  useEffect(() => {
+    if (!isMobile || selectedId === null) return;
+    const main = document.querySelector('.mobile-main') as HTMLElement | null;
+    if (!main) return;
+    const prev = main.style.overflow;
+    main.style.overflow = 'hidden';
+    return () => {
+      main.style.overflow = prev;
+    };
+  }, [isMobile, selectedId]);
+
   /** 会话列表项（移动列表页 / PC 左列共用同一份渲染） */
   const sessionItems = visible.map((s) => (
     <li key={s.id}>

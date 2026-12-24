@@ -93,4 +93,25 @@ describe('ChatsPage 移动端（列表 ↔ 全屏对话）', () => {
     await screen.findByTestId('chats-mobile-detail');
     expect(screen.getByTestId('chats-to-task')).toBeInTheDocument();
   });
+
+  it('全屏对话打开期间背景滚动容器锁定，返回后恢复（滚动链穿透修复）', async () => {
+    const main = document.createElement('div');
+    main.className = 'mobile-main';
+    document.body.appendChild(main);
+    try {
+      harness(sess({ id: 11 }));
+      await screen.findByTestId('chats-list');
+      expect(main.style.overflow).toBe('');
+
+      await userEvent.setup().click(screen.getByTestId('chats-item-11'));
+      await screen.findByTestId('chats-mobile-detail');
+      expect(main.style.overflow).toBe('hidden');
+
+      await userEvent.setup().click(screen.getByTestId('chats-mobile-back'));
+      await waitFor(() => expect(screen.getByTestId('chats-list')).toBeInTheDocument());
+      expect(main.style.overflow).toBe('');
+    } finally {
+      main.remove();
+    }
+  });
 });
