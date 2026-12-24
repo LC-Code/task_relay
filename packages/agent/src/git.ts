@@ -12,7 +12,7 @@ const run = promisify(execFile);
  *   基线树→工作区树的 diff——任务中已提交的变更、未提交变更、untracked 文件全部进
  *   成果 diff，而执行前既有的未提交变更（用户 WIP 等）不进成果。
  * - legacy 裁定（回退）：无基线（快照失败/旧调用方）时退回 git diff HEAD + untracked。
- * - commitAndPush 提交并推送（3 次重试，非快进安全快进）。
+ * - commitAndPush 提交并推送（3 次重试，非快进拒绝 → pull --rebase 自愈后重推）。
  */
 
 export interface ChangeSnapshot {
@@ -39,6 +39,29 @@ async function gitSafe(cwd: string, args: string[]): Promise<string> {
     const e = err as { stdout?: string; code?: number };
     if (typeof e.stdout === 'string') return e.stdout;
     return '';
+  }
+}
+
+/**
+ * 非快进推送拒绝的识别特征：多机共用 origin/main 竞态下远端领先时，git 措辞随版本/形态
+ * 而异——2.34 实测分叉场景报 `(fetch first)`（另有 `(non-fast-forward)`），故三者任一
+ * 命中即视为可 pull --rebase 自愈。`! [rejected]` 是该拒绝族客户端标记的共同前缀；
+ * 服务端钩子拒绝是 `! [remote rejected]`（不同串、不命中——3 次重试后原样上报）。
+ */
+const NON_FAST_FORWARD_HINTS = ['non-fast-forward', 'fetch first', '! [rejected]'] as const;
+
+/** push 错误文本是否为非快进拒绝（远端领先，可 pull --rebase 自愈；rollback.ts 同构复用） */
+export function isNonFastForwardRejection(msg: string): boolean {
+  return NON_FAST_FORWARD_HINTS.some((hint) => msg.includes(hint));
+}
+
+/** HEAD sha（best-effort；无 HEAD/非 git 目录返回 undefined） */
+async function headSha(workdir: string): Promise<string | undefined> {
+  try {
+    const sha = (await git(workdir, ['rev-parse', 'HEAD'])).trim();
+    return sha.length > 0 ? sha : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -159,21 +182,17 @@ export async function commitAndPush(workdir: string, message: string): Promise<{
   } catch (err) {
     return { ok: false, reason: err instanceof Error ? err.message : String(err) };
   }
-  let sha: string | undefined;
-  try {
-    sha = (await git(workdir, ['rev-parse', 'HEAD'])).trim();
-  } catch {
-    sha = undefined;
-  }
+  let sha = await headSha(workdir);
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       await git(workdir, ['push', 'origin', 'HEAD']);
       return { ok: true, sha };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('non-fast-forward')) {
+      if (isNonFastForwardRejection(msg)) {
         try {
           await git(workdir, ['pull', '--rebase', 'origin', 'HEAD']);
+          sha = await headSha(workdir); // 变基重写了本地提交，刷新为最终真实 sha
           continue;
         } catch {
           return { ok: false, reason: 'merge_conflict' };

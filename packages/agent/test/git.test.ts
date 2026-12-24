@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readdirSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { captureBaseline, captureChanges, commitAndPush } from '../src/git.js';
+import { captureBaseline, captureChanges, commitAndPush, isNonFastForwardRejection } from '../src/git.js';
 
 let dir: string;
 
@@ -156,6 +156,77 @@ describe('基线裁定（captureBaseline → captureChanges(dir, baseline)）', 
     const snap = await captureChanges(dir);
     expect(snap!.diff).toContain('v2');
     expect(snap!.diff).toContain('new-file.txt');
+  });
+});
+
+describe('commitAndPush 远端领先自愈（多机共用 origin/main 竞态；git 2.34 实测分叉措辞为 fetch first）', () => {
+  /** 双工作副本夹具：bare remote + dir 推基线 + clone 出「另一台机器」领先推进远端 */
+  function remoteAheadFixture(otherFile: { name: string; content: string }): { remote: string; other: string } {
+    const remote = mkdtempSync(join(tmpdir(), 'tr-remote-lead-'));
+    git(remote, 'init', '--bare', '-b', 'main');
+    git(dir, 'remote', 'add', 'origin', remote);
+    git(dir, 'push', 'origin', 'HEAD');
+    const other = mkdtempSync(join(tmpdir(), 'tr-other-lead-'));
+    git(other, 'clone', remote, '.');
+    git(other, 'config', 'user.email', 't@b.co');
+    git(other, 'config', 'user.name', 't');
+    writeFileSync(join(other, otherFile.name), otherFile.content);
+    git(other, 'add', '-A');
+    git(other, 'commit', '-m', 'remote-ahead');
+    git(other, 'push', 'origin', 'HEAD');
+    return { remote, other };
+  }
+
+  it('远端领先 + 本地新提交（不冲突）→ pull --rebase 一次自愈后推送成功', async () => {
+    // Arrange：另一台机器已把远端 main 推进一个提交
+    const { remote, other } = remoteAheadFixture({ name: 'b.txt', content: 'remote-ahead-change' });
+
+    // Act：本机新提交（不同文件，不冲突）→ push 撞非快进拒绝 → 自动变基后推上
+    writeFileSync(join(dir, 'c.txt'), 'local-change');
+    const res = await commitAndPush(dir, 'taskrelay: T-68');
+
+    // Assert：成功；远端拿到两台机器提交；返回 sha = 变基后真实远端 tip（非陈旧旧 sha）
+    expect(res.ok).toBe(true);
+    const remoteMain = git(remote, 'rev-parse', 'main').trim();
+    expect(res.sha).toBe(remoteMain);
+    const remoteLog = git(remote, 'log', '--oneline', 'main');
+    expect(remoteLog).toContain('remote-ahead');
+    expect(remoteLog).toContain('taskrelay: T-68');
+    expect(git(dir, 'log', '--oneline')).toContain('remote-ahead'); // 变基把远端提交带入本地历史
+    rmSync(other, { recursive: true, force: true });
+    rmSync(remote, { recursive: true, force: true });
+  });
+
+  it('远端领先且同文件冲突 → 变基失败仍如实报 merge_conflict（不吞错）', async () => {
+    // Arrange：另一台机器改了同文件 a.txt 并推进远端
+    const { remote, other } = remoteAheadFixture({ name: 'a.txt', content: 'remote-conflict' });
+
+    // Act：本机也改同一文件（内容不同）→ push 被拒后变基冲突
+    writeFileSync(join(dir, 'a.txt'), 'local-conflict');
+    const res = await commitAndPush(dir, 'taskrelay: T-68-conflict');
+
+    // Assert：如实报 merge_conflict；远端未被污染（仍只到 remote-ahead）
+    expect(res.ok).toBe(false);
+    expect(res.reason).toBe('merge_conflict');
+    const remoteLog = git(remote, 'log', '--oneline', 'main');
+    expect(remoteLog).toContain('remote-ahead');
+    expect(remoteLog).not.toContain('taskrelay: T-68-conflict');
+    rmSync(other, { recursive: true, force: true });
+    rmSync(remote, { recursive: true, force: true });
+  });
+});
+
+describe('isNonFastForwardRejection（非快进拒绝措辞判定）', () => {
+  it('三种措辞全部命中', () => {
+    expect(isNonFastForwardRejection(' ! [rejected]        HEAD -> main (fetch first)\nerror: failed to push some refs')).toBe(true);
+    expect(isNonFastForwardRejection(' ! [rejected]        HEAD -> main (non-fast-forward)')).toBe(true);
+    expect(isNonFastForwardRejection(' ! [rejected]        HEAD -> main (already exists)')).toBe(true);
+  });
+
+  it('服务端钩子拒绝（! [remote rejected]）与无关错误不命中（不误触变基重试）', () => {
+    expect(isNonFastForwardRejection(' ! [remote rejected] HEAD -> main (protected branch hook declined)')).toBe(false);
+    expect(isNonFastForwardRejection('remote: HTTP Basic: Access denied')).toBe(false);
+    expect(isNonFastForwardRejection('fatal: could not read Username')).toBe(false);
   });
 });
 

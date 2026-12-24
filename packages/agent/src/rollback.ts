@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { unlinkSync } from 'node:fs';
 import { join } from 'node:path';
+import { isNonFastForwardRejection } from './git.js';
 
 const run = promisify(execFile);
 
@@ -86,8 +87,9 @@ async function anyCommitPushed(workdir: string, taskCommits: string[]): Promise<
   return false;
 }
 
-/** revert 提交后推送（3 次重试，non-fast-forward → pull --rebase 后续推——与 commitAndPush 同构；
- *  rebase 对象是本次新建的 revert 提交，不改写任何已推送历史） */
+/** revert 提交后推送（3 次重试，非快进拒绝（远端领先措辞族）→ pull --rebase 后续推——与
+ *  commitAndPush 同构（判定经 git.ts 单一事实源）；rebase 对象是本次新建的 revert
+ *  提交，不改写任何已推送历史） */
 async function pushReverts(workdir: string): Promise<{ ok: boolean; reason?: string }> {
   let lastMsg = 'push_failed';
   for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -97,7 +99,7 @@ async function pushReverts(workdir: string): Promise<{ ok: boolean; reason?: str
     } catch (err) {
       const msg = errText(err);
       lastMsg = msg;
-      if (msg.includes('non-fast-forward')) {
+      if (isNonFastForwardRejection(msg)) {
         try {
           await git(workdir, ['pull', '--rebase', 'origin', 'HEAD']);
           continue;
