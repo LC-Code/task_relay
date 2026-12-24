@@ -1,5 +1,6 @@
 import { type ReactElement, type ReactNode, isValidElement } from 'react';
 import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 
 /**
  * 共享 Markdown 渲染组件（P1：Agent 聊天消息 + 任务 result_summary 统一渲染路径）。
@@ -9,7 +10,9 @@ import ReactMarkdown from 'react-markdown';
  * - 链接组件双保险：href 缺失/非 http(s) 时降级为纯文本 span（不渲染可点链接）；
  * - 外链 target=_blank + rel=noopener noreferrer（防反向 tabnabbing）；
  * - Markdown 语法图片不渲染（`![…]` 不产生 img 节点）；唯一例外 = ```svg 围栏线框图
- *   （Agent 聊天 SVG 回复，见 svgFenceDataUri——data-URI <img>，DOM 零 svg 节点）。
+ *   （Agent 聊天 SVG 回复，见 svgFenceDataUri——data-URI <img>，DOM 零 svg 节点）；
+ * - remark-gfm 启用 GFM 表格/删除线等（只扩展 AST 解析，不引入原始 HTML 渲染，
+ *   表格样式见 styles.css `.markdown-body table`）。
  */
 
 const SAFE_URL_RE = /^https?:\/\//i;
@@ -87,6 +90,7 @@ export function Markdown({ content, className, testId }: MarkdownProps): ReactEl
     <div className={className ? `markdown-body ${className}` : 'markdown-body'} data-testid={testId}>
       <ReactMarkdown
         urlTransform={safeUrl}
+        remarkPlugins={[remarkGfm]}
         components={{
           a: ({ href, children }) => <SafeLink href={href}>{children}</SafeLink>,
           img: () => null,
