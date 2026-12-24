@@ -1,22 +1,10 @@
 import { INLINE_PREVIEW_MIMES } from '@taskrelay/shared';
 import { Icon } from './Icon';
-import {
-  useEffect,
-  useRef,
-  useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type ReactElement,
-  type TouchEvent as ReactTouchEvent,
-} from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactElement } from 'react';
+import { LIGHTBOX_MAX_SCALE, useLightboxView, useLightboxWheel } from '../hooks/useLightboxView';
 import type { ApiClient } from '../api/client';
 import { formatBytes } from '../format';
 import type { Artifact } from '../api/types';
-
-/** 灯箱交互阈值：滚轮累计翻页距离(px) / 触摸横向翻页距离(px) / 触摸位移抑制 click 的斜率(px) / 抑制时间窗(ms) */
-const WHEEL_STEP_PX = 100;
-const SWIPE_STEP_PX = 50;
-const TOUCH_SLOP_PX = 10;
-const CLICK_SUPPRESS_WINDOW_MS = 700;
 
 /**
  * 灯箱滑动过渡状态：dir = 翻页方向（1 正向/下一张、-1 反向/上一张）；
@@ -115,52 +103,28 @@ export function ArtifactsGallery({ artifacts, client, title = '附件', testId =
     } else if (e.key === 'ArrowLeft') {
       e.preventDefault();
       step(-1);
+    } else if (e.key === '+' || e.key === '=') {
+      view.zoomStep(1);
+    } else if (e.key === '-') {
+      view.zoomStep(-1);
+    } else if (e.key === '0') {
+      view.reset();
     }
   };
 
-  // PC 滚轮翻页：React 合成 wheel 是被动监听（preventDefault 无效）→ 原生 non-passive 监听；
-  // 累计位移达阈值翻一页（横向滚轮 deltaX 主导同样支持），并阻止滚动穿透到灯箱背后页面
-  const stepRef = useRef<(delta: number) => void>(() => undefined);
-  useEffect(() => {
-    stepRef.current = step;
+  // 灯箱视图交互（缩放/平移/捏合/滑动翻页）与滚轮（翻页 + ctrl 缩放）：与 ImageLightbox 共用钩子。
+  // resetKey 含关闭态（null）→ 关灯箱后缩放复位，重开从 100% 开始
+  const view = useLightboxView(lightboxRef, lightboxId, (dir) => step(dir));
+  useLightboxWheel(lightboxRef, lightboxId !== null, {
+    onStep: (dir) => step(dir),
+    onZoomAt: (anchor, factor) => view.zoomBy(factor, anchor),
   });
-  useEffect(() => {
-    if (lightboxId === null) return undefined;
-    const el = lightboxRef.current;
-    if (!el) return undefined;
-    let accum = 0;
-    const onWheel = (e: WheelEvent): void => {
-      e.preventDefault();
-      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-      accum += delta;
-      if (Math.abs(accum) >= WHEEL_STEP_PX) {
-        stepRef.current(accum > 0 ? 1 : -1);
-        accum = 0;
-      }
-    };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
-  }, [lightboxId]);
 
-  // 移动端触摸滑动翻页：横向位移 ≥ 阈值且横向主导 → 翻页；
-  // 有位移的 touchend 后短暂时间窗内抑制一次 click（滑动后浏览器可能补发 click → 防误触遮罩关闭；
-  // 时间窗过期自动失效，不会吞掉之后的正常点击）
-  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
-  const swipeEndRef = useRef<{ at: number; moved: boolean }>({ at: 0, moved: false });
-  const onTouchStart = (e: ReactTouchEvent<HTMLDivElement>): void => {
-    const t = e.touches[0];
-    touchStartRef.current = t ? { x: t.clientX, y: t.clientY } : null;
-  };
-  const onTouchEnd = (e: ReactTouchEvent<HTMLDivElement>): void => {
-    const start = touchStartRef.current;
-    touchStartRef.current = null;
-    const t = e.changedTouches[0];
-    if (!start || !t) return;
-    const dx = t.clientX - start.x;
-    const dy = t.clientY - start.y;
-    swipeEndRef.current = { at: Date.now(), moved: Math.abs(dx) > TOUCH_SLOP_PX || Math.abs(dy) > TOUCH_SLOP_PX };
-    if (Math.abs(dx) >= SWIPE_STEP_PX && Math.abs(dx) > Math.abs(dy)) step(dx < 0 ? 1 : -1);
-  };
+  // 缩放激活 → 清除滑动过渡态：enter-* 动画 fill both 会一直覆盖内联 transform，
+  // 放大视图必须接管图片视觉（seq 归零后不再带 enter 类）
+  useEffect(() => {
+    if (view.scale > 1) setSlide((s) => (s.seq === 0 ? s : INITIAL_SLIDE));
+  }, [view.scale]);
 
   const download = async (a: Artifact): Promise<void> => {
     try {
@@ -223,18 +187,13 @@ export function ArtifactsGallery({ artifacts, client, title = '附件', testId =
           aria-label="附件预览"
           tabIndex={-1}
           onKeyDown={onLightboxKey}
-          onTouchStart={onTouchStart}
-          onTouchEnd={onTouchEnd}
+          {...view.rootProps}
           onClick={(e) => {
-            const swipe = swipeEndRef.current;
-            if (swipe.moved && Date.now() - swipe.at < CLICK_SUPPRESS_WINDOW_MS) {
-              swipe.moved = false;
-              return;
-            }
+            // 手势位移后的补发 click 不关闭（滑动翻页/捏合/平移防误触）
+            if (view.consumeMovedClick()) return;
             // 遮罩/stage 空白处点击关闭（移动端沉浸式下 stage 占满全屏，图片上下 letterbox 区域可点关闭）；
-            // 点击图片本身与翻页按钮不关闭
-            const target = e.target as HTMLElement;
-            if (target.classList.contains('lightbox') || target.classList.contains('lightbox-stage')) setLightboxId(null);
+            // 点击图片本身与按钮不关闭（命中测试防 pointer capture 重定向）
+            if (view.isBackdropClick(e)) setLightboxId(null);
           }}
         >
           <div className="lightbox-stage">
@@ -264,10 +223,13 @@ export function ArtifactsGallery({ artifacts, client, title = '附件', testId =
               <img
                 key={current.id}
                 data-testid="lightbox-current"
-                className={slide.seq === 0 ? undefined : `lightbox-enter-${slide.dir === 1 ? 'next' : 'prev'}`}
+                className={
+                  view.hasTransform || slide.seq === 0 ? undefined : `lightbox-enter-${slide.dir === 1 ? 'next' : 'prev'}`
+                }
                 role="img"
                 src={urls[current.id] as string}
                 alt={current.filename}
+                {...view.imgProps}
               />
             </div>
             {navigable.length > 1 ? (
@@ -282,13 +244,44 @@ export function ArtifactsGallery({ artifacts, client, title = '附件', testId =
               </button>
             ) : null}
           </div>
-          {navigable.length > 1 ? (
-            <div className="lightbox-bar">
+          <div className="lightbox-bar">
+            {navigable.length > 1 ? (
               <span className="lightbox-counter" data-testid="lightbox-counter" aria-live="polite">
                 {currentIndex + 1} / {navigable.length}
               </span>
+            ) : null}
+            <div className="lightbox-zoom">
+              <button
+                type="button"
+                className="lightbox-zoom-btn"
+                data-testid="lightbox-zoom-out"
+                aria-label="缩小"
+                disabled={view.scale <= 1}
+                onClick={() => view.zoomStep(-1)}
+              >
+                −
+              </button>
+              <button
+                type="button"
+                className="lightbox-zoom-level"
+                data-testid="lightbox-zoom-level"
+                aria-label={`缩放 ${Math.round(view.scale * 100)}%，点击恢复 100%`}
+                onClick={() => view.reset()}
+              >
+                {Math.round(view.scale * 100)}%
+              </button>
+              <button
+                type="button"
+                className="lightbox-zoom-btn"
+                data-testid="lightbox-zoom-in"
+                aria-label="放大"
+                disabled={view.scale >= LIGHTBOX_MAX_SCALE}
+                onClick={() => view.zoomStep(1)}
+              >
+                ＋
+              </button>
             </div>
-          ) : null}
+          </div>
         </div>
       ) : null}
     </section>

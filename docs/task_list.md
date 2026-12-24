@@ -209,6 +209,23 @@
       创建后会话（主题首句→Agent 回复）/粘贴入队/带图发送（气泡缩略图+看图回复）、移动端列表/
       表单/全屏会话
 
+## 灯箱滚轮翻页回归修复 + 全灯箱缩放（2026-12-25）
+- [x] 根因：T-62 全对话化把任务截图从 ArtifactsGallery（有滚轮翻页）挪进对话流 ImageLightbox
+      （精简版无滚轮无缩放）→「滚轮翻页能力消失」；缩放则两个灯箱都从未有过
+- [x] 新增共享钩子 `web/src/hooks/useLightboxView.ts`：视图变换（scale/translate，锚定缩放公式）+
+      pointer 手势（单指平移/双指捏合/scale=1 单指横滑翻页 + 手势后 click 抑制）+ 滚轮钩子
+      （普通滚轮累计阈值翻页，ctrl/cmd+滚轮光标锚定缩放，原生 non-passive 监听防穿透）
+- [x] ImageLightbox/ArtifactsGallery 双灯箱接入：＋/－/比例按钮（点比例复位）+ 双击 250% +
+      键盘 +/−/0 + 切图/关灯箱缩放复位；画廊滑动过渡与缩放互斥（放大即清 enter 态，防 animation
+      fill 覆盖内联 transform）
+- [x] 真浏览器两连修（jsdom 测不出的）：① pointer capture 会把 click/dblclick 重定向到捕获根节点
+      → 控件点击全变「点遮罩」关闭——控件不进手势不捕获 + 关闭判定改 elementFromPoint 命中测试
+      （jsdom 无实现回落 e.target）；② 放大图片（transform 层叠上下文）盖住底栏控件 → bar/箭头
+      z-index:2 保持可点
+- [x] 仅 packages/web；635 用例全绿，覆盖率 92/83/92/94；一次性 hub+playwright 真浏览器验收 9 张
+      （滚轮翻页 2/4、横向滚轮翻页、ctrl+滚轮 173%、拖拽平移、键盘复位、双击 250%、放大态点图
+      不关闭、画廊缩放+按钮不误关）
+
 ## 里程碑验收
 - M1（P0-P1）：Hub 启动；主表/对账全分支/守卫/IDOR(body 引用)/审计/DST 测试全绿
 - M2（P2）：真机 Agent 跑通 SDK 任务（ASK 答复恢复/abort 取消/sandbox 硬门/洁净检查/降级切换）

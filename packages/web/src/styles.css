@@ -2485,6 +2485,9 @@ input[type='radio'] {
 }
 .lightbox-frame img {
   display: block;
+  /* 缩放提示 + 变换平滑（拖拽跟手时由内联 transition:none 关闭；放大后光标换 grab） */
+  cursor: zoom-in;
+  transition: transform 160ms ease-out;
 }
 .lightbox-ghost {
   position: absolute;
@@ -2558,6 +2561,9 @@ input[type='radio'] {
   .lightbox-ghost {
     display: none;
   }
+  .lightbox-frame img {
+    transition: none;
+  }
 }
 .lightbox-arrow {
   font-size: 40px;
@@ -2568,6 +2574,9 @@ input[type='radio'] {
   border: 1px solid #ffffff40;
   border-radius: 8px;
   cursor: pointer;
+  /* 放大后的图片（transform 层叠上下文）可能延伸盖住箭头/底栏区域 → 控件保持在其上可点 */
+  position: relative;
+  z-index: 2;
 }
 .lightbox-arrow:hover {
   background: #ffffff33;
@@ -2576,11 +2585,55 @@ input[type='radio'] {
   display: flex;
   align-items: center;
   gap: 16px;
+  /* 同 .lightbox-arrow：保持在放大图片之上可点（移动端媒体查询中改为 absolute 定位，z-index 沿用） */
+  position: relative;
+  z-index: 2;
 }
 .lightbox-counter {
   color: #fff;
   font-size: 14px;
   font-variant-numeric: tabular-nums;
+}
+
+/* 灯箱缩放控件（底栏页码旁）：− 比例 ＋，比例按钮点击恢复 100% */
+.lightbox-zoom {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.lightbox-zoom-btn {
+  min-width: 34px;
+  height: 34px;
+  padding: 0 10px;
+  font-size: 18px;
+  line-height: 1;
+  color: #fff;
+  background: #ffffff1f;
+  border: 1px solid #ffffff40;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.lightbox-zoom-btn:hover:not(:disabled) {
+  background: #ffffff33;
+}
+.lightbox-zoom-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.lightbox-zoom-level {
+  min-width: 56px;
+  padding: 6px 8px;
+  text-align: center;
+  color: #fff;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  background: #ffffff14;
+  border: 1px solid #ffffff2e;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.lightbox-zoom-level:hover {
+  background: #ffffff26;
 }
 
 /* 移动端（≤720px）：灯箱全屏沉浸——图片铺满视口、箭头隐藏（左右滑动翻页）、页码悬浮底部 */

@@ -10,6 +10,7 @@ import { artifact } from '../helpers/fixtures';
  * 产物画廊灯箱翻页：多张 inline 图片可在灯箱内上一张/下一张（按钮+键盘方向键+滚轮+触摸滑动），
  * 带页码指示（x / n），首尾循环；非 inline 产物不参与翻页；单张时不显示翻页控件。
  * 关闭按钮已移除（冗余）：遮罩点击 / Esc 关闭；滑动位移不触发误关闭。
+ * 缩放（useLightboxView）：ctrl+滚轮 / ＋−按钮 / 双击 / 键盘 +−0；放大后拖拽平移、双指捏合。
  */
 
 const pngResponse = (): FakeRouteResult => ({
@@ -17,14 +18,20 @@ const pngResponse = (): FakeRouteResult => ({
 });
 
 /**
- * jsdom 无 Touch 构造器（TouchEvent 构造校验会拒绝普通对象）：
- * 手动构造带坐标的通用 touch 事件，React 合成事件从 touches/changedTouches 读取。
+ * 灯箱手势走 Pointer Events（jsdom 27 支持 PointerEvent 构造器）：
+ * 按下/抬起各发一次带坐标的 pointer 事件（React 合成事件读 clientX/Y 与 pointerId）。
  */
-function fireTouch(el: HTMLElement, type: 'touchstart' | 'touchend', clientX: number, clientY: number): void {
-  const event = new Event(type, { bubbles: true, cancelable: true });
-  const touch = { identifier: 0, target: el, clientX, clientY };
-  Object.assign(event, type === 'touchstart' ? { touches: [touch] } : { touches: [], changedTouches: [touch] });
-  fireEvent(el, event);
+function firePointer(
+  el: HTMLElement,
+  type: 'pointerdown' | 'pointerup',
+  clientX: number,
+  clientY: number,
+  pointerId = 1,
+): void {
+  fireEvent(
+    el,
+    new PointerEvent(type, { bubbles: true, cancelable: true, pointerId, clientX, clientY, pointerType: 'touch', isPrimary: true }),
+  );
 }
 
 function renderGallery(arts: ReturnType<typeof artifact>[]): void {
@@ -131,18 +138,18 @@ describe('ArtifactsGallery 灯箱翻页', () => {
     const lightbox = await openLightboxAt('x.png');
 
     // 左滑（x 减小 ≥ 50px 且横向主导）→ 下一张
-    fireTouch(lightbox, 'touchstart', 300, 200);
-    fireTouch(lightbox, 'touchend', 100, 210);
+    firePointer(lightbox, 'pointerdown', 300, 200);
+    firePointer(lightbox, 'pointerup', 100, 210);
     expect(within(lightbox).getByTestId('lightbox-counter')).toHaveTextContent('2 / 2');
 
     // 小幅移动（20px < 50px 阈值）→ 不翻页
-    fireTouch(lightbox, 'touchstart', 200, 200);
-    fireTouch(lightbox, 'touchend', 180, 205);
+    firePointer(lightbox, 'pointerdown', 200, 200);
+    firePointer(lightbox, 'pointerup', 180, 205);
     expect(within(lightbox).getByTestId('lightbox-counter')).toHaveTextContent('2 / 2');
 
     // 右滑 → 上一张
-    fireTouch(lightbox, 'touchstart', 100, 200);
-    fireTouch(lightbox, 'touchend', 320, 190);
+    firePointer(lightbox, 'pointerdown', 100, 200);
+    firePointer(lightbox, 'pointerup', 320, 190);
     expect(within(lightbox).getByTestId('lightbox-counter')).toHaveTextContent('1 / 2');
 
     // 滑动后的 click 被抑制 → 遮罩不误关（滑动位移 > slop 后时间窗内抑制一次 click）
@@ -244,8 +251,8 @@ describe('ArtifactsGallery 灯箱翻页', () => {
     expect(within(lightbox).getByTestId('lightbox-current')).toHaveClass('lightbox-enter-next');
 
     // 右滑（dx>0）→ 上一张：反向过渡
-    fireTouch(lightbox, 'touchstart', 100, 200);
-    fireTouch(lightbox, 'touchend', 320, 210);
+    firePointer(lightbox, 'pointerdown', 100, 200);
+    firePointer(lightbox, 'pointerup', 320, 210);
     expect(within(lightbox).getByTestId('lightbox-ghost')).toHaveClass('lightbox-ghost-out-prev');
     expect(within(lightbox).getByTestId('lightbox-current')).toHaveClass('lightbox-enter-prev');
   });
@@ -280,5 +287,69 @@ describe('ArtifactsGallery 灯箱翻页', () => {
     await user.click(within(lightbox).getByTestId('lightbox-next'));
     expect(within(lightbox).getByAltText('q.png')).toBeInTheDocument();
     expect(within(lightbox).getByTestId('lightbox-counter')).toHaveTextContent('2 / 2');
+  });
+});
+
+describe('ArtifactsGallery 灯箱缩放', () => {
+  it('ctrl+滚轮以光标为锚缩放；普通滚轮仍翻页', async () => {
+    renderGallery([
+      artifact({ id: 31, filename: 'a.png' }),
+      artifact({ id: 32, filename: 'b.png' }),
+    ]);
+    const lightbox = await openLightboxAt('a.png');
+
+    // ctrl+滚轮上滑（deltaY<0）→ 放大 120%；不翻页
+    fireEvent.wheel(lightbox, { deltaY: -120, ctrlKey: true });
+    expect(within(lightbox).getByTestId('lightbox-zoom-level')).toHaveTextContent('120%');
+    expect(within(lightbox).getByTestId('lightbox-counter')).toHaveTextContent('1 / 2');
+
+    // ctrl+滚轮下滑 → 缩回 100%
+    fireEvent.wheel(lightbox, { deltaY: 120, ctrlKey: true });
+    expect(within(lightbox).getByTestId('lightbox-zoom-level')).toHaveTextContent('100%');
+
+    // 普通滚轮（无 ctrl）维持原有翻页语义
+    fireEvent.wheel(lightbox, { deltaY: 120 });
+    expect(within(lightbox).getByTestId('lightbox-counter')).toHaveTextContent('2 / 2');
+    expect(within(lightbox).getByTestId('lightbox-zoom-level')).toHaveTextContent('100%');
+  });
+
+  it('＋/－按钮与比例按钮：放大→比例>100%、点比例恢复 100%、100% 时缩小按钮禁用', async () => {
+    const user = userEvent.setup();
+    renderGallery([artifact({ id: 33, filename: 'solo.png' })]);
+    const lightbox = await openLightboxAt('solo.png');
+
+    expect(within(lightbox).getByTestId('lightbox-zoom-out')).toBeDisabled();
+    await user.click(within(lightbox).getByTestId('lightbox-zoom-in'));
+    expect(within(lightbox).getByTestId('lightbox-zoom-level')).toHaveTextContent('150%');
+    expect(within(lightbox).getByTestId('lightbox-zoom-out')).toBeEnabled();
+
+    await user.click(within(lightbox).getByTestId('lightbox-zoom-out'));
+    expect(within(lightbox).getByTestId('lightbox-zoom-level')).toHaveTextContent('100%');
+
+    await user.click(within(lightbox).getByTestId('lightbox-zoom-in'));
+    await user.click(within(lightbox).getByTestId('lightbox-zoom-level'));
+    expect(within(lightbox).getByTestId('lightbox-zoom-level')).toHaveTextContent('100%');
+  });
+
+  it('双击放大/再双击复位；翻页后缩放复位', async () => {
+    const user = userEvent.setup();
+    renderGallery([
+      artifact({ id: 34, filename: 'a.png' }),
+      artifact({ id: 35, filename: 'b.png' }),
+    ]);
+    const lightbox = await openLightboxAt('a.png');
+
+    await user.dblClick(within(lightbox).getByTestId('lightbox-current'));
+    expect(within(lightbox).getByTestId('lightbox-zoom-level')).toHaveTextContent('250%');
+
+    // 放大后翻页（键盘 →）→ 新图从 100% 开始
+    await user.keyboard('{ArrowRight}');
+    expect(within(lightbox).getByTestId('lightbox-counter')).toHaveTextContent('2 / 2');
+    expect(within(lightbox).getByTestId('lightbox-zoom-level')).toHaveTextContent('100%');
+
+    await user.dblClick(within(lightbox).getByTestId('lightbox-current'));
+    expect(within(lightbox).getByTestId('lightbox-zoom-level')).toHaveTextContent('250%');
+    await user.dblClick(within(lightbox).getByTestId('lightbox-current'));
+    expect(within(lightbox).getByTestId('lightbox-zoom-level')).toHaveTextContent('100%');
   });
 });
