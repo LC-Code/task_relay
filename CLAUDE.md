@@ -104,6 +104,11 @@ cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web
 - **agent 版本 bump 纪律**：发版 diff 触及 `packages/agent|packages/shared` → 必须 bump
   `packages/agent/package.json` 版本（构建期 BUILD_SHA 注入 `x.y.z+sha`，hub 升级基线 = 下发 tarball 的
   VERSION；不 bump 则 Agents 页无法判定谁落后）。发版前跑 `node deploy/release-check.mjs` 自检（警告级）。
+- **服务器端一键发版（2026-12-24 起）**：`deploy/server-release.sh` 在生产服务器本机跑全链路
+  （拉标签→构建→push 私仓→重建容器→验证）；宿主只有 git+docker **无 node**（编译打包全在镜像内，
+  测试/release-check 质量门在驱动端打标签前做）。**标签先行**：`git tag release-<agentVER>+<短SHA>
+  <发布提交> && git push origin <标签>`（与容器 VERSION 一致、每次发版唯一），脚本默认取最近创建的
+  `release-*` 标签，`TAG=<ref>` 覆盖。详见 `docs/deploy-allinone.md` §9。
 - 两种形态别混：`deploy/docker-compose.yml`（hub 8080 + web 8081 两容器）是**开发/测试**形态；
   **部署/发布**一律走 all-in-one（`Dockerfile.allinone`，单容器 nginx 8082 = 静态 + /api 反代，
   runbook 见 `docs/deploy-allinone.md`，生产服务器即此形态）。

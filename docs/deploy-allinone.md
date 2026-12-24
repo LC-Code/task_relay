@@ -99,6 +99,9 @@ ssh user@47.94.48.220 'sh ~/taskrelay/run-taskrelay.sh'
 数据在命名卷 `taskrelay-data`，升级不丢；JWT 密钥不变 → 会话/agent token 不失效；秒级停启窗口。
 回滚：把脚本中镜像 tag 改为旧版本（如 `:0.1.0`）后重跑。
 
+**2026-12-24 起推荐**：服务器端一键发版 `deploy/server-release.sh`（§9）——标签驱动、
+服务器本机 build+push+run 全链路；本节发布机（WSL）流程仍有效，作应急/对照路径。
+
 ## 5. Agent 接入（服务器 hub）
 
 Web UI 创建 Agent 获取 `tr_` token 后，在目标机执行安装器（hub 下发链路同源）：
@@ -154,3 +157,44 @@ docker logs taskrelay-caddy | grep -i obtain # 查看签发/续期记录
 ```
 续期窗口由 LE 下发（证书到期前 ~3h），Caddy 自动完成；若连续续期失败（如 443 被安全组误关）会在日志报 error。
 安全组 8082 规则可删除（宿主已只绑 loopback，公网本就不可达）；80 无需开放（TLS-ALPN-01 不用它）。
+
+## 9. 服务器端一键发版（deploy/server-release.sh，2026-12-24 上线）
+
+发版全链路在生产服务器本机执行（不再依赖 WSL 发布机）。服务器已 clone 仓库到
+`~/codeRepositories/task_relay`（GitHub SSH key 已配），执行：
+
+```bash
+cd ~/codeRepositories/task_relay
+nohup bash deploy/server-release.sh > /tmp/server-release.log 2>&1 & tail -f /tmp/server-release.log
+```
+
+链路：拉取标签 → 解析发布 ref → `git archive` 干净导出 → 基镜像（缺失时经
+`docker.1ms.run` 镜像源拉取 re-tag，见 §2）→ 构建 all-in-one 镜像（BUILD_SHA 注入 +
+构建容器内存护栏，默认 `BUILD_MEMORY=1g`）→ 推送私仓（127.0.0.1:5000，双标签
+latest + 根 package.json 版本）→ 委托 `~/taskrelay/run-taskrelay.sh` 重建容器 →
+验证 health/digest/VERSION。环境变量覆盖：`TAG` / `REGISTRY` / `BUILD_MEMORY` /
+`MIRROR` / `EXPORT_DIR`。
+
+**标签先行契约（部署产物 = 被标签钉死的代码）**：发布驱动端先在 GitHub 给发布提交
+打标签并推送，服务器脚本再拉取构建：
+
+```bash
+git tag release-<agent包版本>+<短SHA> <发布提交> && git push origin <标签>
+# 例：release-0.3.5+eeb7101——与容器 VERSION 一致、每次发版唯一；agent 版本不变的
+# 连续发版靠 SHA 后缀区分（git 标签不可变，勿复用/强移旧名）
+```
+
+脚本默认取**最近创建**的 `release-*` 标签（`--sort=-creatordate`）；`TAG=<标签|分支|sha>`
+显式覆盖。标签落后 origin/main 仅 WARN 不阻断（允许有意发布旧 ref，如回滚重发）。
+
+**服务器环境边界**：宿主只有 git + docker + curl，**无 node**——编译打包全在镜像内
+（builder/proddeps 阶段）；测试质量门与 `release-check.mjs` bump 自检都在发布驱动端
+（打标签前）完成——slim node 镜像连 git 都没有，release-check 无法在容器内跑，
+服务器脚本不含该步骤。
+
+**运维注意**：
+- 2 核机构建约 20–40 分钟，务必 nohup 后台执行盯日志；
+- 主机 1.7GB 无 swap：`--memory` 为 best-effort 护栏（buildkit 尽力执行），构建 OOM
+  时加大 `BUILD_MEMORY` 重试；根治仍建议加 swap / 给 gupiao 设限（§3，待用户决策）；
+- 定期 `docker builder prune -f` 清理构建缓存（盘 40G，缓存随发版累积）；
+- 回滚：`TAG=<旧提交>` 重跑（会给旧代码重新构建），或私仓旧 manifest 重打 latest。
