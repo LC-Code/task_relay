@@ -32,6 +32,7 @@ npm run test                            # 全 workspace vitest
 npm run test -w @taskrelay/hub          # 单 workspace（hub | agent | web | shared）
 npm run test:coverage -w @taskrelay/hub # 覆盖率门槛 80/75/80/80（硬编码于各 vitest.config）
 npm run typecheck                       # tsc -b 全仓
+git pull --rebase origin main           # 推送前同步（多机 Agent 自动推进 main）：先本地 commit 再变基，冲突 → git rebase --continue；勿手动 stash/pop
 cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web 8081）
 ```
 
