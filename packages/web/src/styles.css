@@ -1590,11 +1590,11 @@ input[type='radio'] {
   font-size: 12px;
 }
 
-/* 输入区操作行（选图 + 发送）：右对齐；选图按钮与发送按钮同族 */
-/* 发送行：输入框与发送按钮同行（发送按钮随于输入框之后、底边对齐） */
+/* 发送行：输入框与发送按钮同行（按钮垂直居中——底边对齐会让矮按钮与高输入框
+   出现明显高低落差，不符合聊天输入区惯例） */
 .chat-send-line {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   gap: 8px;
 }
 .chat-send-line textarea {
