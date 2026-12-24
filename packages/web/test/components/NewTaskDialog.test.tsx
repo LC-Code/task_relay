@@ -117,7 +117,8 @@ describe('NewTaskDialog', () => {
     await user.upload(screen.getByTestId('task-image-input'), file);
     await waitFor(() => expect(screen.getAllByTestId('task-image-item')).toHaveLength(1));
     await user.click(screen.getByTestId('task-image-remove'));
-    await waitFor(() => expect(screen.queryByTestId('task-image-strip')).toBeNull());
+    // 占位格行常驻：移除全部缩略图后 strip 仍在、item 归零（UI 改相册添加格形态）
+    await waitFor(() => expect(screen.queryAllByTestId('task-image-item')).toHaveLength(0));
     await user.selectOptions(screen.getByLabelText('项目'), '1');
     await user.type(screen.getByLabelText('标题'), 'noimg');
     await user.click(screen.getByTestId('task-create-submit'));

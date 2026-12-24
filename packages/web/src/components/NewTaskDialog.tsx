@@ -489,12 +489,28 @@ export function NewTaskDialog({
 
         <span className="field-label">图片附件</span>
         <span className="field-hint">随任务上传的参考图（截图/设计稿等），Agent 执行时可查看；支持 png/jpeg/webp/gif</span>
-        <div className="img-upload-row">
-          <button type="button" data-testid="task-image-pick" disabled={uploading} onClick={() => fileInputRef.current?.click()}>
-            <Icon name="image-plus" />
-            {uploading ? '上传中…' : '上传图片'}
+        {/* 相册添加格形态：缩略图格 + 虚线占位格同排换行；占位格常驻（点击选文件/Ctrl+V 粘贴），
+            移除按钮浮于缩略图右上角 */}
+        <div className="img-tiles" data-testid="task-image-strip">
+          {images.map((im, idx) => (
+            <span className="img-tile" key={`${im.id}-${idx}`} data-testid="task-image-item">
+              {im.previewUrl ? <img src={im.previewUrl} alt={im.filename} /> : <span className="img-fallback">{im.filename}</span>}
+              <button type="button" aria-label={`移除 ${im.filename}`} data-testid="task-image-remove" onClick={() => removeImage(idx)}>
+                <Icon name="x" />
+              </button>
+            </span>
+          ))}
+          <button
+            type="button"
+            className="img-add-tile"
+            data-testid="task-image-pick"
+            disabled={uploading}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Icon name="image-plus" size={20} />
+            <span>{uploading ? '上传中…' : '上传图片'}</span>
+            <span className="img-add-hint">点击或 Ctrl+V</span>
           </button>
-          <span className="hint">或直接 Ctrl+V 粘贴截图</span>
           <input
             ref={fileInputRef}
             data-testid="task-image-input"
@@ -509,18 +525,6 @@ export function NewTaskDialog({
             }}
           />
         </div>
-        {images.length > 0 ? (
-          <div className="img-strip" data-testid="task-image-strip">
-            {images.map((im, idx) => (
-              <span className="img-item" key={`${im.id}-${idx}`} data-testid="task-image-item">
-                {im.previewUrl ? <img src={im.previewUrl} alt={im.filename} /> : <span className="img-fallback">{im.filename}</span>}
-                <button type="button" aria-label={`移除 ${im.filename}`} data-testid="task-image-remove" onClick={() => removeImage(idx)}>
-                  <Icon name="x" />
-                </button>
-              </span>
-            ))}
-          </div>
-        ) : null}
 
         <label className="check-label" htmlFor="nt-autocommit">
           <input id="nt-autocommit" data-testid="task-autocommit" type="checkbox" checked={autoCommit} onChange={(e) => setAutoCommit(e.target.checked)} />

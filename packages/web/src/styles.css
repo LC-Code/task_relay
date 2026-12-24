@@ -336,12 +336,86 @@ input[type='radio'] {
   background: var(--accent-soft);
 }
 
-/* 图片附件：上传行 + 缩略图条 */
-.img-upload-row {
+/* 图片附件（新建任务）：相册添加格形态——缩略图格 + 虚线占位格同排换行；
+   聊天待发送缩略图条仍走下方 .img-strip/.img-item（旧形态保留） */
+.img-tiles {
   display: flex;
-  align-items: center;
   gap: 10px;
-  margin-top: 2px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.img-tile {
+  position: relative;
+  width: 96px;
+  height: 96px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  overflow: hidden;
+}
+.img-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.img-tile .img-fallback {
+  border: none;
+  padding: 4px;
+  max-width: 100%;
+  word-break: break-all;
+}
+.img-tile > button {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  line-height: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: #0f172ad9;
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+.img-tile > button:hover {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.img-add-tile {
+  width: 96px;
+  height: 96px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: 1.5px dashed var(--border);
+  border-radius: var(--radius);
+  background: #1e293b66;
+  color: var(--muted);
+  cursor: pointer;
+}
+.img-add-tile:hover:not(:disabled),
+.img-add-tile:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.img-add-tile:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.img-add-tile > span {
+  font-size: 12px;
+  line-height: 1.3;
+}
+.img-add-hint {
+  font-size: 11px;
+  color: var(--muted);
 }
 .img-strip {
   display: flex;
@@ -2912,6 +2986,9 @@ section[aria-label='审计日志'] {
     min-height: 38px;
   }
   .img-item > button {
+    min-height: 0;
+  }
+  .img-tile > button {
     min-height: 0;
   }
 
