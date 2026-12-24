@@ -160,15 +160,20 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
   （全量消息列表；懒过期：Hub 无定时器，读取/新发时把超宽限期
   （CHAT_EXPIRE_S=超时+60s）的 pending 回合置 failed{timeout}）
 - REST 端点（用户 JWT；IDOR：非属主一律 404）：POST /api/chat/sessions（绑定项目，活跃上限
-  CHAT_SESSION_CAP=20→429；超 24h 无活动的孤儿 active 会话在下次创建/**列表读取**时自动回收关闭
-  ——防 cap 死路；可选 `followup_of`（T-编号）=接续任务场景：归属+同项目校验（不存在/他人/跨项目
+  CHAT_SESSION_CAP=20→429；**T-α 起支持可选 `first_message{content,image_ids?}`**：携带时
+  原子完成建会话+落首条 pending 消息+派发 chat_assign——全部校验（项目归属/followup 归属/
+  活跃上限/图片引用）前置通过才单事务落库，任一步失败零落库（**零孤儿**：草稿态首条消息
+  才建会话，空会话不再产生）；无在线 Agent→409 no_agent_online（不建）；空 content 且无图
+  →400（纯图合法）；不带 first_message 为旧调用兼容（仅建会话）。可选 `followup_of`
+  （T-编号）=接续任务场景：归属+同项目校验（不存在/他人/跨项目
   → 404 source_not_found）后落库 `chat_sessions.source_task_id`（内部 id，无 FK 同
   tasks.chat_session_id 先例）→ 首轮 chat_assign prompt 角色块改「创建接续任务（接续自
   T-n『标题』）」并烘入【源任务上下文】块（编号/标题/描述/结果摘要/状态；描述与结果摘要各截断
-  800、缺失字段省略；悬空 id 防御性回落普通角色块）——Web 接续入口预填与手动填编号统一随会话
-  下发）· **GET /api/chat/sessions（T-63 会话列表：可选 `project_id`/`status=active|closed` 过滤，
+  800、缺失字段省略；悬空 id 防御性回落普通角色块）——Web 接续入口预填与手动填编号统一随
+  **首条消息**下发）· **GET /api/chat/sessions（T-63 会话列表：可选 `project_id`/`status=active|closed` 过滤，
   active 优先 + updated_at 倒序 ≤100 条；列表项含 preview=最近一条对话消息单行截断 80 字、
-  message_count、summary）** · GET /api/chat/sessions/:id · DELETE /api/chat/sessions/:id（幂等 204；
+  message_count、summary；T-α 起 24h 懒回收已移除——结束仅显式操作）** · GET /api/chat/sessions/:id ·
+  DELETE /api/chat/sessions/:id（幂等 204；
   T-63 起语义=**显式结束会话**（会话页「结束」按钮）——对话框卸载**不再**调用）· POST …/messages
   （无在线 Agent→409 no_agent_online；回合未消→409 turn_in_progress；会话关闭→409 session_closed；
   纯空白 content 且无图→400；可选 `image_ids` ≤3：归属违者 404 upload_not_found、单张 >5MB/超张数
@@ -185,15 +190,19 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
   **图片完整转存**：会话消息引用的 uploads 自动并入 image_ids（去重、上限 20 与任务附件 schema 对齐）
   转写为任务 screenshot 附件（执行 Agent 经 assign 帧 attachments 直接可见；uploads 行随即删除）→
   会话即关闭（closed 历史只读）
-- **会话中心（T-63）**：聊一聊从「新建任务对话框的临时附属」升级为可管理会话体系——
+- **会话中心（T-63 + T-α 草稿态）**：聊一聊从「新建任务对话框的临时附属」升级为可管理会话体系——
   ① Web 侧栏新增「会话」页（`#/chats`）：按项目浏览全部会话（项目名/状态徽标/预览/消息数/时间，
   10s 轻轮询同步）；active 会话可继续聊（复用 AgentChatPanel，父层 status 下降沿即时转只读），
   closed 只读；操作行 active=「结束会话」（DELETE）/ closed=「转为任务」（打开 NewTaskDialog
   `initialChatSession` 注入——会话绑定 + 面板直接展开 + 项目锁定，「从对话生成」总结回填后建任务）。
-  ② 新建任务对话框点「聊一聊」：同项目已有 active 会话 → **恢复接续**（列表取首条 → GET 详情），
-  不重复新建；「新开沟通」按钮为显式新开入口（旧会话保留）。③ 生命周期：**关闭对话框不再删除
-  会话**（误触/刷新/换设备均可从会话页找回），结束 = 会话页显式操作 + 服务端 24h 超时回收兜底
-  （创建与列表读取两路径懒回收；CHAT_SESSION_CAP=20 防堆积）。
+  ② 新建任务对话框点「聊一聊」（T-α）：只开**草稿态面板**（不查/不建/不恢复会话——同项目已有
+  active 会话时面板顶部轻提示「去会话中心继续」链接，不出现旧对话内容；**恢复/续聊仅由会话页
+  承担**）；**首条消息发出才建会话**（POST first_message 原子路径），首条发出前项目可切换、发出后
+  锁定；web 侧失败重试幂等（发送前快照项目 active 会话 id 集，失败重查、新增者即本次所建 →
+  绑定复用不重复建）；移动端「聊一聊」跳 `#/chats?new[=<项目>]` 新建会话表单并预选当前项目
+  （路由查询串仅 chats 路由认，其余带查询串 notfound）。③ 生命周期：**关闭对话框不再删除
+  会话**（误触/刷新/换设备均可从会话页找回），结束 = 会话页显式操作（**T-α 起 24h 超时懒回收
+  已移除**——草稿态下空会话不再产生，其防孤儿使命消失；CHAT_SESSION_CAP=20 防堆积）。
 
 ### 1.9 升级通道与取消回滚（upgrade / upgrade_* 帧 + cancel.rollback；docs/agent-upgrade.md）
 - **能力声明（caps）**：hello 可选字段 `caps:[…]`（现枚举 `["upgrade"]`，shared AGENT_CAPS）——

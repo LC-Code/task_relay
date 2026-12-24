@@ -110,28 +110,15 @@ export function getChatSessionRow(db: Database.Database, id: number, userId: num
 
 /* ---------- 会话生命周期 ---------- */
 
-/** 孤儿会话回收窗（小时）：超窗无活动的 active 会话在下次创建/列表读取时自动关闭
- *  （防 cap 死路：浏览器崩溃/放弃留下的 active 会话不阻塞新沟通；T-63 起关闭对话框不再
- *  删除会话，本回收 + 会话页显式「结束」共同兜底生命周期） */
-const STALE_SESSION_RECLAIM_H = 24;
-
-/** 超窗 active 会话懒回收（创建新会话 / 会话列表读取两路径共用） */
-function reclaimStaleChatSessions(db: Database.Database, userId: number): void {
-  db.prepare(
-    "UPDATE chat_sessions SET status = 'closed', updated_at = datetime('now') WHERE user_id = ? AND status = 'active' AND updated_at < datetime('now', ?)",
-  ).run(userId, `-${STALE_SESSION_RECLAIM_H} hours`);
-}
-
-/** 创建聊天会话（绑定项目；活跃会话上限防孤儿堆积；超窗孤儿会话先回收）。
- *  followupOf（T-编号，可选）：接续任务场景——归属+同项目校验（不存在/他人/跨项目 →
- *  source_not_found，404 语义，与 project 同批前置防半途失败），通过后落库 source_task_id
- *  （内部 id，无 FK 同 tasks.chat_session_id 先例）→ 首轮 prompt 烘入【源任务上下文】块 */
-export function createChatSessionForUser(
+/** 建会话前置校验（创建两路径共用：不带消息旧调用 / 带首条消息原子路径）：
+ *  项目归属（project_not_found）+ followup 归属同项目（source_not_found）+ 活跃上限
+ *  （chat_session_cap）——全部前置通过才允许落库（与 project 同批前置防半途失败） */
+function chatSessionCreateGuards(
   db: Database.Database,
   userId: number,
   projectId: number,
   followupOf?: string | null,
-): ChatServiceResult<{ session: ChatSessionRow }> {
+): { ok: true; sourceTaskId: number | null } | { ok: false; code: string } {
   if (!getProject(db, projectId, userId)) return { ok: false, code: 'project_not_found' };
   let sourceTaskId: number | null = null;
   if (followupOf) {
@@ -139,19 +126,78 @@ export function createChatSessionForUser(
     if (!src || src.user_id !== userId || src.project_id !== projectId) return { ok: false, code: 'source_not_found' };
     sourceTaskId = src.id;
   }
-  reclaimStaleChatSessions(db, userId);
   const active = (db.prepare("SELECT COUNT(*) AS n FROM chat_sessions WHERE user_id = ? AND status = 'active'").get(userId) as { n: number }).n;
   if (active >= CHAT_SESSION_CAP) return { ok: false, code: 'chat_session_cap' };
+  return { ok: true, sourceTaskId };
+}
+
+/** 创建聊天会话（不带消息旧路径，兼容既有调用；T-α 后 Web 草稿态不再使用——
+ *  会话仅在首条消息发出时经 createChatSessionWithFirstMessageForUser 原子创建）。
+ *  followupOf（T-编号，可选）：接续任务场景——归属+同项目校验后落库 source_task_id
+ *  （内部 id，无 FK 同 tasks.chat_session_id 先例）→ 首轮 prompt 烘入【源任务上下文】块 */
+export function createChatSessionForUser(
+  db: Database.Database,
+  userId: number,
+  projectId: number,
+  followupOf?: string | null,
+): ChatServiceResult<{ session: ChatSessionRow }> {
+  const guards = chatSessionCreateGuards(db, userId, projectId, followupOf);
+  if (!guards.ok) return guards;
   const info = db.prepare('INSERT INTO chat_sessions (user_id, project_id, source_task_id) VALUES (?, ?, ?)').run(
     userId,
     projectId,
-    sourceTaskId,
+    guards.sourceTaskId,
   );
   const row = db.prepare('SELECT * FROM chat_sessions WHERE id = ?').get(Number(info.lastInsertRowid)) as ChatSessionRow;
   return { ok: true, session: row };
 }
 
-/** 会话关闭（历史只读）：任务创建成功 / 会话页显式结束 / 孤儿回收三路径共用 */
+/** 建会话并携首条消息原子完成（T-α 草稿态首条消息建会话）：全部校验（项目归属 /
+ *  followup 归属 / 活跃上限 / 图片引用归属与大小）前置通过后，单事务落会话 + 首条
+ *  pending 消息——任一步失败不落库（零孤儿：不再产生空会话行）。返回派发意图
+ *  （首轮 prompt 自带角色块 / 接续源任务上下文，同 postChatMessageForUser 首轮语义）。
+ *  纯图消息合法（content 空 + 带图）；空文本且无图 → invalid_request（与消息路由一致） */
+export function createChatSessionWithFirstMessageForUser(
+  db: Database.Database,
+  userId: number,
+  projectId: number,
+  content: string,
+  agentId: number,
+  opts: { followupOf?: string | null; imageIds?: number[] } = {},
+): ChatServiceResult<{ session: ChatSessionRow; message: ChatMessageRow; dispatch: ChatDispatch }> {
+  const guards = chatSessionCreateGuards(db, userId, projectId, opts.followupOf);
+  if (!guards.ok) return guards;
+  const imageIds = opts.imageIds ?? [];
+  if (content.trim() === '' && imageIds.length === 0) return { ok: false, code: 'invalid_request' };
+  const refs = imageIds.length > 0 ? resolveChatImageRefs(db, userId, imageIds) : { ok: true as const, attachments: [] as ChatImageAttachment[] };
+  if (!refs.ok) return { ok: false, code: refs.code };
+  const project = getProject(db, projectId, userId);
+  const attachmentsJson = refs.attachments.length > 0 ? JSON.stringify(refs.attachments) : null;
+  const { session, message } = db.transaction(() => {
+    const sInfo = db.prepare('INSERT INTO chat_sessions (user_id, project_id, source_task_id) VALUES (?, ?, ?)').run(
+      userId,
+      projectId,
+      guards.sourceTaskId,
+    );
+    const sessionRow = db.prepare('SELECT * FROM chat_sessions WHERE id = ?').get(Number(sInfo.lastInsertRowid)) as ChatSessionRow;
+    const mInfo = db
+      .prepare(
+        "INSERT INTO chat_messages (chat_session_id, role, kind, content, status, attachments_json) VALUES (?, 'user', 'message', ?, 'pending', ?)",
+      )
+      .run(sessionRow.id, content, attachmentsJson);
+    const messageRow = db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(Number(mInfo.lastInsertRowid)) as ChatMessageRow;
+    return { session: sessionRow, message: messageRow };
+  })();
+  const prompt = buildChatTurnPrompt(db, session, content, project, refs.attachments);
+  return {
+    ok: true,
+    session,
+    message,
+    dispatch: { agentId, frame: buildAssignFrame(session, message, prompt, project, undefined, refs.attachments) },
+  };
+}
+
+/** 会话关闭（历史只读）：任务创建成功 / 会话页显式结束两路径共用 */
 export function closeChatSession(db: Database.Database, chatSessionId: number): void {
   db.prepare("UPDATE chat_sessions SET status = 'closed', updated_at = datetime('now') WHERE id = ? AND status = 'active'").run(chatSessionId);
 }
@@ -181,15 +227,14 @@ function previewOf(content: string | null): string | null {
 /**
  * 会话列表（属主全部会话；可选按项目/状态过滤）：active 优先 + updated_at 倒序，
  * 上限 CHAT_SESSION_LIST_LIMIT。preview = 最近一条对话消息（kind=message）单行截断；
- * message_count = 对话消息条数（元回合不计）。读取前懒回收 24h 超窗 active 会话
- * （会话页打开即回收——关闭对话框不再删除后的生命周期兜底）。
+ * message_count = 对话消息条数（元回合不计）。
+ * （T-α 起 24h 懒回收已移除：空会话不再产生，其防孤儿使命消失；CHAT_SESSION_CAP 兜底）
  */
 export function listChatSessionsForUser(
   db: Database.Database,
   userId: number,
   opts: { projectId?: number; status?: 'active' | 'closed' } = {},
 ): ChatSessionListItemDTO[] {
-  reclaimStaleChatSessions(db, userId);
   const conds = ['s.user_id = ?'];
   const params: unknown[] = [userId];
   if (opts.projectId !== undefined) {

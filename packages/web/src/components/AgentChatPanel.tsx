@@ -21,7 +21,10 @@ import type { ChatMessage, ChatSession } from '../api/types';
 export type { ChatSummarySettled } from './chatSummary';
 
 /**
- * Agent 沟通面板（需求沟通聊天）：新建任务对话框侧栏。
+ * Agent 沟通面板（需求沟通聊天）：新建任务对话框侧栏 / 会话中心右列。
+ * 草稿态（T-α）：session=null = 面板已开、会话未建——只开合不建库，首条消息经
+ *  onFirstSend 由父层调原子建会话接口（建会话+落首条+派发一步完成，零孤儿）；
+ *  成功后父层绑定会话并以 key 重挂载本组件为绑定态（消息经首轮轮询上屏）。
  * 实时性（P1）：`chat.event` 帧（USER_PUSH 第 8 帧）→ 按消息 id 去重合并，亚秒级到达；
  * REST 全量轮询保留作断线重连校准/降级兜底（会话消息量小，2s 间隔）。
  * 总结元回合终态监测：summarizeFromId（请求行 id）之后的 summary 行 = 成功（携 session.summary）；
@@ -40,7 +43,8 @@ interface PendingImage {
 }
 
 export interface AgentChatPanelProps {
-  session: ChatSession;
+  /** 会话；null = 草稿态（面板已开、会话未建，首条消息经 onFirstSend 原子建会话） */
+  session: ChatSession | null;
   /** 测试注入；缺省模块单例 */
   client?: ApiClient;
   /** 收起面板（会话保留，可再展开）；缺省不渲染 ✕（移动端全屏已有顶栏 ‹ 返回，叉冗余） */
@@ -50,6 +54,13 @@ export interface AgentChatPanelProps {
   onSummarySettled?: (result: ChatSummarySettled) => void;
   /** 轮询间隔毫秒（缺省 2000；测试注入小值加速） */
   pollIntervalMs?: number;
+  /** 草稿态首条消息发送（父层调原子建会话接口并绑定会话）：成功 resolve 后本组件随父层
+   *  key 重挂载为绑定态；抛 ApiError → 面板显示错误码文案（输入回填可重试，不丢内容） */
+  onFirstSend?: (content: string, imageIds?: number[]) => Promise<void>;
+  /** 草稿态项目未选 → 输入禁用（提示先选项目；发出首条消息前项目可切换） */
+  draftProjectId?: number | null;
+  /** 草稿态轻提示：同项目已有进行中会话 → 顶部一行「去会话中心继续」链接（不阻断新建） */
+  hasExistingActive?: boolean;
 }
 
 const DEFAULT_POLL_MS = 2000;
@@ -61,11 +72,14 @@ export function AgentChatPanel({
   summarizeFromId,
   onSummarySettled,
   pollIntervalMs = DEFAULT_POLL_MS,
+  onFirstSend,
+  draftProjectId = null,
+  hasExistingActive = false,
 }: AgentChatPanelProps): ReactElement {
   const api = client ?? getDefaultClient();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   // 会话状态以轮询回写为准（他端建任务关会话等场景面板即时反映只读态；创建时快照仅初值）
-  const [sess, setSess] = useState<ChatSession>(session);
+  const [sess, setSess] = useState<ChatSession | null>(session);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -83,6 +97,9 @@ export function AgentChatPanel({
   pendingRef.current = pendingImages;
   const attUrlsRef = useRef<Record<number, string | null>>({});
   attUrlsRef.current = attUrls;
+  const draft = session === null;
+  const draftNoProject = draft && draftProjectId === null;
+  const sessionId = session?.id ?? null;
   // 卸载时回收全部 object URL（缩略图/预览；removePendingImage 单独回收）
   useEffect(
     () => () => {
@@ -101,14 +118,16 @@ export function AgentChatPanel({
   const settledRef = useRef(false);
   const onSummarySettledRef = useRef(onSummarySettled);
   onSummarySettledRef.current = onSummarySettled;
+  const onFirstSendRef = useRef(onFirstSend);
+  onFirstSendRef.current = onFirstSend;
   // 父层 session prop 状态下降沿（active→closed，如会话页显式「结束」）→ 本地立即转只读，
   // 不等下一轮轮询（2s 延迟内输入框仍可键入，结束操作应即时生效）
-  const sessionStatusRef = useRef(session.status);
+  const sessionStatusRef = useRef(session?.status);
   useEffect(() => {
-    if (sessionStatusRef.current === 'active' && session.status === 'closed') {
-      setSess((prev) => (prev.id === session.id && prev.status === 'active' ? { ...prev, status: 'closed' } : prev));
+    if (session && sessionStatusRef.current === 'active' && session.status === 'closed') {
+      setSess((prev) => (prev && prev.id === session.id && prev.status === 'active' ? { ...prev, status: 'closed' } : prev));
     }
-    sessionStatusRef.current = session.status;
+    sessionStatusRef.current = session?.status;
   }, [session]);
   // 轮询 tick 句柄（chat.event 帧到达后触发一轮校准；卸载/重建时复位为 no-op）
   const tickRef = useRef<() => void>(() => undefined);
@@ -118,6 +137,7 @@ export function AgentChatPanel({
   }, [summarizeFromId]);
 
   useEffect(() => {
+    if (sessionId === null) return; // 草稿态无会话可轮询
     let alive = true;
     // 总结终态判定走共享纯函数（chatSummary.ts，与移动端对话框轮询同源）
     const detectSummary = (res: { session: ChatSession; messages: ChatMessage[] }): void => {
@@ -131,7 +151,7 @@ export function AgentChatPanel({
     };
     const tick = async (): Promise<void> => {
       try {
-        const res = await api.getChatSession(session.id);
+        const res = await api.getChatSession(sessionId);
         if (!alive) return;
         setMessages(res.messages);
         setSess(res.session);
@@ -153,17 +173,17 @@ export function AgentChatPanel({
       clearInterval(timer);
       tickRef.current = () => undefined;
     };
-  }, [api, session.id, pollIntervalMs]);
+  }, [api, sessionId, pollIntervalMs]);
 
   // chat.event 实时帧（P1 第 8 帧）：按消息 id 去重合并（已存在=状态推进替换，不存在=追加排序），
   // 随后立即 REST 校准一轮（summary 终态判定依赖 session.summary，帧载荷不携带）
   const store = useWsStore();
   useEffect(() => {
-    if (!store) return;
+    if (!store || sessionId === null) return;
     return store.onFrame((frame) => {
       if (typeof frame !== 'object' || frame === null) return;
       const f = frame as { type?: unknown; session_id?: unknown; message?: unknown };
-      if (f.type !== 'chat.event' || f.session_id !== session.id) return;
+      if (f.type !== 'chat.event' || f.session_id !== sessionId) return;
       const msg = f.message as ChatMessage | undefined;
       if (!msg || typeof msg.id !== 'number') return;
       setMessages((prev) => {
@@ -177,7 +197,7 @@ export function AgentChatPanel({
       });
       tickRef.current();
     });
-  }, [store, session.id]);
+  }, [store, sessionId]);
 
   // 气泡缩略图 URL：消息附件 → fetchUpload blob → objectURL（null=拉取失败，如建任务转存后 404 → 占位）
   useEffect(() => {
@@ -213,11 +233,29 @@ export function AgentChatPanel({
   }
 
   const send = async (content: string, imageIds?: number[]): Promise<void> => {
-    if (sending || pending || sess.status === 'closed') return;
+    if (sending || pending || sess?.status === 'closed') return;
+    // 草稿态：首条消息经父层原子建会话（成功后父层绑定会话 + key 重挂载为绑定态）
+    if (draft) {
+      if (draftNoProject || !onFirstSendRef.current) return;
+      setSending(true);
+      setSendError(null);
+      try {
+        await onFirstSendRef.current(content, imageIds);
+        // 成功路径由父层重挂载承接，无需本地善后
+      } catch (err) {
+        setSendError(err instanceof ApiError ? err.code : 'send_failed');
+        // 输入回填（消息未落库无处可显，回填才可重试/修改；待发送图片队列本就未清空）
+        setInput(content);
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
+    if (sessionId === null) return;
     setSending(true);
     setSendError(null);
     try {
-      const msg = await api.postChatMessage(session.id, content, imageIds);
+      const msg = await api.postChatMessage(sessionId, content, imageIds);
       setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
       // 发送成功 → 本地预览种子接管缩略图（同内容免再 fetch），清空待发送队列（所有权移交，不回收 URL）
       if (imageIds && imageIds.length > 0 && pendingRef.current.length > 0) {
@@ -307,7 +345,7 @@ export function AgentChatPanel({
   /** Ctrl+V 粘贴截图：剪贴板含图片文件 → 拦截默认粘贴（防占位文本插进输入框）走统一
    *  选图上传管线（类型/大小/条数校验同源）；纯文本粘贴不动（默认行为自然落回 textarea） */
   const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>): void => {
-    if (sess.status === 'closed') return;
+    if (sess?.status === 'closed' || draftNoProject) return;
     const items = e.clipboardData?.items;
     if (!items) return;
     const files: File[] = [];
@@ -335,8 +373,9 @@ export function AgentChatPanel({
     if (idx >= 0) setLightboxIndex(idx);
   };
 
-  const closed = sess.status === 'closed';
-  const canSubmit = !closed && !sending && !pending && !uploading && (input.trim() !== '' || pendingImages.length > 0);
+  const closed = sess?.status === 'closed';
+  const canSubmit =
+    !closed && !sending && !pending && !uploading && !draftNoProject && (input.trim() !== '' || pendingImages.length > 0);
 
   return (
     <div className="chat-panel" data-testid="chat-panel" aria-label="Agent 沟通">
@@ -346,7 +385,11 @@ export function AgentChatPanel({
             <Icon name="messages-square" />
             Agent 沟通
           </h3>
-          <p className="field-hint">与 Agent 对话澄清需求、确认方案（可发送图片辅助说明）；沟通后可用描述框上方「从对话生成」回填标题与描述，对话记录与图片将作为任务起始上下文</p>
+          <p className="field-hint">
+            {draft
+              ? '与 Agent 对话澄清需求、确认方案（可发送图片辅助说明）；发出第一条消息即创建沟通会话并绑定当前所选项目'
+              : '与 Agent 对话澄清需求、确认方案（可发送图片辅助说明）；沟通后可用描述框上方「从对话生成」回填标题与描述，对话记录与图片将作为任务起始上下文'}
+          </p>
         </div>
         {onClose ? (
           <button type="button" className="modal-close" data-testid="chat-close" aria-label="收起沟通面板" onClick={onClose}>
@@ -355,9 +398,19 @@ export function AgentChatPanel({
         ) : null}
       </div>
 
+      {/* 草稿态轻提示（T-α）：同项目已有进行中会话 → 指引去会话中心续聊，不阻断在此新开 */}
+      {draft && hasExistingActive ? (
+        <p className="hint chat-existing-hint" data-testid="chat-existing-hint">
+          该项目有进行中沟通，
+          <a href="#/chats">去会话中心继续 ›</a>
+        </p>
+      ) : null}
+
       <div className="chat-messages" data-testid="chat-messages" ref={scrollRef}>
         {visible.length === 0 ? (
-          <p className="hint chat-empty">说说你的大致想法，例如「我想给报表页加导出功能，不确定 CSV 还是 Excel 合适」，Agent 会帮你澄清需求、确认方案；也可点「图片」或 Ctrl+V 粘贴截图辅助说明</p>
+          <p className="hint chat-empty">
+            说说你的大致想法，例如「我想给报表页加导出功能，不确定 CSV 还是 Excel 合适」，Agent 会帮你澄清需求、确认方案；也可点「图片」或 Ctrl+V 粘贴截图辅助说明
+          </p>
         ) : (
           visible.map((m) => (
             <div key={m.id} className={`chat-msg chat-msg-${m.role}`} data-testid={`chat-msg-${m.role}`}>
@@ -452,7 +505,7 @@ export function AgentChatPanel({
             type="button"
             className="img-add-tile"
             data-testid="chat-image-pick"
-            disabled={closed || uploading || pendingImages.length >= CHAT_IMAGE_MAX_PER_MSG}
+            disabled={closed || draftNoProject || uploading || pendingImages.length >= CHAT_IMAGE_MAX_PER_MSG}
             aria-label="发送图片"
             title={`发送图片或 Ctrl+V 粘贴截图（每条 ≤${CHAT_IMAGE_MAX_PER_MSG} 张、单张 ≤5MB）`}
             onClick={() => fileInputRef.current?.click()}
@@ -478,8 +531,16 @@ export function AgentChatPanel({
             value={input}
             rows={3}
             maxLength={CHAT_TEXT_MAX}
-            placeholder={closed ? '会话已结束（已由其创建任务）' : pending ? '等待 Agent 回复…' : '输入你的问题或补充（Enter 发送，Shift+Enter 换行）'}
-            disabled={closed || sending}
+            placeholder={
+              closed
+                ? '会话已结束（已由其创建任务）'
+                : draftNoProject
+                  ? '请先在左侧选择项目（沟通在项目仓库内进行）…'
+                  : pending
+                    ? '等待 Agent 回复…'
+                    : '输入你的问题或补充（Enter 发送，Shift+Enter 换行）'
+            }
+            disabled={closed || sending || draftNoProject}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={onKeyDown}
             onPaste={onPaste}

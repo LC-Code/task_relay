@@ -165,9 +165,22 @@ export type NotificationsResponse = z.infer<typeof NotificationsResponseSchema>;
 
 /** POST /api/chat/sessions 请求：聊天会话绑定项目（Agent 在该项目仓库内沟通）；
  *  followup_of 可选（T-编号）：接续任务场景——Hub 按归属+同项目校验（违者 404 source_not_found）
- *  后落库 source_task_id，首轮 prompt 烘入【源任务上下文】块 */
+ *  后落库 source_task_id，首轮 prompt 烘入【源任务上下文】块。
+ *  first_message 可选（T-α 草稿态：面板先开、首条消息才建会话）：携带时 Hub 原子完成
+ *  建会话 + 落首条消息 + 派发 chat_assign（任一步校验失败不落库，零孤儿）；形状与
+ *  ChatMessagePostSchema 同源（≤ CHAT_IMAGE_MAX_PER_MSG 张图、纯图消息合法） */
 export const CreateChatSessionRequestSchema = z
-  .object({ project_id: z.number().int().min(0), followup_of: PublicId.optional() })
+  .object({
+    project_id: z.number().int().min(0),
+    followup_of: PublicId.optional(),
+    first_message: z
+      .object({
+        content: z.string().max(CHAT_TEXT_MAX),
+        image_ids: z.array(z.number().int().min(1)).max(CHAT_IMAGE_MAX_PER_MSG).optional(),
+      })
+      .strict()
+      .optional(),
+  })
   .strict();
 
 /**

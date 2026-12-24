@@ -39,6 +39,21 @@ describe('parseRoute', () => {
     expect(parseRoute('#/chats/9999999999')).toEqual({ name: 'notfound' });
   });
 
+  it('会话页新建意图（#/chats?new[=<projectId>]，T-α 移动端聊一聊跳入）', () => {
+    expect(parseRoute('#/chats?new=3')).toEqual({ name: 'chats', sessionId: null, newSessionProjectId: 3 });
+    expect(parseRoute('#/chats?new')).toEqual({ name: 'chats', sessionId: null, newSessionProjectId: null });
+    // 非法项目值 → 意图保留但预选降级 null；未知查询参数 → notfound
+    expect(parseRoute('#/chats?new=abc')).toEqual({ name: 'chats', sessionId: null, newSessionProjectId: null });
+    expect(parseRoute('#/chats?foo=1')).toEqual({ name: 'notfound' });
+    // 选中会话时忽略 new（深链会话优先）
+    expect(parseRoute('#/chats/12?new=3')).toEqual({ name: 'chats', sessionId: 12 });
+  });
+
+  it('查询串仅 chats 路由认：其余路由带查询串 → notfound（不静默吞参）', () => {
+    expect(parseRoute('#/board?x=1')).toEqual({ name: 'notfound' });
+    expect(parseRoute('#/task/T-42?x=1')).toEqual({ name: 'notfound' });
+  });
+
   it('移动端「我的」页（App 壳 Tab 路由）', () => {
     expect(parseRoute('#/more')).toEqual({ name: 'more' });
     expect(parseRoute('#/more/x')).toEqual({ name: 'notfound' });

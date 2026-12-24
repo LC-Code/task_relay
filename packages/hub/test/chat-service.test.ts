@@ -26,6 +26,7 @@ import {
   closeChatSession,
   collectChatImageIds,
   createChatSessionForUser,
+  createChatSessionWithFirstMessageForUser,
   expireStaleChatTurns,
   findOnlineChatAgent,
   getChatSessionRow,
@@ -140,18 +141,124 @@ describe('createChatSessionForUser', () => {
     expect(createChatSessionForUser(db, u.id, p.id).ok).toBe(true);
   });
 
-  it('孤儿回收：超 24h 无活动的 active 会话在下次创建时自动关闭（防 cap 死路）', () => {
+  it('T-α 起 24h 懒回收已移除：超窗 active 会话不因新建被关闭（结束仅显式操作）', () => {
     const { u, p } = stack();
     const stale = mkSession(u.id, p.id);
     db.prepare("UPDATE chat_sessions SET updated_at = datetime('now', '-25 hours') WHERE id = ?").run(stale);
     const fresh = createChatSessionForUser(db, u.id, p.id);
     expect(fresh.ok).toBe(true);
-    expect(getChatSessionRow(db, stale, u.id)?.status).toBe('closed');
-    // 24h 内的活跃会话不受回收影响
-    const recent = mkSession(u.id, p.id);
-    createChatSessionForUser(db, u.id, p.id);
-    expect(getChatSessionRow(db, recent, u.id)?.status).toBe('active');
+    expect(getChatSessionRow(db, stale, u.id)?.status).toBe('active');
   });
+});
+
+describe('createChatSessionWithFirstMessageForUser（T-α 草稿态首条消息原子建会话）', () => {
+  it('成功：单事务落会话 + 首条 pending 用户行 + 派发帧（首轮角色块/workdir/无 resume）', () => {
+    const { u, p, agent } = stack();
+    const res = createChatSessionWithFirstMessageForUser(db, u.id, p.id, '想加导出功能', agent.id);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.session.project_id).toBe(p.id);
+    expect(res.session.status).toBe('active');
+    expect(res.message.role).toBe('user');
+    expect(res.message.status).toBe('pending');
+    expect(res.message.content).toBe('想加导出功能');
+    expect(res.dispatch.agentId).toBe(agent.id);
+    const frame = res.dispatch.frame;
+    expect(frame.type).toBe('chat_assign');
+    expect(frame.chat_id).toBe(res.session.id);
+    expect(frame.message_id).toBe(res.message.id);
+    expect(frame.workdir).toBe('/home/u/proj');
+    expect(frame.session_id).toBeUndefined();
+    expect(String(frame.prompt)).toContain('【需求沟通 · 平台自动追加】');
+    expect(String(frame.prompt)).toContain('想加导出功能');
+  });
+
+  it('带图首条消息：attachments 落库 + 帧 images 元数据 + prompt 烘【附带图片】', () => {
+    const { u, p, agent } = stack();
+    const up1 = mkUpload(u.id, 'a.png', 'image/png', 1024);
+    const up2 = mkUpload(u.id, 'b.png', 'image/png', 2048);
+    const res = createChatSessionWithFirstMessageForUser(db, u.id, p.id, '', agent.id, { imageIds: [up1, up2] });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.message.attachments_json).toBe(JSON.stringify([
+      { id: up1, filename: 'a.png', mime_type: 'image/png', size: 1024 },
+      { id: up2, filename: 'b.png', mime_type: 'image/png', size: 2048 },
+    ]));
+    expect(Array.isArray(frameImages(res.dispatch.frame))).toBe(true);
+    expect((frameImages(res.dispatch.frame) as unknown[]).length).toBe(2);
+    expect(String(res.dispatch.frame.prompt)).toContain('【附带图片】');
+  });
+
+  it('空文本且无图 → invalid_request；他人项目 → project_not_found（均零落库）', () => {
+    const { u, other, p, agent } = stack();
+    const before = sessionCount();
+    expect(createChatSessionWithFirstMessageForUser(db, u.id, p.id, '  ', agent.id)).toEqual({ ok: false, code: 'invalid_request' });
+    const p2 = createProject(db, { user_id: other.id, name: 'p2', repo_path: '/x', base_branch: 'main' });
+    expect(createChatSessionWithFirstMessageForUser(db, u.id, p2.id, 'hi', agent.id)).toEqual({ ok: false, code: 'project_not_found' });
+    expect(sessionCount()).toBe(before);
+  });
+
+  it('图片引用违例（他人上传 404 / 超 5MB 400）→ 不落库（零孤儿：会话与消息都不建）', () => {
+    const { u, other, p, agent } = stack();
+    const otherUp = mkUpload(other.id, '偷.png', 'image/png', 100);
+    const bigUp = mkUpload(u.id, '大.png', 'image/png', CHAT_IMAGE_MAX_BYTES + 1);
+    const before = sessionCount();
+    expect(createChatSessionWithFirstMessageForUser(db, u.id, p.id, '带图', agent.id, { imageIds: [otherUp] })).toEqual({
+      ok: false,
+      code: 'upload_not_found',
+    });
+    expect(createChatSessionWithFirstMessageForUser(db, u.id, p.id, '带图', agent.id, { imageIds: [bigUp] })).toEqual({
+      ok: false,
+      code: 'image_too_large',
+    });
+    expect(sessionCount()).toBe(before);
+  });
+
+  it('followup_of 携带：归属校验 + source_task_id 落库 + 首轮 prompt 烘【源任务上下文】', () => {
+    const { u, p, agent } = stack();
+    const src = mkTask(u.id, p.id, '源任务');
+    const res = createChatSessionWithFirstMessageForUser(db, u.id, p.id, '接续聊聊', agent.id, { followupOf: src.public_id });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(getChatSessionRow(db, res.session.id, u.id)?.source_task_id).toBe(src.id);
+    expect(String(res.dispatch.frame.prompt)).toContain('【源任务上下文 · 自动生成】');
+    expect(String(res.dispatch.frame.prompt)).toContain(src.public_id);
+    // 他人任务 → source_not_found 零落库
+    const before = sessionCount();
+    const otherTask = mkTask(u.id + 1, p.id, '他人任务');
+    expect(createChatSessionWithFirstMessageForUser(db, u.id, p.id, 'hi', agent.id, { followupOf: otherTask.public_id })).toEqual({
+      ok: false,
+      code: 'source_not_found',
+    });
+    expect(sessionCount()).toBe(before);
+  });
+
+  it('活跃会话达上限 → chat_session_cap（计数与旧路径同源）', () => {
+    const { u, p, agent } = stack();
+    for (let i = 0; i < CHAT_SESSION_CAP; i += 1) {
+      const res = createChatSessionWithFirstMessageForUser(db, u.id, p.id, `msg-${i}`, agent.id);
+      expect(res.ok).toBe(true);
+    }
+    const full = createChatSessionWithFirstMessageForUser(db, u.id, p.id, '超限', agent.id);
+    expect(full).toEqual({ ok: false, code: 'chat_session_cap' });
+  });
+
+  it('旧路径不带消息（createChatSessionForUser）行为不变：仅建会话零消息', () => {
+    const { u, p } = stack();
+    const res = createChatSessionForUser(db, u.id, p.id);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const n = (db.prepare('SELECT COUNT(*) AS n FROM chat_messages WHERE chat_session_id = ?').get(res.session.id) as { n: number }).n;
+    expect(n).toBe(0);
+  });
+
+  function sessionCount(): number {
+    return (db.prepare('SELECT COUNT(*) AS n FROM chat_sessions').get() as { n: number }).n;
+  }
+
+  function frameImages(frame: Record<string, unknown>): unknown {
+    return frame.images;
+  }
 });
 
 describe('findOnlineChatAgent / closeChatSession', () => {
@@ -883,7 +990,7 @@ describe('listChatSessionsForUser（会话列表 · T-63 会话中心）', () =>
     expect(item3.message_count).toBe(0);
   });
 
-  it('24h 无活动的 active 会话在读取时被懒回收为 closed（会话页打开即回收兜底）', () => {
+  it('T-α 起 24h 懒回收已移除：超窗 active 会话读取时保持 active（结束仅显式操作）', () => {
     const { u, p } = stack();
     const stale = mkSession(u.id, p.id);
     db.prepare("UPDATE chat_sessions SET updated_at = datetime('now', '-25 hours') WHERE id = ?").run(stale);
@@ -891,7 +998,7 @@ describe('listChatSessionsForUser（会话列表 · T-63 会话中心）', () =>
     const list = listChatSessionsForUser(db, u.id);
     const st = list.find((s) => s.id === stale)!;
     const fr = list.find((s) => s.id === fresh)!;
-    expect(st.status).toBe('closed');
+    expect(st.status).toBe('active');
     expect(fr.status).toBe('active');
   });
 

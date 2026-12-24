@@ -29,10 +29,10 @@ function resolveChatAgent(req: FastifyRequest, projectId: number): number | null
 }
 
 /** 服务层错误码 → HTTP 状态（not_found/project_not_found/source_not_found/upload_not_found → 404；
- *  image_too_large → 400；cap → 429；其余回合冲突 → 409） */
+ *  image_too_large/invalid_request → 400；cap → 429；其余回合冲突 → 409） */
 function errorStatus(code: string): number {
   if (code === 'not_found' || code === 'project_not_found' || code === 'source_not_found' || code === 'upload_not_found') return 404;
-  if (code === 'image_too_large') return 400;
+  if (code === 'image_too_large' || code === 'invalid_request') return 400;
   if (code === 'chat_session_cap') return 429;
   return 409;
 }
@@ -49,8 +49,7 @@ function parseSessionId(req: { params: { id: string } }, reply: FastifyReply): n
 
 export async function chatRoutes(app: FastifyInstance): Promise<void> {
   /** 会话列表（T-63 会话中心）：属主全部会话（active 优先 + updated_at 倒序，≤100 条），
-   *  可选 project_id / status 过滤（恢复接续入口 = status=active&project_id= 取首条）；
-   *  读取前懒回收 24h 超窗 active 会话 */
+   *  可选 project_id / status 过滤（恢复接续入口 = 会话中心按项目浏览 active 会话） */
   app.get<{ Querystring: { project_id?: string; status?: string } }>('/api/chat/sessions', { preHandler: pre }, (req, reply) => {
     let projectId: number | undefined;
     if (req.query.project_id !== undefined) {
@@ -69,11 +68,30 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
   });
 
   /** 创建聊天会话（绑定项目；活跃会话上限 429 chat_session_cap；
-   *  followup_of 可选=T-编号：接续场景归属+同项目校验，违者 404 source_not_found） */
+   *  followup_of 可选=T-编号：接续场景归属+同项目校验，违者 404 source_not_found。
+   *  first_message 可选（T-α 草稿态首条消息建会话）：携带时原子完成建会话+落首条+派发
+   *  chat_assign（任一步校验失败不落库，零孤儿）；无在线 Agent → 409 no_agent_online（不建）；
+   *  不携带 = 旧调用兼容（仅建会话，201 {session}） */
   app.post('/api/chat/sessions', { preHandler: pre }, async (req, reply) => {
     const parsed = CreateChatSessionRequestSchema.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
-    const res = chatService.createChatSessionForUser(req.server.db, req.user!.id, parsed.data.project_id, parsed.data.followup_of);
+    const { project_id, followup_of, first_message } = parsed.data;
+    if (first_message) {
+      // 空文本且无图 → 400（与消息端点同语义；纯图消息合法）
+      if (first_message.content.trim() === '' && (first_message.image_ids?.length ?? 0) === 0) {
+        return reply.code(400).send({ error: 'invalid_request' });
+      }
+      const agentId = resolveChatAgent(req, project_id);
+      if (agentId === null) return reply.code(409).send({ error: 'no_agent_online' });
+      const res = chatService.createChatSessionWithFirstMessageForUser(req.server.db, req.user!.id, project_id, first_message.content, agentId, {
+        followupOf: followup_of,
+        imageIds: first_message.image_ids,
+      });
+      if (!res.ok) return reply.code(errorStatus(res.code)).send({ error: res.code });
+      wsHub.agentSend(agentId, res.dispatch.frame);
+      return reply.code(201).send({ session: chatService.toChatSessionDTO(res.session), message: chatService.toChatMessageDTO(res.message) });
+    }
+    const res = chatService.createChatSessionForUser(req.server.db, req.user!.id, project_id, followup_of);
     if (!res.ok) return reply.code(errorStatus(res.code)).send({ error: res.code });
     return reply.code(201).send({ session: chatService.toChatSessionDTO(res.session) });
   });

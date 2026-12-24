@@ -9,7 +9,8 @@ import type { ChatMessage, ChatSession } from '../../src/api/types';
 
 /**
  * 新建任务对话框 · 移动端分支（≤640px）：
- * 聊一聊/继续沟通 → 跳 #/chats/:id 全屏会话页并关闭对话框（不渲染内嵌 aside 与生成行）；
+ * 聊一聊 → 跳 #/chats?new[=<项目>] 新建会话表单（预选当前项目；不渲染内嵌 aside、零建会话）；
+ * 已绑定会话（转为任务注入）「继续沟通」→ 跳 #/chats/:id 全屏会话页；
  * 转为任务（initialChatSession 注入）→ 挂载自动总结回填 + 项目锁定 + 提交携带 chat_session_id。
  */
 
@@ -107,64 +108,46 @@ function renderDialog(props: Partial<Parameters<typeof NewTaskDialog>[0]> = {}):
   return { onClose };
 }
 
-describe('NewTaskDialog 移动端（聊一聊 → 全屏会话页）', () => {
+describe('NewTaskDialog 移动端（聊一聊 → 会话中心新建表单）', () => {
   beforeEach(() => {
     localStorage.clear();
     window.location.hash = '';
     stubMatchMedia(true);
   });
 
-  it('未选项目点聊一聊 → 表单错误提示，不发起会话不跳转', async () => {
+  it('未选项目点聊一聊 → 跳 #/chats?new（表单默认预选）+ 关闭对话框；零建会话', async () => {
     const user = userEvent.setup();
     const h = harness();
     const { onClose } = renderDialog();
     await user.click(screen.getByTestId('task-chat-open'));
-    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('请先选择项目再发起沟通'));
-    expect(h.calls.some((c) => c.path === '/api/chat/sessions')).toBe(false);
-    expect(onClose).not.toHaveBeenCalled();
-    expect(window.location.hash).toBe('');
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    await waitFor(() => expect(window.location.hash).toBe('#/chats?new'));
+    expect(h.calls.some((c) => c.method === 'POST' && c.path === '/api/chat/sessions')).toBe(false);
   });
 
-  it('选项目后点聊一聊 → 创建会话 + 跳 #/chats/:id + 关闭对话框；无内嵌面板与生成行', async () => {
+  it('选项目后点聊一聊 → 跳 #/chats?new=<项目>（预选当前项目）+ 关闭对话框；无内嵌面板与生成行', async () => {
     const user = userEvent.setup();
     const h = harness();
     const { onClose } = renderDialog();
     await user.selectOptions(screen.getByLabelText('项目'), '1');
     await user.click(screen.getByTestId('task-chat-open'));
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-    expect(h.calls.some((c) => c.method === 'POST' && c.path === '/api/chat/sessions')).toBe(true);
-    await waitFor(() => expect(window.location.hash).toBe('#/chats/5'));
+    await waitFor(() => expect(window.location.hash).toBe('#/chats?new=1'));
+    expect(h.calls.some((c) => c.method === 'POST' && c.path === '/api/chat/sessions')).toBe(false);
     expect(screen.queryByTestId('chat-panel')).toBeNull();
     expect(screen.queryByTestId('task-chat-gen-row')).toBeNull();
-    // 会话已绑定：按钮转「继续沟通」，再点 = 同跳（关闭态幂等）
+    expect(screen.getByTestId('task-chat-open')).toHaveTextContent('聊一聊');
+  });
+
+  it('已绑定会话（转为任务注入）「继续沟通」→ 跳 #/chats/:id 全屏会话', async () => {
+    const user = userEvent.setup();
+    const h = harness();
+    h.state.sess = session({ id: 5, project_id: 1 });
+    const { onClose } = renderDialog({ initialChatSession: h.state.sess });
     expect(screen.getByTestId('task-chat-open')).toHaveTextContent('继续沟通');
     await user.click(screen.getByTestId('task-chat-open'));
-    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(2));
-    expect(window.location.hash).toBe('#/chats/5');
-  });
-
-  it('同项目已有 active 会话 → 恢复接续（GET 详情，不新建），跳该会话', async () => {
-    const user = userEvent.setup();
-    const h = harness();
-    h.state.activeSessions = [{ id: 7, project_id: 1, status: 'active' }];
-    h.state.sess = session({ id: 7, project_id: 1 });
-    renderDialog();
-    await user.selectOptions(screen.getByLabelText('项目'), '1');
-    await user.click(screen.getByTestId('task-chat-open'));
-    await waitFor(() => expect(window.location.hash).toBe('#/chats/7'));
-    expect(h.calls.some((c) => c.method === 'POST' && c.path === '/api/chat/sessions')).toBe(false);
-    expect(h.calls.some((c) => c.method === 'GET' && /^\/api\/chat\/sessions\?/.test(c.path))).toBe(true);
-  });
-
-  it('接续编号随移动端新建会话下发（followup_of）', async () => {
-    const user = userEvent.setup();
-    const h = harness();
-    renderDialog();
-    await user.selectOptions(screen.getByLabelText('项目'), '1');
-    await user.type(screen.getByTestId('task-followup'), 'T-9');
-    await user.click(screen.getByTestId('task-chat-open'));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
     await waitFor(() => expect(window.location.hash).toBe('#/chats/5'));
-    expect(h.calls.find((c) => c.method === 'POST' && c.path === '/api/chat/sessions')?.body).toEqual({ project_id: 1, followup_of: 'T-9' });
   });
 });
 

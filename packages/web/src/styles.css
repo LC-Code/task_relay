@@ -1399,6 +1399,20 @@ input[type='radio'] {
   color: var(--text);
 }
 
+/* 草稿态轻提示（T-α）：同项目已有进行中会话 → 指引去会话中心续聊（不阻断在此新开） */
+.chat-existing-hint {
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  font-size: 12px;
+}
+.chat-existing-hint a {
+  color: var(--accent);
+  margin-left: 2px;
+  white-space: nowrap;
+}
+
 /* 消息区：容器内滚动（面板整体不撑破视口），新消息经 ref 滚到底；
    flex 吃满面板剩余高度（面板高度=视口可用高度，见 .chat-panel），不再设 vh 上限小窗 */
 .chat-messages {

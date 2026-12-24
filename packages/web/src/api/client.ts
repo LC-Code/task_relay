@@ -369,6 +369,25 @@ export class ApiClient {
     return res.session;
   }
 
+  /** 建会话并携首条消息原子完成（T-α 草稿态：面板先开、首条消息才建会话）：
+   *  Hub 单事务落会话+首条 pending 消息+派发 chat_assign，任一步校验失败不落库（零孤儿）；
+   *  无在线 Agent → 409 no_agent_online；纯图消息合法（content 空 + 带图） */
+  async createChatSessionWithMessage(
+    projectId: number,
+    content: string,
+    opts: { followupOf?: string; imageIds?: number[] } = {},
+  ): Promise<{ session: ChatSession; message: ChatMessage }> {
+    const res = await this.request<{ session: ChatSession; message: ChatMessage }>('POST', '/api/chat/sessions', {
+      project_id: projectId,
+      ...(opts.followupOf ? { followup_of: opts.followupOf } : {}),
+      first_message: {
+        content,
+        ...(opts.imageIds && opts.imageIds.length > 0 ? { image_ids: opts.imageIds } : {}),
+      },
+    });
+    return res;
+  }
+
   /** 会话详情 + 全量消息（面板轮询主读路径） */
   async getChatSession(id: number): Promise<ChatSessionResponse> {
     return this.request<ChatSessionResponse>('GET', `/api/chat/sessions/${id}`);

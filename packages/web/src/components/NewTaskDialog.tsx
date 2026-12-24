@@ -65,16 +65,19 @@ interface DialogImage {
  * 描述预填源任务标号/标题/工作内容 + 末尾【本次要做】标签（buildFollowupDescription），
  * 打开即聚焦描述框且光标在标签后——可直接键入接续描述；提交仍走 createTask(followup_of)。
  *
- * 需求沟通聊天（「聊一聊」）：选中项目后可发起 Agent 沟通会话（右侧面板对话澄清需求）；
- * 会话存续期间项目锁定（沟通内容绑定项目仓库）；描述框上方「从对话生成」把对话总结回填
- * 标题/描述（覆盖式——显式点击即授权）；提交带 chat_session_id → Hub 把沟通记录烘入任务
- * 起始上下文并关闭会话。
- * 移动端（≤640px）：不渲染内嵌 aside 与「从对话生成/新开沟通」行——「聊一聊/继续沟通」
- * 跳 #/chats/:id 全屏会话页并关闭对话框；「转为任务」（initialChatSession 注入）由挂载
- * 自动总结回填（已有 summary 直接回填），总结终态由对话框自身轮询判定（chatSummary.ts 共源）。
- * T-63 会话中心：点「聊一聊」时同项目已有 active 会话 → 恢复接续（GET 详情续聊）而非新建（显式「新开沟通」
- * 保留）；关闭对话框不再删除会话——进行中的会话随时在「会话」页找回续聊，closed 只读可转任务；
- * 服务端 24h 超时回收兜底。
+ * 需求沟通聊天（「聊一聊」，T-α 草稿态）：点开只开合面板（不查/不建/不恢复会话——chat_sessions
+ * 零新增）；首条消息发出才经原子建会话接口真正建会话（建会话+落首条+派发一步完成，零孤儿）。
+ * 首条消息发出前项目可切换（会话未绑定仓库），发出后锁定；同项目已有 active 会话 → 面板顶部
+ * 轻提示去 #/chats 会话中心续聊（不再恢复旧会话——旧语境与新建任务无关，避免误消耗）。
+ * 发送失败重试幂等：发送前快照该项目 active 会话 id 集，失败后重查、新增者即本次所建 →
+ * 绑定复用不重复建。描述框上方「从对话生成」把对话总结回填标题/描述（覆盖式——显式点击
+ * 即授权）；提交带 chat_session_id → Hub 把沟通记录烘入任务起始上下文并关闭会话。
+ * 移动端（≤640px）：不渲染内嵌 aside 与「从对话生成」行——「聊一聊」跳 #/chats?new=<项目>
+ * 新建会话表单（预选当前项目）并关闭对话框；已绑定会话（转为任务注入）「继续沟通」跳
+ * #/chats/:id；「转为任务」（initialChatSession 注入）由挂载自动总结回填（已有 summary 直接
+ * 回填），总结终态由对话框自身轮询判定（chatSummary.ts 共源）。
+ * T-63 会话中心：关闭对话框不删会话——进行中的会话随时在「会话」页找回续聊，closed 只读
+ * 可转任务；结束 = 会话页显式操作（T-α 起服务端 24h 懒回收已移除，空会话不再产生）。
  */
 export function NewTaskDialog({
   projects,
@@ -108,22 +111,23 @@ export function NewTaskDialog({
   const [formError, setFormError] = useState<string | null>(null);
   const [serverError, setServerError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // 需求沟通聊天：会话/面板开关/总结回填状态（initialChatSession 注入 → 绑定并直接展开）
+  // 需求沟通聊天：会话/面板开关/总结回填状态（initialChatSession 注入 → 绑定并直接展开）。
+  // T-α 草稿态：chatOpen 且 chatSession=null = 面板已开、会话未建——首条消息才建会话
   const [chatSession, setChatSession] = useState<ChatSession | null>(initialChatSession);
   const [chatOpen, setChatOpen] = useState(initialChatSession !== null);
   const [summarizeFromId, setSummarizeFromId] = useState<number | null>(null);
   const [summarizing, setSummarizing] = useState(false);
   const [summaryError, setSummaryError] = useState<string | null>(null);
   const [summaryNote, setSummaryNote] = useState<string | null>(null);
-  // 移动端「聊一聊」跳会话页前的会话获取进行中（防双击重复建会话——跳转前无面板出现，无天然反馈）
-  const [chatStarting, setChatStarting] = useState(false);
+  // 草稿态轻提示：同项目已有 active 会话 → 面板顶部指引去会话中心（null = 未知/不显示）
+  const [existingActives, setExistingActives] = useState<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const descriptionRef = useRef<HTMLTextAreaElement>(null);
   const imagesRef = useRef<DialogImage[]>([]);
   imagesRef.current = images;
 
   // T-63：关闭对话框不再删除会话——active 会话在「会话」页随时找回续聊，
-  // 结束由会话页显式「结束」操作 + 服务端 24h 超时回收兜底（chat_session_cap 防堆积）。
+  // 结束由会话页显式「结束」操作（T-α 起不再产生空会话，24h 懒回收已移除；cap 防堆积）。
 
   // 接续模式：打开即聚焦描述框、光标置于末尾（【本次要做】标签后）——可直接键入接续描述。
   // 同时滚到文本框底部：程序化 setSelectionRange 不会触发浏览器自动滚动，不显式 scrollTop
@@ -201,64 +205,78 @@ export function NewTaskDialog({
     });
   };
 
-  /* ---------- 需求沟通聊天 ---------- */
+  /* ---------- 需求沟通聊天（T-α 草稿态：面板先开、首条消息才建会话） ---------- */
 
-  /** 聊一聊：桌面 = 已有会话开合面板 / 无会话先选项目（会话绑定项目仓库）后建会话展开面板。
-   *  移动端 = 不渲染内嵌面板：拿到会话（恢复 active 或新建）后跳 #/chats/:id 全屏会话页
-   *  并关闭对话框（已绑定会话时按钮为「继续沟通」同跳）。
-   *  T-63：同项目已有 active 会话 → 恢复接续（GET 详情续聊）而非新建——关闭对话框/刷新/
-   *  换设备后沟通进程不丢；桌面显式新开走 startNewChat（移动端 = 会话页结束后回来再发起）。
-   *  新建时接续编号现值随会话下发（followup_of）：接续入口预填与手动填编号两种场景统一生效——
-   *  Hub 校验归属后烘入源任务上下文，Agent 首轮即知晓接续对象；无效编号 404 → 错误提示 */
-  const toggleChat = async (): Promise<void> => {
-    if (chatSession) {
-      if (isMobile) {
+  /** 聊一聊：桌面 = 纯开合面板（草稿态/绑定态皆然，不查/不建/不恢复会话——chat_sessions
+   *  零新增；首条消息发出前项目可切换）。移动端 = 不渲染内嵌面板：跳 #/chats 新建会话
+   *  表单并预选当前项目（该表单本就是主题即首条消息、提交才建）；已绑定会话（转为任务
+   *  注入）「继续沟通」跳 #/chats/:id 全屏会话页 */
+  const toggleChat = (): void => {
+    if (isMobile) {
+      if (chatSession) {
         onClose();
         navigate(`#/chats/${chatSession.id}`);
-      } else {
-        setChatOpen((v) => !v);
+        return;
       }
+      onClose();
+      navigate(projectId ? `#/chats?new=${projectId}` : '#/chats?new');
       return;
     }
-    if (!projectId) {
-      setFormError('请先选择项目再发起沟通（沟通内容在项目仓库内进行）');
-      return;
-    }
-    if (isMobile && chatStarting) return;
-    setFormError(null);
-    setServerError(null);
-    setChatStarting(true);
-    try {
-      const actives = await api.listChatSessions(Number(projectId), 'active');
-      const s =
-        actives.length > 0
-          ? (await api.getChatSession(actives[0].id)).session
-          : await api.createChatSession(Number(projectId), followupOf.trim() || undefined);
-      setChatSession(s);
-      if (isMobile) {
-        onClose();
-        navigate(`#/chats/${s.id}`);
-      } else {
-        setChatOpen(true);
-      }
-    } catch (err) {
-      setServerError(err instanceof ApiError ? chatErrorText(err.code) : 'chat_session_failed');
-    } finally {
-      setChatStarting(false);
-    }
+    setChatOpen((v) => !v);
   };
 
-  /** 显式新开会话（T-63）：旧会话保留 active（可在会话页续聊/结束），切换到新会话 */
-  const startNewChat = async (): Promise<void> => {
-    if (!projectId) return;
-    setFormError(null);
-    setServerError(null);
+  /** 草稿态轻提示数据源：面板开且未建会话时按所选项目查 active 会话数（>0 → 顶部提示
+   *  去会话中心续聊，不阻断）；失败静默（提示非关键路径）。该查询同时也是首条发送
+   *  失败重试幂等的 id 快照（见 handleFirstSend） */
+  useEffect(() => {
+    if (!chatOpen || chatSession !== null || projectId === '') {
+      setExistingActives(null);
+      return;
+    }
+    let alive = true;
+    api
+      .listChatSessions(Number(projectId), 'active')
+      .then((list) => {
+        if (alive) setExistingActives(list.length);
+      })
+      .catch(() => {
+        if (alive) setExistingActives(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [api, chatOpen, chatSession, projectId]);
+
+  /** 草稿态首条消息：调原子建会话接口（建会话+落首条+派发一步完成）并绑定会话。
+   *  发送失败重试幂等：发送前快照该项目既有 active 会话 id 集，失败后重查、新增者即
+   *  本次所建（网络层失败但服务端已受理的场景）→ 绑定复用不重复建；无新增 = 真失败
+   *  → 抛回原错误由面板提示（输入已回填可重试）。接续编号现值随首条消息下发
+   *  （followup_of）：接续入口预填与手动填编号两种场景统一生效 */
+  const handleFirstSend = async (content: string, imageIds?: number[]): Promise<void> => {
+    if (!projectId) throw new ApiError('项目未选择', 400, 'project_not_selected');
+    const pid = Number(projectId);
+    const snapshot = new Set((await api.listChatSessions(pid, 'active')).map((s) => s.id));
     try {
-      const s = await api.createChatSession(Number(projectId), followupOf.trim() || undefined);
-      setChatSession(s);
-      setChatOpen(true);
+      const res = await api.createChatSessionWithMessage(pid, content, {
+        followupOf: followupOf.trim() || undefined,
+        imageIds,
+      });
+      setChatSession(res.session);
+      setExistingActives(null);
     } catch (err) {
-      setServerError(err instanceof ApiError ? chatErrorText(err.code) : 'chat_session_failed');
+      try {
+        const after = await api.listChatSessions(pid, 'active');
+        const created = after.find((s) => !snapshot.has(s.id));
+        if (created) {
+          const detail = await api.getChatSession(created.id);
+          setChatSession(detail.session);
+          setExistingActives(null);
+          return;
+        }
+      } catch {
+        /* 重查失败 → 按原错误处理 */
+      }
+      throw err;
     }
   };
 
@@ -386,15 +404,20 @@ export function NewTaskDialog({
       onClose={onClose}
       aside={
         /* 移动端不渲染内嵌聊天 aside（Modal aside 纵排垫在长表单下方形同无响应）——
-           沟通走 #/chats/:id 全屏会话页 */
-        !isMobile && chatOpen && chatSession ? (
+           沟通走 #/chats 全屏会话页。key：草稿态 → 首条消息建会话后由 'draft' 换为
+           会话 id 重挂载（绑定态轮询/实时帧自然接管，无跨态残留） */
+        !isMobile && chatOpen ? (
           <AgentChatPanel
+            key={chatSession?.id ?? 'draft'}
             session={chatSession}
             client={api}
             summarizeFromId={summarizeFromId}
             onSummarySettled={handleSummarySettled}
             pollIntervalMs={chatPollIntervalMs}
             onClose={() => setChatOpen(false)}
+            onFirstSend={handleFirstSend}
+            draftProjectId={projectId === '' ? null : Number(projectId)}
+            hasExistingActive={(existingActives ?? 0) > 0}
           />
         ) : undefined
       }
@@ -420,19 +443,13 @@ export function NewTaskDialog({
 
         <div className="label-row">
           <label htmlFor="nt-description">描述</label>
-          <button
-            type="button"
-            className="chat-open-btn"
-            data-testid="task-chat-open"
-            disabled={isMobile && chatStarting}
-            onClick={() => void toggleChat()}
-          >
+          <button type="button" className="chat-open-btn" data-testid="task-chat-open" onClick={toggleChat}>
             <Icon name="messages-square" />
-            {isMobile ? (chatSession ? '继续沟通' : chatStarting ? '正在进入…' : '聊一聊') : chatOpen ? '收起沟通' : '聊一聊'}
+            {isMobile ? (chatSession ? '继续沟通' : '聊一聊') : chatOpen ? '收起沟通' : '聊一聊'}
           </button>
         </div>
-        {/* 移动端不渲染「从对话生成/新开沟通」操作行（转为任务链路由挂载自动总结承接，
-            新开 = 会话页结束后回来再发起）——仅保留总结状态提示一行 */}
+        {/* 移动端不渲染「从对话生成」操作行（转为任务链路由挂载自动总结承接）——
+            仅保留总结状态提示一行 */}
         {chatSession && isMobile ? (
           <div className="chat-gen-row" data-testid="task-chat-mobile-status">
             <span className="hint">
@@ -447,10 +464,6 @@ export function NewTaskDialog({
             <button type="button" className="chat-gen-btn" data-testid="task-chat-summarize" disabled={summarizing} onClick={() => void handleSummarize()}>
               <Icon name="sparkles" />
               {summarizing ? '生成中…' : '从对话生成'}
-            </button>
-            <button type="button" className="chat-gen-btn" data-testid="task-chat-new" onClick={() => void startNewChat()}>
-              <Icon name="plus" />
-              新开沟通
             </button>
             <span className="hint" data-testid="task-chat-gen-hint">
               {summarizing

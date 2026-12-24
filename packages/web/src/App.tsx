@@ -144,6 +144,7 @@ function Shell(): ReactElement {
           selectedProjectId={projectFilter.selectedId}
           onSelectProject={projectFilter.selectProject}
           sessionId={route.sessionId}
+          newSessionProjectId={route.newSessionProjectId}
         />
       ) : null}
       {route.name === 'agents' ? <AgentsPage /> : null}

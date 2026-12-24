@@ -118,6 +118,121 @@ describe('POST /api/chat/sessions', () => {
   });
 });
 
+describe('POST /api/chat/sessions × first_message（T-α 草稿态原子建会话）', () => {
+  it('携首条消息 → 201 {session, message} + chat_assign 帧派发；会话与首条消息同落库', async () => {
+    sentFrames.length = 0;
+    const before = sessionRowCount();
+    const r = await app.inject({
+      method: 'POST',
+      url: '/api/chat/sessions',
+      headers: auth(tokA),
+      payload: { project_id: projA.id, first_message: { content: '我想加导出功能' } },
+    });
+    expect(r.statusCode).toBe(201);
+    const { session, message } = r.json() as { session: { id: number; status: string }; message: { role: string; status: string; content: string } };
+    expect(session.status).toBe('active');
+    expect(message).toMatchObject({ role: 'user', status: 'pending', content: '我想加导出功能' });
+    expect(sentFrames).toHaveLength(1);
+    expect(sentFrames[0]).toMatchObject({ type: 'chat_assign', chat_id: session.id, message_id: message.id, workdir: '/home/a/proj' });
+    expect(String(sentFrames[0].prompt)).toContain('【需求沟通 · 平台自动追加】');
+    // 原子：会话行恰好 +1，消息随会话落库
+    expect(sessionRowCount()).toBe(before + 1);
+    const detail = await app.inject({ method: 'GET', url: `/api/chat/sessions/${session.id}`, headers: auth(tokA) });
+    expect(detail.json().messages).toHaveLength(1);
+    // 回收名额（套件共享库，CHAT_SESSION_CAP=20）
+    await app.inject({ method: 'DELETE', url: `/api/chat/sessions/${session.id}`, headers: auth(tokA) });
+  });
+
+  it('带图首条消息（纯图合法）→ 201 attachments + 帧 images 元数据', async () => {
+    const up = mkUploadRow(idA, 'first.png', 'image/png', 512);
+    sentFrames.length = 0;
+    const r = await app.inject({
+      method: 'POST',
+      url: '/api/chat/sessions',
+      headers: auth(tokA),
+      payload: { project_id: projA.id, first_message: { content: '', image_ids: [up] } },
+    });
+    expect(r.statusCode).toBe(201);
+    expect(r.json().message.attachments).toEqual([{ id: up, filename: 'first.png', mime_type: 'image/png', size: 512 }]);
+    expect(sentFrames[0].images).toEqual([{ id: up, filename: 'first.png', mime_type: 'image/png', size: 512 }]);
+    expect(String(sentFrames[0].prompt)).toContain('【附带图片】');
+    await app.inject({ method: 'DELETE', url: `/api/chat/sessions/${(r.json().session as { id: number }).id}`, headers: auth(tokA) });
+  });
+
+  it('无在线 Agent → 409 no_agent_online（会话零落库——原子前置）', async () => {
+    hub.db.prepare("UPDATE agents SET status = 'offline' WHERE id = ?").run(agentA.id);
+    const before = sessionRowCount();
+    const r = await app.inject({
+      method: 'POST',
+      url: '/api/chat/sessions',
+      headers: auth(tokA),
+      payload: { project_id: projA.id, first_message: { content: 'hi' } },
+    });
+    expect(r.statusCode).toBe(409);
+    expect(r.json()).toEqual({ error: 'no_agent_online' });
+    expect(sessionRowCount()).toBe(before);
+    updateAgentHeartbeat(hub.db, agentA.id, { status: 'online', last_seen_at: new Date().toISOString() });
+  });
+
+  it('空文本且无图 → 400 invalid_request；他人上传图片 → 404 且零落库', async () => {
+    const before = sessionRowCount();
+    const blank = await app.inject({
+      method: 'POST',
+      url: '/api/chat/sessions',
+      headers: auth(tokA),
+      payload: { project_id: projA.id, first_message: { content: '   ' } },
+    });
+    expect(blank.statusCode).toBe(400);
+    expect(blank.json()).toEqual({ error: 'invalid_request' });
+    const otherUp = mkUploadRow(idB, 'theirs.png', 'image/png', 10);
+    const bad = await app.inject({
+      method: 'POST',
+      url: '/api/chat/sessions',
+      headers: auth(tokA),
+      payload: { project_id: projA.id, first_message: { content: '带图', image_ids: [otherUp] } },
+    });
+    expect(bad.statusCode).toBe(404);
+    expect(bad.json()).toEqual({ error: 'upload_not_found' });
+    expect(sessionRowCount()).toBe(before);
+  });
+
+  it('followup_of 随首条消息：source_task_id 落库 + prompt 烘【源任务上下文】；不合法编号 → 404 零落库', async () => {
+    const src = createTask(hub.db, {
+      user_id: idA, project_id: projA.id, title: '源任务', description: null, priority: 'medium',
+      permission_mode: null, timeout_s: null, max_budget_usd: null, auto_commit_push: 1,
+      followup_of: null, parent_source: null,
+    });
+    sentFrames.length = 0;
+    const r = await app.inject({
+      method: 'POST',
+      url: '/api/chat/sessions',
+      headers: auth(tokA),
+      payload: { project_id: projA.id, followup_of: src.public_id, first_message: { content: '接续聊聊' } },
+    });
+    expect(r.statusCode).toBe(201);
+    const sid = (r.json().session as { id: number }).id;
+    const row = hub.db.prepare('SELECT source_task_id FROM chat_sessions WHERE id = ?').get(sid) as { source_task_id: number };
+    expect(row.source_task_id).toBe(src.id);
+    expect(String(sentFrames[0].prompt)).toContain('【源任务上下文 · 自动生成】');
+    await app.inject({ method: 'DELETE', url: `/api/chat/sessions/${sid}`, headers: auth(tokA) });
+
+    const before = sessionRowCount();
+    const bad = await app.inject({
+      method: 'POST',
+      url: '/api/chat/sessions',
+      headers: auth(tokA),
+      payload: { project_id: projA.id, followup_of: 'T-999999', first_message: { content: 'x' } },
+    });
+    expect(bad.statusCode).toBe(404);
+    expect(bad.json()).toEqual({ error: 'source_not_found' });
+    expect(sessionRowCount()).toBe(before);
+  });
+
+  function sessionRowCount(): number {
+    return (hub.db.prepare('SELECT COUNT(*) AS n FROM chat_sessions').get() as { n: number }).n;
+  }
+});
+
 describe('GET /api/chat/sessions/:id', () => {
   it('会话详情 + 全量消息；非属主/非法 id → 404', async () => {
     const sid = await mkSession(tokA);
@@ -469,12 +584,12 @@ describe('GET /api/chat/sessions（会话列表 · T-63 会话中心）', () => 
     expect(cross.statusCode).toBe(404);
   });
 
-  it('24h 超窗 active 会话读取时懒回收为 closed；非属主会话不可见', async () => {
+  it('T-α 起 24h 懒回收已移除：超窗 active 会话读取保持 active；非属主会话不可见', async () => {
     const stale = await mkSession(tokA);
     hub.db.prepare("UPDATE chat_sessions SET updated_at = datetime('now', '-30 hours') WHERE id = ?").run(stale);
     const r = await app.inject({ method: 'GET', url: '/api/chat/sessions', headers: auth(tokA) });
     const item = (r.json().sessions as Array<{ id: number; status: string }>).find((s) => s.id === stale);
-    expect(item?.status).toBe('closed');
+    expect(item?.status).toBe('active');
     // B 看不到 A 的会话
     const rb = await app.inject({ method: 'GET', url: '/api/chat/sessions', headers: auth(tokB) });
     expect((rb.json().sessions as number[]).find(() => false)).toBeUndefined();

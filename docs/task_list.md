@@ -226,6 +226,31 @@
       （滚轮翻页 2/4、横向滚轮翻页、ctrl+滚轮 173%、拖拽平移、键盘复位、双击 250%、放大态点图
       不关闭、画廊缩放+按钮不误关）
 
+## 聊一聊草稿态：首条消息才建会话 + 移除 24h 懒回收（2026-12-25；T-α 交付）
+- [x] 背景两大问题：① 旧会话与新任务语境无关却被带入（提交时旧对话烘入并消耗）；② 点开即建库
+      产生孤儿空会话且是误恢复源头。定稿：点「聊一聊」只开空白草稿面板不建库；对话框不再恢复
+      同项目 active 会话（恢复/续聊仅由 #/chats 会话中心承担）；移除服务端 24h 懒回收
+      （空会话不再产生，CHAT_SESSION_CAP=20 保留兜底）
+- [x] shared：CreateChatSessionRequestSchema 扩展可选 `first_message{content,image_ids?}`（≤3 张
+      沿用 ChatMessagePostSchema 同形校验）
+- [x] hub：POST /api/chat/sessions 携首条消息时原子完成建会话+落首条 pending+派发 chat_assign
+      （项目/followup/cap/图片引用全部前置校验通过才单事务落库——任一步失败零落库；无在线
+      Agent→409 不建；空文本无图→400 纯图合法；不带 first_message 旧调用兼容）；服务层新增
+      createChatSessionWithFirstMessageForUser + chatSessionCreateGuards 抽取共用；删除
+      reclaimStaleChatSessions 及创建/列表读取两处调用
+- [x] web：NewTaskDialog toggleChat 纯开合面板（不查/不建/不恢复）；草稿态首次发送调原子接口、
+      失败重试幂等（发送前快照项目 active 会话 id 集，失败重查新增者即本次所建→绑定复用不重复建）；
+      首条发出前项目可切换/发出后锁定；移除「新开沟通」按钮与恢复逻辑；同项目有 active 会话时
+      面板顶部轻提示「去会话中心继续 ›」（AgentChatPanel 支持 session=null 草稿态 + onFirstSend/
+      draftProjectId/hasExistingActive，key=draft→会话id 重挂载过渡）；移动端聊一聊跳
+      `#/chats?new=<项目>`（router 查询串仅 chats 路由认 + ChatsPage 打开新建表单预选项目）
+- [x] 文案与文档：ChatsPage page-desc 删 24h 句、chat_session_cap 错误文案改指会话中心结束；
+      CLAUDE.md T-63 段与 docs/client-connection.md §1.8 生命周期/端点描述同步
+- [x] 全仓 1725 用例绿（shared 364/hub 505/agent 194/web 662），覆盖率 hub 94/89、web 92/84、
+      shared 96/85 达标；tp- 第三方测试零改动；一次性 hub(8091)+静态代理+假 agent(WS hello/
+      chat_reply)+playwright 真浏览器验收 6 张（草稿态未选项目/轻提示/首条消息绑定+回复、会话页、
+      移动端跳新建表单预选、移动端全屏会话）
+
 ## 里程碑验收
 - M1（P0-P1）：Hub 启动；主表/对账全分支/守卫/IDOR(body 引用)/审计/DST 测试全绿
 - M2（P2）：真机 Agent 跑通 SDK 任务（ASK 答复恢复/abort 取消/sandbox 硬门/洁净检查/降级切换）

@@ -21,6 +21,9 @@ export interface ChatsPageProps {
   /** 路由注入选中会话（#/chats/:id，App 传入）：移动端进全屏详情、桌面左列选中；
    *  与列表点击互为同源（点击同步写 URL，路由变化回写本地选中）——URL 可分享/深链直达 */
   sessionId?: number | null;
+  /** 路由注入新建会话意图（#/chats?new[=<projectId>]，App 传入）：打开「新建会话」表单并
+   *  预选该项目（null = 预选默认；undefined = 无意图不动）。移动端新建任务对话框「聊一聊」跳入 */
+  newSessionProjectId?: number | null;
 }
 
 /** 会话列表轻轮询间隔（状态/预览同步——他端建任务关会话、Agent 回复后预览更新） */
@@ -29,13 +32,13 @@ const LIST_POLL_MS = 10_000;
 /**
  * 会话中心（T-63）：按项目浏览全部聊一聊会话——active 可继续聊（关闭对话框/刷新/换设备
  * 均可找回），closed 只读但可「从对话生成」转任务（summarize 已放宽 closed）。
- * 生命周期：显式「结束」操作 + 服务端 24h 超时回收兜底（对话框关闭不再删除会话）。
+ * 生命周期：显式「结束」操作（对话框与草稿态不再产生空会话，T-α 起 24h 懒回收已移除）。
  * 新建会话：页头「新建会话」→ 项目 + 主题表单 → 建会话并以主题作为第一条用户消息发出，
  * 随即打开新会话（首句被拒如表单错误指引保留，重试只补发不重复建会话）。
  * 布局：左列会话列表（active 优先 + 时间倒序），右列选中会话面板（复用 AgentChatPanel，
  * key=session.id 切换重挂载）+ 操作行（active=结束 / closed=转为任务）。
  */
-export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId = null }: ChatsPageProps): ReactElement {
+export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId = null, newSessionProjectId }: ChatsPageProps): ReactElement {
   const { client } = useAuth();
   const isMobile = useIsMobile();
   const [sessions, setSessions] = useState<ChatSessionListItem[] | null>(null);
@@ -153,6 +156,23 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
     createdRef.current = null;
     setNewOpen(true);
   };
+
+  /** 路由注入新建意图（#/chats?new[=<projectId>]，移动端对话框「聊一聊」跳入）：打开新建
+   *  表单并预选指定项目（无值/项目不存在 → 默认预选）。projects 异步加载 → 等就绪再开表单；
+   *  handledRef 去重防列表轮询刷新重开（同一意图只消费一次） */
+  const handledNewRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (newSessionProjectId === undefined || projects.length === 0) return;
+    const key = String(newSessionProjectId);
+    if (handledNewRef.current === key) return;
+    handledNewRef.current = key;
+    const known = newSessionProjectId !== null && projects.some((p) => p.id === newSessionProjectId);
+    setNewProjectId(known ? String(newSessionProjectId) : selectedProjectId !== null ? String(selectedProjectId) : String(projects[0].id));
+    setNewTopic('');
+    setNewError(null);
+    createdRef.current = null;
+    setNewOpen(true);
+  }, [newSessionProjectId, projects, selectedProjectId]);
 
   const closeNewForm = (): void => {
     createdRef.current = null;
@@ -315,7 +335,7 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
       {/* 页面级模块说明（T-63；T-69 移动端不再展示） */}
       {isMobile ? null : (
         <p className="page-desc" data-testid="chats-page-desc">
-          需求沟通会话中心：点「新建会话」选项目、填主题（主题作为第一条消息开启沟通）；进行中的会话可随时回来继续聊（关闭新建任务对话框不会丢失）；已结束的会话只读留档，可「转为任务」把对话总结回填建任务；超 24h 无活动的会话由服务端自动结束。
+          需求沟通会话中心：点「新建会话」选项目、填主题（主题作为第一条消息开启沟通）；进行中的会话可随时回来继续聊（关闭新建任务对话框不会丢失）；已结束的会话只读留档，可「转为任务」把对话总结回填建任务。
         </p>
       )}
       {error ? (

@@ -65,9 +65,14 @@ cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web
   `chat.event{session_id,message}` 实时下行（回传落库后 hub 推会话属主；REST 轮询保留作
   断线重连兜底；协议基线 7→8 修订经批准，tp conform/doc-alignment 已同步）；
   `tasks.chat_session_id`（无 FK 同 schedule_id 先例）→ 沟通记录
-  烘入 assign prompt、建任务即关会话。**会话生命周期（T-63）**：关闭新建任务对话框**不删会话**
-  （active 随时在 `#/chats` 会话页找回续聊）；结束 = 会话页显式 DELETE + 服务端 24h 懒回收兜底
-  （创建与列表读取两路径）；新建任务点聊一聊**恢复**同项目 active 会话（显式「新开沟通」保留）；
+  烘入 assign prompt、建任务即关会话。**会话生命周期（T-63 + T-α 草稿态）**：新建任务对话框
+  点「聊一聊」只开**草稿态面板**（不查/不建/不恢复会话——零孤儿空会话；**不再恢复**同项目
+  active 旧会话，改面板顶部轻提示去 `#/chats` 续聊）；**首条消息发出才建会话**——
+  `POST /api/chat/sessions` 携 `first_message{content,image_ids?}` 原子完成建会话+落首条+派发
+  chat_assign（任一步校验失败不落库；不带消息旧调用兼容；web 失败重试经 active 会话 id 快照
+  对账幂等绑定）；首条发出前项目可切换、发出后锁定；移动端聊一聊跳 `#/chats?new=<项目>`
+  新建会话表单（预选项目）。关闭对话框不删会话（active 随时在会话页找回续聊）；结束 = 会话页
+  显式 DELETE（**24h 懒回收已移除**——空会话不再产生，CHAT_SESSION_CAP=20 兜底）；
   closed 只读但 `POST …/summarize` **放行**（会话页「转为任务」：NewTaskDialog `initialChatSession`
   注入 + 总结回填）；会话页页头「新建会话」= 项目+主题表单 → 建会话并以主题作第一条消息发出
   （首句被拒表单保留幂等重试，createdRef 不重复建会话）；列表 API
