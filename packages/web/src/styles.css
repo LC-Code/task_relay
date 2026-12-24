@@ -1239,25 +1239,48 @@ input[type='radio'] {
 
 /* ---------- 需求沟通聊天（新建任务对话框侧栏 AgentChatPanel） ---------- */
 
-/* 主面板与沟通面板并排：表单左、沟通右（窄屏经媒体查询纵排） */
+/* 主面板与沟通面板并排：表单左、沟通右（窄屏经媒体查询纵排）。
+   并排形态统一视口高度（backdrop 上下内边距各 48px）：两栏等高、永不超视口，
+   backdrop 不再滚动；表单内容超高时内部滚动、操作按钮吸底；沟通面板始终可见
+   （统一高度后粘性不再必要，已移除 sticky） */
 .modal-with-aside {
   display: flex;
-  align-items: flex-start;
+  align-items: stretch;
   gap: 16px;
   width: 100%;
-  max-width: 1180px;
+  max-width: 1216px; /* 表单 600 + 沟通 600 + 间隙 16 */
+  height: calc(100vh - 96px);
 }
 .modal-with-aside .modal-panel {
   flex: 1 1 auto;
   min-width: 0;
+  max-width: 600px; /* 收窄贴合表单：消除面板 760 vs 全局 form max-width:560 的死空带 */
+  display: flex;
+  flex-direction: column;
+}
+/* 表单区 = 滚动容器：flex 吃剩余高度、超高内部滚动；max-width:none 让字段铺满面板 */
+.modal-with-aside .modal-panel > form {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  max-width: none;
+}
+/* 内容短时操作按钮吸底（auto margin 吸收剩余空间；内容长时 auto=0 正常滚动） */
+.modal-with-aside .form-actions {
+  margin-top: auto;
+  padding-top: 8px;
 }
 .modal-aside {
-  flex: 0 0 380px;
+  flex: 0 0 600px; /* 与表单面板同宽：Agent Markdown 回复在 600 宽下可读（380 过窄、代码块/表格挤行） */
   min-width: 0;
-  /* 粘性侧栏（布局反馈跟进）：表单列比视口高、backdrop 滚动时沟通面板保持可见；
-     top = backdrop 上内边距 48px，滚动停靠后上下留白与初始态一致 */
-  position: sticky;
-  top: 48px;
+  display: flex;
+  flex-direction: column;
+}
+/* 沟通面板吃满侧栏高度（侧栏 = 统一视口高度），消息区 flex 吃剩余空间 */
+.modal-aside .chat-panel {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
 }
 
 .chat-panel {
@@ -1552,12 +1575,14 @@ input[type='radio'] {
 @media (max-width: 1000px) {
   .modal-with-aside {
     flex-direction: column;
+    height: auto; /* 纵排退化：统一视口高度仅适用并排形态 */
+  }
+  .modal-with-aside .modal-panel {
+    max-width: none; /* 纵排时表单全宽，不继承并排形态的 600 收窄上限 */
   }
   .modal-aside {
     flex: none;
     width: 100%;
-    /* 纵排退化：粘性/视口高度撑满仅适用并排侧栏形态 */
-    position: static;
   }
   .chat-panel {
     height: auto;
