@@ -1617,9 +1617,20 @@ input[type='radio'] {
   align-self: flex-end;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex: none; /* 同行布局下不被 textarea 挤压折行 */
   white-space: nowrap;
+  /* 主行动视觉分量：实色 accent 填充 + 深色字 + 大内边距（旧深色小按钮过于小气） */
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #0b1220;
+  font-weight: 600;
+  padding: 10px 20px;
+}
+@media (hover: hover) {
+  .chat-input-row button[type='submit']:hover:not(:disabled) {
+    filter: brightness(1.1);
+  }
 }
 
 /* 对话框表单：描述标签行（标签 + 聊一聊按钮）与「从对话生成」行 */
