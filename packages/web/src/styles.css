@@ -1549,6 +1549,43 @@ input[type='radio'] {
   /* 线框图默认浅色系绘制：固定白底保证深色主题下可读 */
   background: #fff;
 }
+/* ```svg final 定稿围栏（Markdown.tsx）：figure 包裹 + 右上角「定稿」徽章
+   （会话内即可确认 Agent 定稿标记正确；转任务后即为验收样例附件） */
+.markdown-body .svg-wireframe-wrap {
+  position: relative;
+  display: block;
+  margin: 0 0 8px;
+}
+.markdown-body .svg-wireframe-wrap img.svg-wireframe {
+  margin: 0;
+}
+.markdown-body .svg-final-badge {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  color: var(--bg);
+  background: var(--accent);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 35%);
+  pointer-events: none;
+}
+/* 任务详情附件区：验收样例徽章（需求沟通定稿线框转存，final-<消息id>.svg） */
+.artifact-acceptance-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 6px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--bg);
+  background: var(--ok);
+}
 
 .chat-msg-error {
   display: flex;

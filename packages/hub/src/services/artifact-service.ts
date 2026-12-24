@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type Database from 'better-sqlite3';
-import { ARTIFACT_KINDS, INLINE_PREVIEW_MIMES, LIMITS, type ArtifactKind } from '@taskrelay/shared';
+import { ARTIFACT_KINDS, INLINE_PREVIEW_MIMES, LIMITS, SVG_MIME, type ArtifactKind } from '@taskrelay/shared';
 import { getTaskByPublicId, insertArtifact } from '../db/repositories.js';
 import type { ArtifactRow } from '../db/types.js';
 
@@ -119,6 +119,13 @@ export function downloadMeta(row: Pick<ArtifactRow, 'mime_type' | 'filename' | '
     disposition: inline ? 'inline' : 'attachment',
     filename: row.filename,
   };
+}
+
+/** svg 附件下载防直接打开 XSS（净化拒 `<script` 之外的双保险）：CSP sandbox 使即便混入的
+ *  脚本也在沙盒上下文不执行。svg 不在 INLINE_PREVIEW_MIMES 内（disposition=attachment），
+ *  本守卫覆盖直接打开/另存后经服务端响应查看两种路径。四个下载路由统一调用。 */
+export function applySvgDownloadGuard(reply: { header: (name: string, value: string) => unknown }, mime: string): void {
+  if (mime === SVG_MIME) reply.header('Content-Security-Policy', 'sandbox');
 }
 
 export function getArtifactByStorageId(db: Database.Database, id: number, userId: number): ArtifactRow | null {

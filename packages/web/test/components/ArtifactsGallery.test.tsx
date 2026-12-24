@@ -353,3 +353,18 @@ describe('ArtifactsGallery 灯箱缩放', () => {
     expect(within(lightbox).getByTestId('lightbox-zoom-level')).toHaveTextContent('100%');
   });
 });
+describe('ArtifactsGallery 验收样例徽章（会话定稿线框转存）', () => {
+  it('定稿 svg（final-<消息id>.svg + mime=svg）→ 下载按钮 + 「验收样例」徽章；不渲染 <img>（白名单外）', () => {
+    renderGallery([
+      artifact({ id: 41, filename: 'final-12.svg', mime_type: 'image/svg+xml', kind: 'screenshot' }),
+      artifact({ id: 42, filename: 'svg-9.svg', mime_type: 'image/svg+xml', kind: 'screenshot' }),
+      artifact({ id: 43, filename: 'evil.svg', mime_type: 'image/svg+xml', kind: 'other' }),
+    ]);
+    expect(screen.getByTestId('artifact-acceptance-41').textContent).toBe('验收样例');
+    expect(screen.getByTestId('artifact-download-41')).toBeInTheDocument();
+    // 草稿/异形名无徽章；三者均不走内联预览（无 <img>）
+    expect(screen.queryByTestId('artifact-acceptance-42')).toBeNull();
+    expect(screen.queryByTestId('artifact-acceptance-43')).toBeNull();
+    expect(document.querySelectorAll('img').length).toBe(0);
+  });
+});

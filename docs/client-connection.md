@@ -129,6 +129,19 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
   透传零改动），Web 在 Markdown 组件将其渲染为 **data-URI `<img>`**（SVG 在 `<img>` 安全静态模式下
   脚本不执行；DOM 零 svg 节点，兼容第三方 XSS 审计）。Web 侧气泡缩略图经 `GET /api/uploads/:id`
   （用户 JWT）取 blob 显示、点击入灯箱；建任务转存后 uploads 行删除 → 404 回落文件名占位
+- **SVG 围栏定稿约定与转存**（T-70）：角色块第 5 条约定**定稿图用 ```` ```svg final ```` 围栏（可多张）、
+  探索/对比稿用普通 ```` ```svg ````**；Web 渲染 final 围栏加「定稿」徽章（会话内即可确认标记）。
+  提取/净化/定稿判定单一事实源 = shared `svg.ts`（仅认 `<svg` 根、拒 `<script`、限长；web 渲染同源）。
+  「从对话生成」建任务（带 chat_session_id）：POST /api/tasks 前置 `materializeChatSvgUploads`
+  （按消息序提取 Agent 消息全部 svg 围栏 → 净化落盘 uploads 行，mime=image/svg+xml）→ 转任务附件
+  （kind=screenshot；**定稿文件名 `final-<消息id>.svg`（同消息多张 `final-<消息id>-<序>.svg`）、
+  草稿 `svg-<消息id>.svg`**，shared `isAcceptanceSvgFilename` 识别）；与 image_ids/聊天图片合并去重、
+  总额 ≤20（截断优先级：显式图片 → 定稿 → 聊天图片 → 草稿）。assign 帧附件白名单 =
+  `TASK_ATTACHMENT_MIMES`（内联四类位图 + svg——svg 不入 `INLINE_PREVIEW_MIMES`，任务详情保持
+  attachment 下载）；`buildAssignPrompt` 追加【验收样例 · 需求沟通定稿图转存】块（定稿点名验收
+  基线、草稿注参考）。下载安全双保险：净化拒 `<script` + 四个下载路由对 svg 加
+  `Content-Security-Policy: sandbox`（直接打开不执行脚本）。无 final 标记的会话全部按草稿转存，
+  不做启发式猜测（漏标回会话补发）
 - **独立聊天线程（T-54）**：聊天回合**不取 per-workdir 文件锁**——与同仓库任务执行并发（T-53 之前
   二者共锁，任务执行期内所有沟通消息 chat_fail{busy} 红字失败）。串行语义收敛为**每会话串行**
   （Hub `turn_in_progress` 守卫已保证，跨会话天然独立），不新增任何锁。安全兜底从锁改为

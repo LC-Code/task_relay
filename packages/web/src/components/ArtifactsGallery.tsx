@@ -1,4 +1,4 @@
-import { INLINE_PREVIEW_MIMES } from '@taskrelay/shared';
+import { INLINE_PREVIEW_MIMES, isAcceptanceSvgFilename, SVG_MIME } from '@taskrelay/shared';
 import { Icon } from './Icon';
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactElement } from 'react';
 import { LIGHTBOX_MAX_SCALE, useLightboxView, useLightboxWheel } from '../hooks/useLightboxView';
@@ -29,6 +29,13 @@ export interface ArtifactsGalleryProps {
 
 export function isInlineArtifact(a: Artifact): boolean {
   return (INLINE_PREVIEW_MIMES as readonly string[]).includes(a.mime_type);
+}
+
+/** 验收样例附件（需求沟通 ```svg final 定稿线框转存）：hub 转存文件名约定识别
+ *  （final-<消息id>.svg + mime=svg；shared svg.ts 单一事实源）。svg 仍在内联白名单外
+ *  （attachment 下载、不 <img> 渲染——PRD F5/H4），仅加徽章区分验收基线。 */
+export function isAcceptanceSvgArtifact(a: Artifact): boolean {
+  return a.mime_type === SVG_MIME && isAcceptanceSvgFilename(a.filename);
 }
 
 /**
@@ -166,10 +173,17 @@ export function ArtifactsGallery({ artifacts, client, title = '附件', testId =
                 <span className="hint">预览加载中…</span>
               )
             ) : (
-              <button type="button" data-testid={`artifact-download-${a.id}`} onClick={() => void download(a)}>
-                <Icon name="download" />
-                {a.filename}（{formatBytes(a.size)}，下载）
-              </button>
+              <>
+                {isAcceptanceSvgArtifact(a) ? (
+                  <span className="artifact-acceptance-badge" data-testid={`artifact-acceptance-${a.id}`}>
+                    验收样例
+                  </span>
+                ) : null}
+                <button type="button" data-testid={`artifact-download-${a.id}`} onClick={() => void download(a)}>
+                  <Icon name="download" />
+                  {a.filename}（{formatBytes(a.size)}，下载）
+                </button>
+              </>
             )}
             <span className="artifact-meta">
               {a.title ? `${a.title} · ` : ''}

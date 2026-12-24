@@ -21,7 +21,9 @@ import * as repo from '../db/repositories.js';
 import type { ArtifactRow, CreateScheduleInput, ScheduleRow, UploadRow } from '../db/types.js';
 import * as taskService from '../services/task-service.js';
 import { EXEC_REST_DEFAULT, EXEC_REST_MAX, listProjectExecutions } from '../services/execution-history.js';
-import { detectMime, downloadMeta, sanitizeFilename, uploadArtifact } from '../services/artifact-service.js';
+import { detectMime, downloadMeta, sanitizeFilename, uploadArtifact, applySvgDownloadGuard } from '../services/artifact-service.js';
+import { materializeChatSvgUploads } from '../services/chat-svg.js';
+import { getChatSessionRow } from '../services/chat-service.js';
 import { isTerminal, agentUpgradeStatus } from '@taskrelay/shared';
 import type { TaskStatus } from '@taskrelay/shared';
 import { wsHub } from '../ws/gateway.js';
@@ -402,7 +404,17 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
       .prepare("SELECT COUNT(*) AS n FROM tasks WHERE user_id = ? AND status IN ('pending','assigned','running')")
       .get(req.user!.id) as { n: number }).n;
     if (activeCount >= ACTIVE_TASK_CAP) return reply.code(429).send({ error: 'active_task_cap' });
-    const res = taskService.createTaskForUser(req.server.db, req.user!.id, parsed.data);
+    // 会话 SVG 围栏转存前置：先按 service 同语义校验会话归属（404；防落盘孤儿 svg uploads），
+    // 再提取 Agent 消息中的 ```svg/```svg final 围栏净化落盘为 uploads 行，随建任务转任务附件
+    let chatSvg: Awaited<ReturnType<typeof materializeChatSvgUploads>> = [];
+    if (parsed.data.chat_session_id !== undefined && parsed.data.chat_session_id !== null) {
+      const chat = getChatSessionRow(req.server.db, parsed.data.chat_session_id, req.user!.id);
+      if (!chat || chat.project_id !== parsed.data.project_id) {
+        return reply.code(404).send({ error: 'chat_session_not_found' });
+      }
+      chatSvg = await materializeChatSvgUploads(req.server.db, req.server.dataDir, req.user!.id, chat.id);
+    }
+    const res = taskService.createTaskForUser(req.server.db, req.user!.id, { ...parsed.data, chat_svg: chatSvg });
     if (!res.ok) {
       const notFoundCodes = ['source_not_found', 'project_not_found', 'upload_not_found', 'chat_session_not_found'];
       return reply.code(notFoundCodes.includes(res.code) ? 404 : 400).send({ error: res.code });
@@ -609,6 +621,7 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     if (!row) return notFound(reply);
     const buf = await readFile(join(req.server.dataDir, row.storage_path));
     const meta = downloadMeta(row);
+    applySvgDownloadGuard(reply, row.mime_type);
     return reply
       .header('Content-Type', meta.contentType)
       .header('Content-Disposition', `${meta.disposition}; filename*=UTF-8''${encodeURIComponent(row.filename)}`)
@@ -668,7 +681,9 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     const row = req.server.db.prepare('SELECT * FROM uploads WHERE id = ? AND user_id = ?').get(id, req.user!.id) as UploadRow | undefined;
     if (!row) return notFound(reply);
     const buf = await readFile(join(req.server.dataDir, row.storage_path));
-    // 仅图片魔数入库（POST /api/uploads 校验）→ inline 渲染安全；nosniff 兜底
+    // 仅图片魔数入库（POST /api/uploads 校验）→ inline 渲染安全；nosniff 兜底；
+    // 会话 svg 转存行（image/svg+xml）加 CSP sandbox 防直接打开执行脚本
+    applySvgDownloadGuard(reply, row.mime_type);
     return reply.header('Content-Type', row.mime_type).header('X-Content-Type-Options', 'nosniff').send(buf);
   });
 
@@ -683,6 +698,7 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     const row = req.server.db.prepare('SELECT * FROM uploads WHERE id = ? AND user_id = ?').get(id, agent.user_id) as UploadRow | undefined;
     if (!row) return notFound(reply);
     const buf = await readFile(join(req.server.dataDir, row.storage_path));
+    applySvgDownloadGuard(reply, row.mime_type);
     return reply.header('Content-Type', row.mime_type).header('X-Content-Type-Options', 'nosniff').send(buf);
   });
 
@@ -733,6 +749,7 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     const task = repo.getTask(req.server.db, row.task_id, agent.user_id);
     if (!task || task.agent_id !== agent.id) return reply.code(403).send({ error: 'forbidden' });
     const buf = await readFile(join(req.server.dataDir, row.storage_path));
+    applySvgDownloadGuard(reply, row.mime_type);
     return reply.header('Content-Type', row.mime_type).header('X-Content-Type-Options', 'nosniff').send(buf);
   });
 

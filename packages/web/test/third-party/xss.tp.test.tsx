@@ -10,6 +10,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { MessageThread } from '../../src/components/MessageThread';
+import { Markdown } from '../../src/components/Markdown';
 import { EventsPanel } from '../../src/components/EventsPanel';
 import type { NormalizedTaskEvent } from '../../src/ws/useTaskEvents';
 import { DiffCommitsPanel } from '../../src/components/DiffCommitsPanel';
@@ -102,6 +103,20 @@ describe('[TP] 恶意标记渲染不执行（组件级）', () => {
     const { container } = render(<EventsPanel events={events} loading={false} error={null} />);
     assertNoScriptExecution(container);
     expect(container.textContent).toContain(`window.${XSS_FLAG}=6`);
+  });
+
+  it('Markdown（聊天 ```svg final 定稿围栏）：含 <script>/onload payload → 净化拒收回落代码块，无脚本执行；合法定稿图 data-URI <img> 静态模式、DOM 零 svg 节点', () => {
+    const evil = `<svg xmlns="http://www.w3.org/2000/svg" onload="window.${XSS_FLAG}=13"><script>window.${XSS_FLAG}=14</script><rect /></svg>`;
+    const { container } = render(<Markdown content={`\`\`\`svg final\n${evil}\n\`\`\``} />);
+    assertNoScriptExecution(container);
+    expect(container.querySelector('img')).toBeNull(); // 净化失败不产生 data-URI img
+    expect(container.querySelector('pre code')?.textContent).toContain('<script>'); // 原文以代码块 inert 呈现
+
+    const clean = '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="40" height="20" /></svg>';
+    const { container: c2 } = render(<Markdown content={`\`\`\`svg final\n${clean}\n\`\`\``} />);
+    expect(c2.querySelectorAll('svg').length).toBe(0); // data-URI <img> 静态模式，DOM 零 svg 节点
+    expect(c2.querySelector('img.svg-wireframe')).not.toBeNull();
+    expect(c2.querySelector('[data-testid="svg-final-badge"]')?.textContent).toBe('定稿');
   });
 
   it('DiffCommitsPanel：diff_snapshot/commits message 注入 → <pre>/列表纯文本', () => {

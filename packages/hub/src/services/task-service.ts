@@ -1,5 +1,14 @@
 import type Database from 'better-sqlite3';
-import { canCancel, canTransition, INLINE_PREVIEW_MIMES, isTerminal, PRIORITIES, type Priority, type TaskStatus } from '@taskrelay/shared';
+import {
+  canCancel,
+  canTransition,
+  isAcceptanceSvgFilename,
+  isTerminal,
+  PRIORITIES,
+  TASK_ATTACHMENT_MIMES,
+  type Priority,
+  type TaskStatus,
+} from '@taskrelay/shared';
 import {
   assignTask,
   createTask,
@@ -37,6 +46,9 @@ export interface CreateTaskForUserInput {
   parent_source?: string | null;
   /** 预上传图片 id（POST /api/uploads）；建任务时转写为 artifacts（kind=screenshot） */
   image_ids?: number[];
+  /** 会话 SVG 围栏转存产物（chat-svg.materializeChatSvgUploads 生成，服务端内部派生不入 DTO）：
+   *  uploads 行 id + 定稿标记；建任务时与 image_ids/聊天图片合并转任务附件 */
+  chat_svg?: ReadonlyArray<{ id: number; final: boolean }>;
   /** 需求沟通聊天会话 id（POST /api/chat/sessions）：沟通记录烘入 assign prompt，建后会话关闭 */
   chat_session_id?: number | null;
 }
@@ -65,6 +77,9 @@ export interface AssignPayload {
 const SUMMARY_MAX = 800;
 const MSG_CONTENT_MAX = 300;
 const MSG_RECENT_MAX = 10;
+/** 任务图片附件总额上限：显式 image_ids + 聊天图片 + 会话 SVG 转存合并去重后 ≤20
+ *  （与 CreateTaskRequestSchema image_ids max 同量级；超限按优先级截断，定稿验收样例优先保） */
+const TASK_IMAGE_TOTAL_MAX = 20;
 
 export function createTaskForUser(
   db: Database.Database,
@@ -88,9 +103,16 @@ export function createTaskForUser(
     // 经 assign 帧 attachments 元数据直接可见；聊天沟通记录块中注记文件名与之呼应）
     chatImageIds = collectChatImageIds(db, input.chat_session_id);
   }
+  // 会话 SVG 围栏转存（chat-svg.materializeChatSvgUploads 已前置落盘+建行）：定稿优先于草稿
+  const chatSvgs = input.chat_svg ?? [];
+  const finalSvgIds = chatSvgs.filter((s) => s.final).map((s) => s.id);
+  const draftSvgIds = chatSvgs.filter((s) => !s.final).map((s) => s.id);
   // 预上传 image_ids 先全量校验归属（不存在/他人 → 404 语义），避免任务已建而图片半途失败；
-  // 聊天转存图片合并去重（显式 image_ids 在前，聊天引用按消息序补足）
-  const imageIds = [...new Set([...(input.image_ids ?? []), ...chatImageIds])];
+  // 合并去重 + 总额 ≤20：显式 image_ids → 定稿 svg（验收基线优先保）→ 聊天图片 → 草稿 svg
+  const imageIds = [...new Set([...(input.image_ids ?? []), ...finalSvgIds, ...chatImageIds, ...draftSvgIds])].slice(
+    0,
+    TASK_IMAGE_TOTAL_MAX,
+  );
   const uploads: UploadRow[] = [];
   for (const uid of imageIds) {
     const up = db.prepare('SELECT * FROM uploads WHERE id = ? AND user_id = ?').get(uid, userId) as UploadRow | undefined;
@@ -122,7 +144,8 @@ export function createTaskForUser(
     const src = getTaskByPublicId(db, input.parent_source);
     db.prepare('UPDATE tasks SET parent_source = ? WHERE id = ?').run(src!.id, row.id);
   }
-  // 图片转写为任务附件（(task_id,sha256) 去重；storage_path 复用内容寻址路径），随后删除预上传行
+  // 图片/SVG 线框转写为任务附件（(task_id,sha256) 去重；storage_path 复用内容寻址路径；
+  // svg 定稿以文件名约定识别——final-<消息id>.svg，见 shared svg.ts），随后删除预上传行
   for (const up of uploads) {
     const dup = db.prepare('SELECT id FROM artifacts WHERE task_id = ? AND sha256 = ?').get(row.id, up.sha256);
     if (!dup) {
@@ -172,6 +195,35 @@ export const DISCIPLINE_BLOCK = [
   '4. 若搜索后仍无法定位相关入口，停止扩大探索，用 TASK_RELAY_ASK 标记行向任务发起方提问（可附 TASK_RELAY_OPTION 行给出候选项），不要靠通读全库猜测。',
 ].join('\n');
 
+/**
+ * 验收样例块（需求沟通定稿线框转存）：任务 svg 附件按文件名约定分为定稿（验收基线）与
+ * 草稿（参考）。定稿图已随 assign 帧 attachments 下发（Agent 下载后本地路径在 prompt 开头
+ * 【任务参考图片】块），此处点名要求 Read 对照、作为验收标准执行。无 svg 附件 → null。
+ */
+function buildAcceptanceSamplesBlock(db: Database.Database, task: TaskRow): string | null {
+  const rows = db
+    .prepare("SELECT filename FROM artifacts WHERE task_id = ? AND mime_type = 'image/svg+xml' ORDER BY id ASC")
+    .all(task.id) as Array<{ filename: string }>;
+  if (rows.length === 0) return null;
+  const names = rows.map((r) => r.filename);
+  const finals = names.filter(isAcceptanceSvgFilename);
+  const drafts = names.filter((f) => !isAcceptanceSvgFilename(f));
+  if (finals.length === 0 && drafts.length === 0) return null;
+  const lines = [
+    '【验收样例 · 需求沟通定稿图转存】',
+    '本任务附件含需求沟通阶段的 SVG 线框图（已随 assign 帧 attachments 下发，本地路径见 prompt 开头【任务参考图片】块；SVG 为文本矢量源码，用 Read 工具直接查看）：',
+  ];
+  if (finals.length > 0) {
+    lines.push(
+      `- 定稿（验收基线，共 ${finals.length} 张）：${finals.join('、')}——实现完成后的界面结构与布局须与定稿线框一致，这是任务验收标准的一部分；`,
+    );
+  }
+  if (drafts.length > 0) {
+    lines.push(`- 草稿（沟通过程稿，仅供参考、非验收基线）：${drafts.join('、')}。`);
+  }
+  return lines.join('\n');
+}
+
 /** 上下文烘入（接续主机制）：源摘要≤800 + 源线程最近 10 条≤300/条 + 需求沟通记录（建前聊天，如有）
  *  + Hub 级执行记录（排除源任务）；末尾统一追加探索纪律块 + 可视化验收块（T-8：新会话免通读全项目） */
 export function buildAssignPrompt(db: Database.Database, task: TaskRow): string {
@@ -201,7 +253,8 @@ export function buildAssignPrompt(db: Database.Database, task: TaskRow): string 
   const history = buildExecutionHistoryBlock(db, task, refPublicId !== null ? [refPublicId] : []);
   if (history) parts.push(history);
   const base = parts.length > 0 ? `${parts.join('\n')}\n\n【本次要做】\n${body}` : body;
-  return `${base}\n\n${DISCIPLINE_BLOCK}\n\n${VISUAL_ACCEPTANCE_BLOCK}`;
+  const acceptance = buildAcceptanceSamplesBlock(db, task);
+  return `${base}${acceptance ? `\n\n${acceptance}` : ''}\n\n${DISCIPLINE_BLOCK}\n\n${VISUAL_ACCEPTANCE_BLOCK}`;
 }
 
 /** 派发优先级排序 SQL 片段：urgent 最高；序由 shared PRIORITIES 派生（单一事实源），越靠前 rank 越小 */
@@ -230,13 +283,14 @@ export function dispatchNext(db: Database.Database, agentId: number, exclude: Re
   const changes = assignTask(db, next.id, next.user_id, agentId);
   if (changes !== 1) return null;
   const project = getProject(db, next.project_id, next.user_id);
-  // 任务图片附件（用户随任务上传的截图）：仅图片 mime，Agent 下载后烘入执行
-  const placeholders = INLINE_PREVIEW_MIMES.map(() => '?').join(',');
+  // 任务附件（用户上传截图 + 会话转存 SVG 线框）：TASK_ATTACHMENT_MIMES 白名单（内联四类
+  // 位图 + svg），Agent 下载后烘入执行；svg 直接打开的脚本风险由净化 + 下载路由 CSP sandbox 兜底
+  const placeholders = TASK_ATTACHMENT_MIMES.map(() => '?').join(',');
   const attachments = db
     .prepare(
       `SELECT id, filename, mime_type, size FROM artifacts WHERE task_id = ? AND mime_type IN (${placeholders}) ORDER BY id ASC LIMIT 50`,
     )
-    .all(next.id, ...INLINE_PREVIEW_MIMES) as AssignAttachment[];
+    .all(next.id, ...TASK_ATTACHMENT_MIMES) as AssignAttachment[];
   return {
     task_id: next.public_id,
     prompt: buildAssignPrompt(db, next),

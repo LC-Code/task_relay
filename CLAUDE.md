@@ -77,8 +77,12 @@ cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web
   + `chat_assign.images?` 元数据（不内联 base64）；agent 经 `GET /api/agent/uploads/:id` 下载到仓库外
   临时目录供 Read（回合末清理），web 经 `GET /api/uploads/:id`（JWT）显示缩略图/灯箱；web 输入框
   支持选图与 **Ctrl+V 粘贴截图**（同一 pickImages 上传管线，校验同源）；Agent 可用
-  svg 围栏代码块回复线框图（web 渲染为 data-URI `<img>`，DOM 零 svg 节点）；「从对话生成」建任务时
-  会话图片**完整转存**为任务 screenshot 附件。机制详解见 `docs/client-connection.md` §1.8。
+  svg 围栏代码块回复线框图（web 渲染为 data-URI `<img>`，DOM 零 svg 节点）；**定稿线框用
+  ```` ```svg final ```` 围栏**（可多张，web 加「定稿」徽章）——「从对话生成」建任务时全部 svg 围栏
+  经 shared `svg.ts` 净化转存为任务附件（定稿 `final-<消息id>.svg` 标识验收样例并烘入 assign
+  prompt 验收块、草稿 `svg-<消息id>.svg` 仅参考；与图片合并 ≤20）；会话图片**完整转存**为任务
+  screenshot 附件；svg 附件下载路由加 CSP sandbox（净化拒 `<script` 之外双保险）。机制详见
+  `docs/client-connection.md` §1.8。
 - **升级通道与取消回滚**（二期）：`agents.caps_json/upgrade_state/upgrade_state_json` 列 + 帧
   `upgrade`（下行）/`upgrade_accepted/deferred/done/failed`（上行）+ `cancel.rollback?`/`hello.caps?`
   可选字段；hub 基线 = 下发 tarball 的 VERSION，推送状态机 pushed→accepted→draining→done/failed，

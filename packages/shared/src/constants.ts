@@ -179,6 +179,11 @@ export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
 /** 可内联预览的 mime（其余一律 attachment，security H4） */
 export const INLINE_PREVIEW_MIMES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
 
+/** assign 帧任务附件下发 mime 白名单 = 内联预览四类位图 + SVG 线框（需求沟通定稿/草稿转存，
+ *  Agent 下载后 Read 源码对照）。SVG 不入 INLINE_PREVIEW_MIMES：任务详情保持 attachment
+ *  下载（不 <img> 内联），直接打开的脚本风险由净化（拒 <script）+ 下载路由 CSP sandbox 兜底。 */
+export const TASK_ATTACHMENT_MIMES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/svg+xml'] as const;
+
 export const PRIORITIES = ['low', 'medium', 'high', 'urgent'] as const;
 export type Priority = (typeof PRIORITIES)[number];
 

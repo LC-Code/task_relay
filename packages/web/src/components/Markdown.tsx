@@ -1,6 +1,7 @@
 import { type ReactElement, type ReactNode, isValidElement } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { sanitizeSvgDocument } from '@taskrelay/shared';
 
 /**
  * 共享 Markdown 渲染组件（P1：Agent 聊天消息 + 任务 result_summary 统一渲染路径）。
@@ -26,18 +27,12 @@ function safeUrl(url: string): string {
  * ```svg 围栏 → data-URI 图片（Agent SVG 线框回复：纯文本输出、agent 侧零改动方案）。
  * 安全边界：`<img src="data:image/svg+xml,…">` 按浏览器规范处于「安全静态模式」——
  * SVG 内脚本不执行、事件处理器不触发、外部资源禁止加载；且 DOM 中不产生 <svg> 节点
- * （兼容第三方 XSS 审计）。双保险再拒含 `<script` 的内容（回落普通代码块渲染）。
- * 仅认 <svg 根元素文档（允许 <?xml?> 声明与前置注释），其余一律回落代码块。
+ * （兼容第三方 XSS 审计）。净化规则与 hub 转存同源（shared sanitizeSvgDocument）：
+ * 仅认 <svg 根元素文档（允许 <?xml?> 声明与前置注释）、拒含 `<script`，其余回落代码块。
  */
 export function svgFenceDataUri(text: string): string | null {
-  const trimmed = text.trim();
-  if (!trimmed) return null;
-  const body = trimmed
-    .replace(/^<\?xml[^?]*\?>\s*/i, '')
-    .replace(/^(<!--[\s\S]*?-->\s*)+/, '');
-  if (!/^<svg[\s>]/i.test(body)) return null;
-  if (/<script/i.test(trimmed)) return null;
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(trimmed)}`;
+  const svg = sanitizeSvgDocument(text);
+  return svg === null ? null : `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
 /** ReactNode → 纯文本拼接（代码围栏内容；含元素节点 → null 放弃 svg 渲染） */
@@ -55,15 +50,35 @@ function nodeText(node: ReactNode): string | null {
   return null;
 }
 
-/** pre 子元素中的 ```svg 围栏文本提取：pre 的唯一子元素应为 code（className=language-svg）；
- *  非 svg 围栏/形状不合 → null（按普通代码块渲染） */
-function svgFenceFromPre(children: ReactNode): string | null {
+/** ```svg 围栏提取结果：围栏文本 + 定稿标记（info 词 `final`，hub 转存约定同源） */
+interface SvgFenceInfo {
+  text: string;
+  final: boolean;
+}
+
+/** pre 的 hast node → code 子节点 data.meta（```svg final 的 `final` 词在 info string
+ *  语言词之后，mdast-util-to-hast 不入 className、保留在 code 节点 data.meta） */
+function svgFenceMetaHasFinal(node: unknown): boolean {
+  if (typeof node !== 'object' || node === null) return false;
+  const children = (node as { children?: unknown }).children;
+  const codeEl = Array.isArray(children) ? children[0] : children;
+  if (typeof codeEl !== 'object' || codeEl === null) return false;
+  const meta = (codeEl as { data?: { meta?: unknown } }).data?.meta;
+  return typeof meta === 'string' && meta.split(/\s+/).some((t) => t.toLowerCase() === 'final');
+}
+
+/** pre 子元素中的 ```svg 围栏文本提取：pre 的唯一子元素应为 code（className=language-svg，
+ *  `svg final` 语言词仍为 svg——final 落在 data.meta）；语言词大小写不敏感（与 hub 提取
+ *  extractSvgFences 一致，```SVG FINAL 同样识别）；非 svg 围栏/形状不合 → null（按普通代码块渲染） */
+function svgFenceFromPre(children: ReactNode, node?: unknown): SvgFenceInfo | null {
   const el = Array.isArray(children) ? children.find((c) => isValidElement(c)) : children;
   if (!isValidElement(el)) return null;
   const props = el.props as { className?: unknown; children?: ReactNode };
   const className = typeof props.className === 'string' ? props.className : '';
-  if (!/(^|\s)language-svg(\s|$)/.test(className)) return null;
-  return nodeText(props.children);
+  if (!/(^|\s)language-svg(\s|$)/i.test(className)) return null;
+  const text = nodeText(props.children);
+  if (text === null) return null;
+  return { text, final: svgFenceMetaHasFinal(node) };
 }
 
 export interface MarkdownProps {
@@ -94,12 +109,22 @@ export function Markdown({ content, className, testId }: MarkdownProps): ReactEl
         components={{
           a: ({ href, children }) => <SafeLink href={href}>{children}</SafeLink>,
           img: () => null,
-          // ```svg 围栏 → data-URI <img>（安全静态模式，见 svgFenceDataUri）；其余代码块原样
-          pre: ({ children }) => {
-            const svgText = svgFenceFromPre(children);
-            const uri = svgText !== null ? svgFenceDataUri(svgText) : null;
-            if (uri !== null) {
-              return <img className="svg-wireframe" role="img" aria-label="SVG 线框示意图" src={uri} />;
+          // ```svg 围栏 → data-URI <img>（安全静态模式，见 svgFenceDataUri）；```svg final
+          // 定稿图加「定稿」徽章（会话内即可确认 Agent 标记正确）；其余代码块原样
+          pre: ({ children, node }) => {
+            const fence = svgFenceFromPre(children, node);
+            const uri = fence !== null ? svgFenceDataUri(fence.text) : null;
+            if (fence !== null && uri !== null) {
+              return (
+                <figure className="svg-wireframe-wrap" data-final={fence.final ? 'true' : undefined}>
+                  {fence.final ? (
+                    <span className="svg-final-badge" data-testid="svg-final-badge">
+                      定稿
+                    </span>
+                  ) : null}
+                  <img className="svg-wireframe" role="img" aria-label="SVG 线框示意图" src={uri} />
+                </figure>
+              );
             }
             return <pre>{children}</pre>;
           },

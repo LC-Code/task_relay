@@ -106,6 +106,39 @@ describe('Markdown 共享组件', () => {
     expect(c2.querySelector('pre code')?.textContent).toContain('这不是 svg 文档');
   });
 
+  it('```svg final 定稿围栏 → data-URI <img> + 「定稿」徽章（会话内确认标记正确）', () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><rect width="60" height="30" /></svg>';
+    const { container } = render(<Markdown content={`最终方案：\n\n\`\`\`svg final\n${svg}\n\`\`\``} />);
+    const img = container.querySelector('img.svg-wireframe') as HTMLImageElement | null;
+    expect(img).not.toBeNull();
+    expect(decodeURIComponent(img?.getAttribute('src')?.slice('data:image/svg+xml;charset=utf-8,'.length) ?? '')).toBe(svg);
+    const badge = container.querySelector('[data-testid="svg-final-badge"]');
+    expect(badge?.textContent).toBe('定稿');
+    expect(container.querySelector('.svg-wireframe-wrap')?.getAttribute('data-final')).toBe('true');
+    expect(container.querySelectorAll('svg')).toHaveLength(0);
+  });
+
+  it('普通 ```svg 围栏无定稿徽章（figure 无 data-final）；SVG FINAL 大小写不敏感同样识别', () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect /></svg>';
+    const { container } = render(<Markdown content={`\`\`\`svg\n${svg}\n\`\`\``} />);
+    expect(container.querySelector('[data-testid="svg-final-badge"]')).toBeNull();
+    expect(container.querySelector('.svg-wireframe-wrap')?.hasAttribute('data-final')).toBe(false);
+    expect(container.querySelector('img.svg-wireframe')).not.toBeNull();
+
+    const { container: c2 } = render(<Markdown content={`\`\`\`SVG FINAL\n${svg}\n\`\`\``} />);
+    expect(c2.querySelector('[data-testid="svg-final-badge"]')?.textContent).toBe('定稿');
+    expect(c2.querySelector('img.svg-wireframe')).not.toBeNull();
+  });
+
+  it('```svg final 含 <script> → 防御性回落代码块（无 img、无徽章、原文可见、无执行）', () => {
+    const evil = '<svg xmlns="http://www.w3.org/2000/svg"><script>window.__svgFinalXss=1</script><rect /></svg>';
+    const { container } = render(<Markdown content={`\`\`\`svg final\n${evil}\n\`\`\``} />);
+    expect(container.querySelector('img.svg-wireframe')).toBeNull();
+    expect(container.querySelector('[data-testid="svg-final-badge"]')).toBeNull();
+    expect(container.querySelector('pre code')?.textContent).toContain('<svg');
+    expect((window as unknown as Record<string, unknown>).__svgFinalXss).toBeUndefined();
+  });
+
   it('testId/className 透传（markdown-body 基础类恒在）', () => {
     render(<Markdown content="x" className="result-summary-md" testId="result-summary" />);
     const el = screen.getByTestId('result-summary');
