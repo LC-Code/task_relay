@@ -3401,7 +3401,8 @@ a.notification-main:hover {
     gap: 10px;
   }
 
-  /* 会话全屏对话（设计稿⑤）：fixed 全屏（Tab 之上）——返回头 + 面板吃满、消息区内滚 */
+  /* 会话全屏对话（设计稿⑤）：fixed 全屏（Tab 之上）——返回头 + 面板吃满、消息区内滚；
+     面板拍平成沉浸式页面（撤 PC 卡片化边框/圆角/底色——悬浮窗观感反馈） */
   .chats-mobile-detail {
     position: fixed;
     inset: 0;
@@ -3409,7 +3410,7 @@ a.notification-main:hover {
     z-index: 30;
     display: flex;
     flex-direction: column;
-    padding: 10px 14px 12px;
+    padding: 0 14px 12px;
     background: var(--bg);
     overscroll-behavior: contain;
     touch-action: pan-y; /* 浮层自身仅纵向手势，阻断杂向穿透 */
@@ -3419,7 +3420,7 @@ a.notification-main:hover {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding-bottom: 8px;
+    padding: 10px 0 8px;
     border-bottom: 1px solid var(--border);
     margin-bottom: 10px;
   }
@@ -3448,7 +3449,10 @@ a.notification-main:hover {
     height: auto;
     min-height: 0;
     flex: 1 1 auto;
-    padding: 10px;
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    background: transparent;
   }
 
   /* 移动端返回键（‹）：任务详情/会话/二级模块页共用——goBack 回真实来源页 */
