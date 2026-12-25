@@ -33,6 +33,7 @@ npm run test -w @taskrelay/hub          # 单 workspace（hub | agent | web | sh
 npm run test:coverage -w @taskrelay/hub # 覆盖率门槛 80/75/80/80（硬编码于各 vitest.config）
 npm run typecheck                       # tsc -b 全仓
 git pull --rebase origin main           # 推送前同步（多机 Agent 自动推进 main）：先本地 commit 再变基，冲突 → git rebase --continue；勿手动 stash/pop
+HUB_ORIGIN=http://127.0.0.1:8082 npm run dev -w @taskrelay/web  # 本地 UI 快速开发（日常迭代首选）：vite dev HMR 秒级生效，/api+WS 代理到 8082 allinone 的 hub，免重建镜像
 cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web 8081）
 ```
 
