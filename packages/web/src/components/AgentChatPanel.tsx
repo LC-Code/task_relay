@@ -7,7 +7,7 @@ import {
   type KeyboardEvent,
   type ReactElement,
 } from 'react';
-import { CHAT_IMAGE_MAX_PER_MSG, CHAT_TEXT_MAX } from '@taskrelay/shared';
+import { CHAT_IMAGE_MAX_PER_MSG, CHAT_TEXT_MAX, parseSummaryJson } from '@taskrelay/shared';
 import { Icon, type IconName } from './Icon';
 import { ImageLightbox, type LightboxImage } from './ImageLightbox';
 import { Markdown } from './Markdown';
@@ -19,21 +19,17 @@ import { detectChatSummarySettlement, type ChatSummarySettled } from './chatSumm
 import { useCopyFeedback } from '../clipboard';
 import { useChatImages } from '../hooks/useChatImages';
 import { usePendingImagesLightbox } from '../hooks/usePendingImagesLightbox';
-import type { ChatMessage, ChatSession, ChatSummary } from '../api/types';
+import type { ChatMessage, ChatSession } from '../api/types';
 
 export type { ChatSummarySettled } from './chatSummary';
 
 /**
- * 总结展示视图（T-83 对话框场景，父层单源下发）：running=总结进行中（聊天流尾部 loading
- * 提示气泡）；done=成功（「任务创建信息已生成」提示 + 创建信息 Markdown 卡：标题/描述渲染、
- * 一键复制、重新生成入口——入口仅随 onRegenerateSummary 下发，会话中心只读形态不传即无）；
- * error=失败（错误提示 + 重试入口）。三态互斥（一次只显一条）且水平居中（T-92，不再误认用户气泡）。
- * undefined = 无总结流（零渲染）；会话中心打开有摘要的会话时父层下发 done 视图（只读卡，T-92）。
+ * 总结状态提示三态（T-104）：running=生成中（「正在总结对话，生成任务创建信息…」）/
+ * done=已生成（「任务创建信息已生成」）/ error=失败（错误文案 + 重试入口）。单条互斥、
+ * 水平居中（不再形似用户消息气泡）；落位 = 最新总结请求行在时间线中的位置（正常序其下
+ * 紧邻最新摘要行 → 提示恰落最新创建信息卡上方，与定稿线框一致）。
  */
-export type ChatSummaryView =
-  | { phase: 'running' }
-  | { phase: 'done'; summary: ChatSummary }
-  | { phase: 'error'; error: string };
+type ChatSummaryHintPhase = { phase: 'running' } | { phase: 'done' } | { phase: 'error'; error: string } | null;
 
 /**
  * Agent 沟通面板（需求沟通聊天）：新建任务对话框侧栏 / 会话中心右列。
@@ -44,6 +40,9 @@ export type ChatSummaryView =
  * REST 全量轮询保留作断线重连校准/降级兜底（会话消息量小，2s 间隔）。
  * 总结元回合终态监测：summarizeFromId（请求行 id）之后的 summary 行 = 成功（携 session.summary）；
  * 请求行 failed = 失败（error 码转中文指引）；经 onSummarySettled 回调对话框层回填表单。
+ * 创建信息卡时间线落位（T-104）：每条摘要记录行（kind=summary）按其序渲染一张只读卡落入
+ * 消息流生成位置（多卡共存不覆盖，旧卡有迹可循）；状态提示单条互斥居中、锚定最新请求行；
+ * 仅最新卡随 onRegenerateSummary 下发「重新生成」（会话中心不传 = 全只读）。
  * chat.event 不携带 session.summary → 帧到达后立即 REST 校准一轮（合并先行动，校准兜终态）。
  * 图片收发：选图/粘贴截图 → POST /api/uploads 预上传 → 随消息 image_ids 发送（≤3 张/条）；
  * 上传管线抽 useChatImages 共用 hook（与会话中心「新建会话」表单同源，防两处漂移）；
@@ -83,10 +82,8 @@ export interface AgentChatPanelProps {
    *  绑定后父层不再传——与「已发起沟通即锁定」语义一致（绑定会话不可更换）。
    *  disabled=true（项目未选）时置灰 + disabledTitle 悬停指引 */
   draftPickAction?: { label: string; onClick: () => void; disabled?: boolean; disabledTitle?: string };
-  /** 总结展示视图（T-83）：undefined = 无总结流零渲染；会话中心打开有摘要的会话时
-   *  父层下发 {phase:'done'} 渲染只读创建信息卡（T-92，不传 onRegenerateSummary 即无重新生成入口） */
-  summaryView?: ChatSummaryView;
-  /** 重新生成总结（创建信息卡「↻ 重新生成」/ 失败提示重试入口；父层 handleSummarize） */
+  /** 重新生成总结（最新创建信息卡「↻ 重新生成」/ 失败提示重试入口；父层 handleSummarize）。
+   *  不传 = 只读形态（会话中心：旧卡新卡均只读+复制，无重新生成入口） */
   onRegenerateSummary?: () => void;
 }
 
@@ -138,7 +135,6 @@ export function AgentChatPanel({
   reviveOnFirstSend = false,
   headerBadge,
   draftPickAction,
-  summaryView,
   onRegenerateSummary,
 }: AgentChatPanelProps): ReactElement {
   const api = client ?? getDefaultClient();
@@ -305,27 +301,68 @@ export function AgentChatPanel({
     }
   }, [messages, api]);
 
-  /* ---------- 总结展示（T-83）：状态提示气泡 + 创建信息 Markdown 卡 ---------- */
+  /* ---------- 总结展示（T-83/T-104）：创建信息卡按时间线落位 + 单条居中状态提示 ---------- */
 
-  // phase 提取为字符串/切片（滚动 effect 依赖字符串而非对象身份，防父层重渲染抖动）
-  const summaryPhase = summaryView?.phase ?? null;
-  const summaryDone = summaryView?.phase === 'done' ? summaryView.summary : null;
-  const summaryErrorText = summaryView?.phase === 'error' ? summaryView.error : null;
-  // 一键复制源文本 = 标题 + 空行 + 描述（markdown 源码原样，与表单回填内容一致）
-  const summaryCopyText = summaryDone ? `${summaryDone.title}\n\n${summaryDone.description}` : '';
-  const { state: copyState, run: runCopy } = useCopyFeedback();
+  // 摘要记录行（每次成功生成一条，T-104 多卡按时间序共存）与总结请求行（状态提示锚点）
+  const summaryRows = messages.filter((m) => m.kind === 'summary');
+  const reqRows = messages.filter((m) => m.kind === 'summarize_request');
+  const latestSummaryRow = summaryRows.length > 0 ? summaryRows[summaryRows.length - 1] : null;
+  // 最新摘要行可解析性（脏行防御：不可解析零渲染——hub 仅解析成功才落摘要行，理论不发生）
+  const latestSummaryOk = latestSummaryRow !== null && parseSummaryJson(latestSummaryRow.content) !== null;
+  const latestReqRow = reqRows.length > 0 ? reqRows[reqRows.length - 1] : null;
+  // 当前总结流（对话框场景 summarizeFromId 下发）：请求行 + 终态判定（摘要行 id 晚于请求行 = 成功）
+  const flowReq = summarizeFromId != null ? (reqRows.find((m) => m.id === summarizeFromId) ?? null) : null;
+  const flowSettled = summarizeFromId != null && summaryRows.some((s) => s.id > summarizeFromId);
+  // 状态提示三态互斥（T-104）：生成中（当前流未终态，覆盖轮询未跟上的请求行缺位间隙）>
+  // 失败（最新请求行 failed）> 已生成（有摘要记录且晚于最新请求行；含会话中心旧会话无活跃流）
+  const summaryHint: ChatSummaryHintPhase = (() => {
+    if (summarizeFromId != null && !flowSettled && flowReq?.status !== 'failed') return { phase: 'running' };
+    if (latestReqRow?.status === 'failed') return { phase: 'error', error: chatErrorText(latestReqRow.error ?? 'failed') };
+    if (latestSummaryOk && (latestReqRow === null || latestSummaryRow.id > latestReqRow.id)) return { phase: 'done' };
+    return null;
+  })();
+  // 提示落位锚点：生成中 = 当前流请求行（轮询未跟上时 null → 流尾）；已生成/失败 = 最新请求行
+  // （正常序其下紧邻对应摘要行 → 提示恰落最新创建信息卡上方，与定稿线框一致）
+  const hintAnchorId = summaryHint?.phase === 'running' ? (flowReq?.id ?? null) : (latestReqRow?.id ?? null);
+  const hintNode: ReactElement | null =
+    summaryHint === null
+      ? null
+      : summaryHint.phase === 'running' ? (
+          <div key="chat-summary-hint" className="chat-summary-hint is-running" data-testid="chat-summary-running" role="status">
+            <Icon name="sparkles" size={13} />
+            正在总结对话，生成任务创建信息…
+          </div>
+        ) : summaryHint.phase === 'done' ? (
+          <div key="chat-summary-hint" className="chat-summary-hint is-done" data-testid="chat-summary-done" role="status">
+            <Icon name="circle-check" size={13} />
+            任务创建信息已生成
+          </div>
+        ) : (
+          <div key="chat-summary-hint" className="chat-summary-hint is-error" data-testid="chat-summary-error" role="alert">
+            <Icon name="circle-x" size={13} />
+            {summaryHint.error}
+            {onRegenerateSummary ? (
+              <button type="button" className="chat-summary-retry" data-testid="chat-summary-retry" onClick={onRegenerateSummary}>
+                <Icon name="rotate-ccw" size={12} />
+                重新生成
+              </button>
+            ) : null}
+          </div>
+        );
 
   // 新消息/思考态 → 滚到底部（chat-messages 容器内滚动）；依赖末条 id 而非长度：
   // 轮询整组替换时长度可能不变（pending→replied 同帧），长度依赖会漏滚
   // task_progress（T-γ 任务进度卡片）随时间线交织展示：纳入可见集合（新进度也触发滚底）
-  // 总结展示状态切换（T-83：running→done 卡片出现在流尾）同样触发滚底（phase 字符串依赖）
+  // 总结状态切换/新摘要卡落位（T-104：卡不在 visible 集合内）同样触发滚底（phase + 最新摘要 id）
   const visible = messages.filter((m) => m.kind === 'message' || m.kind === 'task_progress');
   const pending = visible.some((m) => m.status === 'pending');
   const lastVisibleId = visible.length > 0 ? visible[visible.length - 1].id : null;
+  const hintPhaseKey = summaryHint?.phase ?? '';
+  const latestSummaryId = latestSummaryRow?.id ?? null;
   useEffect(() => {
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [lastVisibleId, pending, summaryPhase]);
+  }, [lastVisibleId, pending, hintPhaseKey, latestSummaryId]);
 
   // 活动条生命周期（T-102）：所属回合不再 pending（回复/失败/会话切换）→ 清除（「回合结束消失」，
   // 不落库）。轮询整组替换与 chat.event 状态推进两路收敛于此（messages 是回合状态的唯一事实源）。
@@ -503,13 +540,21 @@ export function AgentChatPanel({
       ) : null}
 
       <div className="chat-messages" data-testid="chat-messages" ref={scrollRef}>
-        {visible.length === 0 ? (
+        {visible.length === 0 && summaryRows.length === 0 && reqRows.length === 0 ? (
           <p className="hint chat-empty">
             说说你的大致想法，例如「我想给报表页加导出功能，不确定 CSV 还是 Excel 合适」，Agent 会帮你澄清需求、确认方案；也可点「图片」或 Ctrl+V 粘贴截图辅助说明
           </p>
         ) : (
-          visible.map((m) =>
-            m.kind === 'task_progress' ? (
+          messages.map((m) => {
+            // 合成活动行（T-102）不进时间线（帧处理层已拦截为活动条）
+            if (m.kind === 'tool_activity') return null;
+            // 总结请求行不直显：最新请求行位置落单条状态提示（T-104 时间线落位锚点）
+            if (m.kind === 'summarize_request') return m.id === hintAnchorId ? hintNode : null;
+            // 摘要记录行 = 任务创建信息卡（T-104：每条记录按序落位时间线，多卡共存不覆盖）
+            if (m.kind === 'summary') {
+              return <SummaryCard key={m.id} message={m} isLatest={m.id === latestSummaryRow?.id} onRegenerate={onRegenerateSummary} />;
+            }
+            return m.kind === 'task_progress' ? (
               /* 任务进度卡片（T-γ）：区别于对话气泡的窄条系统卡——里程碑徽章 + 一句话进展
                  + 伴随任务链接（可辨识来源任务与里程碑）；data-milestone 供测试定位 */
               <div key={m.id} className="chat-progress-card" data-testid={`chat-progress-${m.id}`} data-milestone={m.milestone ?? ''}>
@@ -647,63 +692,11 @@ export function AgentChatPanel({
                 </div>
               ) : null}
             </div>
-            )
-          )
+            );
+          })
         )}
-        {summaryView?.phase === 'running' ? (
-          /* 总结进行中（T-83）：聊天流尾部 loading 提示气泡（纯 CSS 呼吸动画，复用 chat-pulse） */
-          <div className="chat-summary-hint is-running" data-testid="chat-summary-running" role="status">
-            <Icon name="sparkles" size={13} />
-            正在总结对话，生成任务创建信息…
-          </div>
-        ) : null}
-        {summaryDone !== null ? (
-          /* 总结成功（T-83）：成功提示气泡 + 创建信息卡（标题/描述 Markdown 渲染 + 一键复制
-             + 重新生成入口；复用 clipboard.ts 复制状态机，带成功反馈） */
-          <>
-            <div className="chat-summary-hint is-done" data-testid="chat-summary-done" role="status">
-              <Icon name="circle-check" size={13} />
-              任务创建信息已生成
-            </div>
-            <div className="chat-summary-card" data-testid="chat-summary-card">
-              <div className="chat-summary-head">
-                <span className="chat-summary-label">任务创建信息</span>
-                <button
-                  type="button"
-                  className="chat-summary-copy"
-                  data-testid="chat-summary-copy"
-                  onClick={() => void runCopy(summaryCopyText)}
-                >
-                  <Icon name="copy" size={12} />
-                  {copyState === 'ok' ? '已复制' : copyState === 'fail' ? '复制失败' : '复制'}
-                </button>
-              </div>
-              <p className="chat-summary-title" data-testid="chat-summary-title">
-                {summaryDone.title}
-              </p>
-              <Markdown content={summaryDone.description} className="chat-summary-desc" testId="chat-summary-desc" />
-              {onRegenerateSummary ? (
-                <button type="button" className="chat-summary-regen" data-testid="chat-summary-regen" onClick={onRegenerateSummary}>
-                  <Icon name="rotate-ccw" size={12} />
-                  重新生成
-                </button>
-              ) : null}
-            </div>
-          </>
-        ) : null}
-        {summaryErrorText !== null ? (
-          /* 总结失败（T-83）：错误提示 + 重试入口（重新生成；桌面表单行按钮同时保留） */
-          <div className="chat-summary-hint is-error" data-testid="chat-summary-error" role="alert">
-            <Icon name="circle-x" size={13} />
-            {summaryErrorText}
-            {onRegenerateSummary ? (
-              <button type="button" className="chat-summary-retry" data-testid="chat-summary-retry" onClick={onRegenerateSummary}>
-                <Icon name="rotate-ccw" size={12} />
-                重新生成
-              </button>
-            ) : null}
-          </div>
-        ) : null}
+        {/* 生成中提示缺省落位（当前流请求行尚未轮询到达）→ 流尾 */}
+        {hintAnchorId === null ? hintNode : null}
         {pending ? (
           <div className="chat-msg chat-msg-agent" data-testid="chat-pending">
             <div className="chat-bubble chat-thinking">Agent 正在思考…</div>
@@ -823,6 +816,53 @@ export function AgentChatPanel({
           testId="chat-pending-lightbox"
           label="待发送图片预览"
         />
+      ) : null}
+    </div>
+  );
+}
+interface SummaryCardProps {
+  /** 摘要记录行（kind=summary，content = 总结产物原文，经 shared parseSummaryJson 解析） */
+  message: ChatMessage;
+  /** 是否最新一张：仅最新卡随 onRegenerate 下发「重新生成」（T-104 旧卡只读有迹可循） */
+  isLatest: boolean;
+  /** 重新生成回调（父层下发才有入口；会话中心只读形态不传） */
+  onRegenerate?: () => void;
+}
+
+/**
+ * 任务创建信息卡（T-104 多卡共存）：每条摘要记录行按其时间线位置渲染一张——标题直显 +
+ * 描述 Markdown 渲染 + 一键复制（只读）；最新卡随回调带「重新生成」。content 解析失败
+ * （理论不发生：hub 仅解析成功才落摘要行）→ 零渲染防脏行占位。
+ */
+function SummaryCard({ message, isLatest, onRegenerate }: SummaryCardProps): ReactElement | null {
+  const summary = parseSummaryJson(message.content);
+  const { state: copyState, run: runCopy } = useCopyFeedback();
+  if (summary === null) return null;
+  // 一键复制源文本 = 标题 + 空行 + 描述（markdown 源码原样，与表单回填内容一致）
+  const copyText = `${summary.title}\n\n${summary.description}`;
+  return (
+    <div className="chat-summary-card" data-testid={`chat-summary-card-${message.id}`}>
+      <div className="chat-summary-head">
+        <span className="chat-summary-label">任务创建信息</span>
+        <button
+          type="button"
+          className="chat-summary-copy"
+          data-testid={`chat-summary-copy-${message.id}`}
+          onClick={() => void runCopy(copyText)}
+        >
+          <Icon name="copy" size={12} />
+          {copyState === 'ok' ? '已复制' : copyState === 'fail' ? '复制失败' : '复制'}
+        </button>
+      </div>
+      <p className="chat-summary-title" data-testid={`chat-summary-title-${message.id}`}>
+        {summary.title}
+      </p>
+      <Markdown content={summary.description} className="chat-summary-desc" testId={`chat-summary-desc-${message.id}`} />
+      {isLatest && onRegenerate ? (
+        <button type="button" className="chat-summary-regen" data-testid="chat-summary-regen" onClick={onRegenerate}>
+          <Icon name="rotate-ccw" size={12} />
+          重新生成
+        </button>
       ) : null}
     </div>
   );

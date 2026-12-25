@@ -17,7 +17,7 @@ import {
   CHAT_TIMEOUT_S,
   TASK_INJECT_PENDING_MAX,
   WAITING_REMIND_MARKER,
-  TEXT_MAX,
+  parseSummaryJson,
   isTerminal,
   type ChatImageAttachment,
   type ChatInjectVerdict,
@@ -50,7 +50,6 @@ export interface ChatDispatch {
   frame: Record<string, unknown>;
 }
 
-const SUMMARY_TITLE_MAX = 500;
 /** 沟通总结烘入 assign prompt 的描述截断 */
 const SUMMARY_DESCRIPTION_MAX = 2000;
 /** 接续源任务上下文块字段截断（描述/结果摘要；与 task-service 源摘要 SUMMARY_MAX 同量级） */
@@ -861,33 +860,9 @@ export function buildSummarizePrompt(db: Database.Database, session: ChatSession
   ].join('\n');
 }
 
-/* ---------- 总结产物解析 ---------- */
+/* ---------- 总结产物解析（T-104 迁 shared 共用；此处再导出保持 hub 既有引用面不变） ---------- */
 
-/** 从 Agent 回复解析 {"title","description"}：纯 JSON → ```json 围栏 → 首个花括号段三级兜底；形状不合返回 null */
-export function parseSummaryJson(text: string): { title: string; description: string } | null {
-  const candidates: string[] = [text.trim()];
-  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(text);
-  if (fenced?.[1]) candidates.push(fenced[1].trim());
-  const braceStart = text.indexOf('{');
-  const braceEnd = text.lastIndexOf('}');
-  if (braceStart >= 0 && braceEnd > braceStart) candidates.push(text.slice(braceStart, braceEnd + 1));
-  for (const cand of candidates) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(cand);
-    } catch {
-      continue;
-    }
-    if (typeof parsed !== 'object' || parsed === null) continue;
-    const obj = parsed as Record<string, unknown>;
-    const title = typeof obj.title === 'string' ? obj.title.trim() : '';
-    const description = typeof obj.description === 'string' ? obj.description : '';
-    if (!title || title.length > SUMMARY_TITLE_MAX) continue;
-    if (description.length > TEXT_MAX) continue;
-    return { title, description };
-  }
-  return null;
-}
+export { parseSummaryJson };
 
 /* ---------- Agent 回合回传（gateway chat_reply/chat_fail 调用） ---------- */
 

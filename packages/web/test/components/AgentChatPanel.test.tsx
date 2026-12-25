@@ -630,41 +630,96 @@ describe('AgentChatPanel 指令注入（T-δ）', () => {
   });
 });
 
-describe('AgentChatPanel × 总结展示（T-83 summaryView）', () => {
-  const DONE_SUMMARY = { title: '导出 CSV 报表', description: '- 目标：一键导出\n- 范围：任务列表' };
+describe('AgentChatPanel × 任务创建信息卡时间线落位（T-104）', () => {
+  const SUMMARY_1 = { title: '导出 CSV 报表', description: '- 目标：一键导出\n- 范围：任务列表' };
+  const SUMMARY_2 = { title: '接续：报表二期', description: '二期描述' };
+  const reqMsg = (id: number, over: Partial<ChatMessage> = {}): ChatMessage =>
+    msg({ id, role: 'system', kind: 'summarize_request', content: '', status: 'replied', ...over });
+  const sumMsg = (id: number, summary: { title: string; description: string }): ChatMessage =>
+    msg({ id, role: 'system', kind: 'summary', content: JSON.stringify(summary), status: 'replied' });
+  /** 流内唯一 testid 顺序（提示/卡片/进度卡）——时间线落位断言用 */
+  const visibleOrder = (): string[] =>
+    [...document.querySelectorAll('[data-testid="chat-messages"] > *')]
+      .map((el) => el.getAttribute('data-testid') ?? '')
+      .filter((id) => id.startsWith('chat-summary') || id.startsWith('chat-progress'));
+  const cardCount = (): number => document.querySelectorAll('[data-testid^="chat-summary-card-"]').length;
 
-  it('summaryView 缺省（undefined）→ 零总结渲染（会话中心等复用形态保持不变）', async () => {
-    renderPanel({});
-    await screen.findByTestId('chat-panel');
+  it('无总结流（仅对话消息）→ 零总结渲染', async () => {
+    renderPanel({}, { messages: [msg({ id: 1, role: 'user', content: '想要导出功能' })] });
+    await screen.findByTestId('chat-msg-user');
     expect(screen.queryByTestId('chat-summary-running')).toBeNull();
     expect(screen.queryByTestId('chat-summary-done')).toBeNull();
-    expect(screen.queryByTestId('chat-summary-card')).toBeNull();
     expect(screen.queryByTestId('chat-summary-error')).toBeNull();
+    expect(cardCount()).toBe(0);
   });
 
-  it('running → 聊天流尾部 loading 气泡（进行中文案）；无卡片无成功/失败提示', async () => {
-    renderPanel({ summaryView: { phase: 'running' } });
+  it('running：当前流请求行 pending → 生成中提示落请求行位置；无卡片', async () => {
+    renderPanel({ summarizeFromId: 90 }, { messages: [msg({ id: 1, role: 'user', content: 'q' }), reqMsg(90, { status: 'pending' })] });
     await waitFor(() => expect(screen.getByTestId('chat-summary-running')).toHaveTextContent('正在总结对话，生成任务创建信息'));
-    expect(screen.queryByTestId('chat-summary-card')).toBeNull();
+    expect(cardCount()).toBe(0);
     expect(screen.queryByTestId('chat-summary-done')).toBeNull();
-    expect(screen.queryByTestId('chat-summary-error')).toBeNull();
   });
 
-  it('done → 成功提示气泡 + 创建信息卡：标题直显、描述经 Markdown 列表渲染、复制按钮', async () => {
+  it('running 间隙：summarizeFromId 已设但请求行尚未轮询到达 → 提示落流尾', async () => {
+    renderPanel({ summarizeFromId: 90 }, { messages: [msg({ id: 1, role: 'user', content: 'q' })] });
+    await waitFor(() => expect(screen.getByTestId('chat-summary-running')).toBeInTheDocument());
+    const kids = [...document.querySelectorAll('[data-testid="chat-messages"] > *')].map((el) => el.getAttribute('data-testid'));
+    expect(kids[kids.length - 1]).toBe('chat-summary-running');
+  });
+
+  it('done：提示 + 卡片落摘要记录位置，执行反馈落在卡下方（时序修复核心）', async () => {
+    renderPanel(
+      {},
+      {
+        messages: [
+          msg({ id: 1, role: 'agent', content: '方案定稿' }),
+          reqMsg(2),
+          sumMsg(3, SUMMARY_1),
+          msg({ id: 4, kind: 'task_progress', role: 'system', content: '开始执行', milestone: 'started' }),
+        ],
+      },
+    );
+    await waitFor(() => expect(screen.getByTestId('chat-summary-done')).toBeInTheDocument());
+    expect(screen.getByTestId('chat-summary-title-3')).toHaveTextContent('导出 CSV 报表');
+    expect(screen.getByTestId('chat-summary-desc-3').querySelectorAll('li')).toHaveLength(2);
+    // 时间线落位：提示恰在卡上方、卡的执行反馈落在卡下方（现状反馈浮卡上方即错误）
+    expect(visibleOrder()).toEqual(['chat-summary-done', 'chat-summary-card-3', 'chat-progress-4']);
+  });
+
+  it('多卡共存不覆盖：两条摘要记录按时间序各落其位，旧卡只读可复制、仅最新卡带重新生成', async () => {
     const user = userEvent.setup();
     const writeText = vi.fn(async () => undefined);
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
-    renderPanel({ summaryView: { phase: 'done', summary: DONE_SUMMARY } });
-    await waitFor(() => expect(screen.getByTestId('chat-summary-done')).toHaveTextContent('任务创建信息已生成'));
-    // 状态行互斥（T-92）：done 态生成中气泡不叠加显示
-    expect(screen.queryByTestId('chat-summary-running')).toBeNull();
-    expect(screen.getByTestId('chat-summary-card')).toBeInTheDocument();
-    expect(screen.getByTestId('chat-summary-title')).toHaveTextContent('导出 CSV 报表');
-    expect(screen.getByTestId('chat-summary-desc').querySelectorAll('li')).toHaveLength(2);
-    // 一键复制：源文本 = 标题 + 空行 + 描述（markdown 源码原样）；成功反馈「已复制」
-    await user.click(screen.getByTestId('chat-summary-copy'));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith('导出 CSV 报表\n\n- 目标：一键导出\n- 范围：任务列表'));
-    await waitFor(() => expect(screen.getByTestId('chat-summary-copy')).toHaveTextContent('已复制'));
+    renderPanel(
+      { onRegenerateSummary: vi.fn() },
+      {
+        messages: [
+          reqMsg(1),
+          sumMsg(2, SUMMARY_1),
+          msg({ id: 3, kind: 'task_progress', role: 'system', content: '已完成', milestone: 'complete' }),
+          reqMsg(4),
+          sumMsg(5, SUMMARY_2),
+          msg({ id: 6, kind: 'task_progress', role: 'system', content: '开始执行', milestone: 'started' }),
+        ],
+      },
+    );
+    await waitFor(() => expect(screen.getByTestId('chat-summary-card-2')).toBeInTheDocument());
+    // 两卡按时间序共存不覆盖；提示单条落最新卡上方；执行反馈各归其位
+    expect(visibleOrder()).toEqual([
+      'chat-summary-card-2',
+      'chat-progress-3',
+      'chat-summary-done',
+      'chat-summary-card-5',
+      'chat-progress-6',
+    ]);
+    expect(screen.getByTestId('chat-summary-title-2')).toHaveTextContent(SUMMARY_1.title);
+    expect(screen.getByTestId('chat-summary-title-5')).toHaveTextContent(SUMMARY_2.title);
+    // 旧卡只读：复制可用；重新生成入口唯一且属最新卡
+    await user.click(screen.getByTestId('chat-summary-copy-2'));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(`${SUMMARY_1.title}\n\n${SUMMARY_1.description}`));
+    expect(screen.getAllByTestId('chat-summary-regen')).toHaveLength(1);
+    expect(screen.getByTestId('chat-summary-card-5').querySelector('[data-testid="chat-summary-regen"]')).not.toBeNull();
+    expect(screen.getByTestId('chat-summary-card-2').querySelector('[data-testid="chat-summary-regen"]')).toBeNull();
   });
 
   it('复制失败（clipboard API 拒绝）→ 按钮反馈「复制失败」', async () => {
@@ -673,39 +728,53 @@ describe('AgentChatPanel × 总结展示（T-83 summaryView）', () => {
       throw new Error('denied');
     });
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
-    renderPanel({ summaryView: { phase: 'done', summary: { title: 't', description: 'd' } } });
-    await user.click(await screen.findByTestId('chat-summary-copy'));
-    await waitFor(() => expect(screen.getByTestId('chat-summary-copy')).toHaveTextContent('复制失败'));
+    renderPanel({}, { messages: [reqMsg(1), sumMsg(2, SUMMARY_1)] });
+    await user.click(await screen.findByTestId('chat-summary-copy-2'));
+    await waitFor(() => expect(screen.getByTestId('chat-summary-copy-2')).toHaveTextContent('复制失败'));
   });
 
-  it('done + onRegenerateSummary → 卡内「重新生成」按钮点击回调父层；无回调时不渲染按钮', async () => {
+  it('重新生成回调：最新卡按钮点击回调父层；无回调（会话中心只读形态）不渲染按钮', async () => {
     const user = userEvent.setup();
     const onRegenerateSummary = vi.fn();
-    const { unmount } = renderPanel({ summaryView: { phase: 'done', summary: DONE_SUMMARY }, onRegenerateSummary });
+    const { unmount } = renderPanel({ onRegenerateSummary }, { messages: [reqMsg(1), sumMsg(2, SUMMARY_1)] });
     await user.click(await screen.findByTestId('chat-summary-regen'));
     expect(onRegenerateSummary).toHaveBeenCalledOnce();
     unmount();
-    // 无回调（可选 prop）：卡片照常渲染，按钮缺席
-    renderPanel({ summaryView: { phase: 'done', summary: DONE_SUMMARY } });
-    await screen.findByTestId('chat-summary-card');
+    // 无回调（会话中心）：卡片照常渲染，按钮缺席（只读）
+    renderPanel({}, { messages: [reqMsg(1), sumMsg(2, SUMMARY_1)] });
+    await screen.findByTestId('chat-summary-card-2');
     expect(screen.queryByTestId('chat-summary-regen')).toBeNull();
   });
 
-  it('error → 错误提示气泡（role=alert）+ 重试入口（点击回调父层重新生成）', async () => {
+  it('失败态：最新请求行 failed → 错误提示（role=alert）落请求行位置 + 重试入口；旧卡保留有迹可循', async () => {
     const user = userEvent.setup();
     const onRegenerateSummary = vi.fn();
-    renderPanel({ summaryView: { phase: 'error', error: 'Agent 响应超时' }, onRegenerateSummary });
+    renderPanel(
+      { onRegenerateSummary },
+      { messages: [reqMsg(1), sumMsg(2, SUMMARY_1), reqMsg(3, { status: 'failed', error: 'parse_failed' })] },
+    );
     const hint = await screen.findByTestId('chat-summary-error');
     expect(hint).toHaveAttribute('role', 'alert');
-    expect(hint).toHaveTextContent('Agent 响应超时');
+    expect(screen.getByTestId('chat-summary-card-2')).toBeInTheDocument();
+    expect(visibleOrder()).toEqual(['chat-summary-card-2', 'chat-summary-error']);
     await user.click(screen.getByTestId('chat-summary-retry'));
     expect(onRegenerateSummary).toHaveBeenCalledOnce();
   });
 
-  it('error 无 onRegenerateSummary → 仅错误文案（无重试按钮）', async () => {
-    renderPanel({ summaryView: { phase: 'error', error: '总结解析失败' } });
+  it('失败无回调 → 仅错误文案（无重试按钮）', async () => {
+    renderPanel({}, { messages: [reqMsg(1, { status: 'failed', error: 'timeout' })] });
     await screen.findByTestId('chat-summary-error');
     expect(screen.queryByTestId('chat-summary-retry')).toBeNull();
+  });
+
+  it('摘要行 content 不可解析（脏行防御）→ 零渲染（无卡无提示）', async () => {
+    renderPanel({}, { messages: [msg({ id: 1, kind: 'summary', role: 'system', content: '不是 JSON' })] });
+    await screen.findByTestId('chat-panel');
+    await waitFor(() => expect(document.querySelector('[data-testid="chat-messages"]')).not.toBeNull());
+    expect(cardCount()).toBe(0);
+    expect(screen.queryByTestId('chat-summary-done')).toBeNull();
+    expect(screen.queryByTestId('chat-summary-running')).toBeNull();
+    expect(screen.queryByTestId('chat-summary-error')).toBeNull();
   });
 });
 

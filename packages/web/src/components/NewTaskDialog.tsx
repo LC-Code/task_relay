@@ -3,10 +3,10 @@ import { Icon } from './Icon';
 import { isTerminal, PRIORITIES, type Priority } from '@taskrelay/shared';
 import { ApiClient, ApiError, getDefaultClient } from '../api/client';
 import { CHAT_ERROR_LABELS, chatErrorText, PRIORITY_LABELS } from '../constants';
-import type { ChatSession, ChatSummary, Project } from '../api/types';
+import type { ChatSession, Project } from '../api/types';
 import { Modal } from './Modal';
 import { Select } from './Select';
-import { AgentChatPanel, type ChatSummaryView } from './AgentChatPanel';
+import { AgentChatPanel } from './AgentChatPanel';
 import { SessionPickerModal } from './SessionPickerModal';
 import { detectChatSummarySettlement, type ChatSummarySettled } from './chatSummary';
 import { useIsMobile } from '../hooks/useIsMobile';
@@ -95,7 +95,8 @@ interface DialogImage {
  * #/chats/:id。
  * 「转为任务」（initialChatSession 注入，T-83 起桌面/移动一致）：挂载即自动总结回填
  * （已有 summary 直接回填不重复请求），总结终态由对话框自身轮询判定（chatSummary.ts 共源）；
- * 桌面端聊天流尾部同步渲染总结状态气泡与创建信息卡（summaryView → AgentChatPanel）。
+ * 创建信息卡与状态提示由内嵌聊天面板按时间线落位渲染（T-104：面板自解析摘要记录行，
+ * 对话框不再下发 summaryView）。
  * T-63 会话中心：关闭对话框不删会话——active 会话随时在「会话」页找回续聊，「转为任务」
  * 一步直达（转出后成为该任务的伴随频道）；结束 = 会话页显式操作（T-α 起服务端 24h 懒回收
  * 已移除，空会话不再产生）。
@@ -145,8 +146,6 @@ export function NewTaskDialog({
   const [summarizing, setSummarizing] = useState(false);
   const [summaryError, setSummaryError] = useState<string | null>(null);
   const [summaryNote, setSummaryNote] = useState<string | null>(null);
-  // 最近一次成功总结产物（T-83 创建信息卡展示源；注入会话已带 summary 时挂载即有值）
-  const [lastSummary, setLastSummary] = useState<ChatSummary | null>(initialChatSession?.summary ?? null);
   // 草稿态轻提示：同项目已有 active 会话 → 面板顶部指引去会话中心（null = 未知/不显示）
   const [existingActives, setExistingActives] = useState<number | null>(null);
   // 选择已有会话弹窗（T-81）：草稿态「改用已有会话」入口打开；选中即绑定（chatSession 回写）
@@ -410,7 +409,6 @@ export function NewTaskDialog({
     if (result.ok) {
       setTitle(result.summary.title);
       setDescription(result.summary.description);
-      setLastSummary(result.summary);
       setSummaryNote('已回填标题与描述，可继续修改');
       setSummaryError(null);
     } else {
@@ -540,20 +538,6 @@ export function NewTaskDialog({
     return undefined;
   })();
 
-  /** 总结展示视图（T-83，下发聊天面板单源渲染）：仅绑定会话（panelSession 非 null）有总结流；
-   *  running 优先（进行中覆盖成功/失败历史——重新生成即回到加载态），失败次之（保留重试入口），
-   *  有产物即展示创建信息卡；undefined（含草稿态/会话中心复用形态）= 面板零总结渲染 */
-  const summaryView: ChatSummaryView | undefined =
-    panelSession === null
-      ? undefined
-      : summarizing
-        ? { phase: 'running' }
-        : summaryError !== null
-          ? { phase: 'error', error: summaryError }
-          : lastSummary !== null
-            ? { phase: 'done', summary: lastSummary }
-            : undefined;
-
   return (
     <>
     <Modal
@@ -593,7 +577,6 @@ export function NewTaskDialog({
                   }
                 : undefined
             }
-            summaryView={summaryView}
             onRegenerateSummary={() => void handleSummarize()}
           />
         ) : undefined

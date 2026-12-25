@@ -322,10 +322,8 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
   //  converted（绑定任务已终态归档）→ 只读 + 绑定任务链接 + 「接续任务」；closed → 只读无操作。
   //  接续链条（T-80）：task_chain=历史绑定任务按 followup_of 串接（链尾=当前绑定）；≥2 渲染
   //  链条（当前高亮/历史可点，ChatSessionChain），单绑定沿用原单任务链接
-  // 已存摘要 → 只读创建信息卡（T-92）：会话中心打开有摘要的会话时下发 done 视图
-  //  （提示气泡 + 标题/描述/复制卡）；不传 onRegenerateSummary → 无重新生成入口（只读，
-  //  重新生成/回填保留在建任务对话框，入口不重复）；无摘要 undefined = 面板零总结渲染
-  const storedSummaryView = selected?.summary ? { phase: 'done' as const, summary: selected.summary } : undefined;
+  // 已存摘要 → 只读创建信息卡（T-104）：面板自解析摘要记录行按时间线落位渲染（多卡共存）；
+  // 会话中心不传 onRegenerateSummary → 全只读（重新生成/回填保留在建任务对话框，入口不重复）
   const boundTask = selected?.task ?? null;
   const accompanyTask =
     selected !== null && selected.status === 'active' && boundTask !== null && !isTerminal(boundTask.status) ? boundTask : null;
@@ -555,7 +553,6 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
               session={selected}
               client={client}
               pollIntervalMs={2_000}
-              summaryView={storedSummaryView}
               reviveOnFirstSend={selected.status === 'converted'}
               onFirstSend={handleReviveSend}
             />
@@ -655,7 +652,6 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
                   client={client}
                   pollIntervalMs={2_000}
                   onClose={closeSession}
-                  summaryView={storedSummaryView}
                   reviveOnFirstSend={selected.status === 'converted'}
                   onFirstSend={handleReviveSend}
                 />
