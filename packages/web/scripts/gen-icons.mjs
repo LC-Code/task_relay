@@ -17,6 +17,7 @@ import { dirname, join } from 'node:path';
 const ICONS = [
   'archive',
   'archive-restore',
+  'arrow-down',
   'ban',
   'bell',
   'check',

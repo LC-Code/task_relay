@@ -2974,6 +2974,40 @@ button.tree-group-label:hover {
   gap: 12px;
 }
 
+/* T-103 停留位置：滚动区定位容器（吃满对话卡剩余高度的 flex 链传递）+ 底部居中「回到底部」
+   悬浮箭头——仅未处于底部时渲染；默认半透明（0.5）、悬浮提透明度（0.9）；
+   非终态浮于输入框上方、终态（无输入框）贴对话卡底边 */
+.conv-scroll-area {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.conv-scroll-bottom {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+  opacity: 0.5;
+  cursor: pointer;
+  transition: opacity 0.15s ease;
+}
+.conv-scroll-bottom:hover {
+  opacity: 0.9;
+}
+
 /* 对话组（T-78 紧凑化）：连续同角色气泡合并——组头一行（角色+中文短时间），组内气泡紧贴同宽 */
 .msg-group {
   display: flex;

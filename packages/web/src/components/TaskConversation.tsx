@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState, type ReactElement } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Icon } from './Icon';
 import { isInlineArtifact } from './ArtifactsGallery';
 import { parseDiffFiles } from './DiffCommitsPanel';
@@ -18,6 +18,8 @@ import type { NormalizedTaskEvent } from '../ws/useTaskEvents';
 const RESULT_COLLAPSE_LEN = 300;
 /** 首条任务消息（用户气泡）超过该行数折叠，提供「展开全文」 */
 const PROMPT_COLLAPSE_LINES = 10;
+/** T-103「处于底部」判定容差（px）：scrollHeight - scrollTop - clientHeight ≤ 该值视为在底 */
+const BOTTOM_TOLERANCE_PX = 24;
 
 export interface TaskConversationProps {
   /** 任务本体：首条任务消息（description + 参考图附图）与末条结果消息（summary/error/diff/commits）数据源 */
@@ -331,6 +333,8 @@ function TaskSummaryCard({ task }: { task: Task }): ReactElement {
  * 执行期 Agent 最新记录下钉工具活动条（活体信号，终态直接隐藏）。
  * 顶部统计行删除。标题行说明折叠为 ⓘ 悬浮提示；写入框固定在对话底部（终止态移除、撑满卡宽）。
  * 气泡原语复用 MessageBubble / ProgressBubble（与独立区块形态共用渲染）。
+ * T-103 停留位置：打开即滚底（非终态首屏见最新进度、终态首屏见结果摘要卡）；处于底部时
+ * 新消息跟随滚底，上翻阅读不打断且现底部居中「回到底部」悬浮箭头（半透明→悬浮提透明度→点击滚底）。
  */
 export function TaskConversation({
   task,
@@ -374,6 +378,48 @@ export function TaskConversation({
     }
     return -1;
   }, [blocks]);
+
+  /**
+   * T-103 停留位置：message-thread 为滚动容器。atBottomRef = effect 内即时判定源，
+   * atBottom state 驱动「回到底部」悬浮箭头显隐（双源：ref 保 effect 读最新值、state 驱动渲染）。
+   * 规则：挂载/切换任务强制滚底（非终态首屏见最新进度、终态首屏见结果摘要卡）；
+   * 处于底部时新内容跟随滚底；上翻阅读不强制跟随（箭头出现）。
+   */
+  const threadRef = useRef<HTMLDivElement>(null);
+  const atBottomRef = useRef(true);
+  const [atBottom, setAtBottom] = useState(true);
+
+  const setThreadAtBottom = (value: boolean): void => {
+    atBottomRef.current = value;
+    setAtBottom(value);
+  };
+
+  /** 线程滚底（首屏/跟随/点击回到底部共用出口） */
+  const scrollThreadToBottom = (): void => {
+    setThreadAtBottom(true);
+    const el = threadRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  };
+
+  /** onScroll：刷新到底判定——上翻阅读置 false（箭头出现），滚回底部置 true（恢复跟随） */
+  const handleThreadScroll = (): void => {
+    const el = threadRef.current;
+    if (!el) return;
+    const at = el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_TOLERANCE_PX;
+    if (at !== atBottomRef.current) setThreadAtBottom(at);
+  };
+
+  // 首屏滚底：挂载与切换任务（public_id 变化）时强制滚底；图预览异步加载撑高气泡后由跟随 effect 再滚
+  useEffect(() => {
+    scrollThreadToBottom();
+  }, [task.public_id]);
+
+  // 处于底部时新内容（消息/进度/效果图/图预览加载）到达跟随滚底；上翻阅读（atBottom=false）不打断
+  useEffect(() => {
+    if (!atBottomRef.current) return;
+    const el = threadRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [items, imgUrls]);
 
   /**
    * 单条目渲染：组内（inGroup）气泡一律无头（角色+时间由组头显示一次），气泡 title 悬浮完整时间；
@@ -510,36 +556,53 @@ export function TaskConversation({
       {loading ? <p className="hint">加载进度…</p> : null}
       {error ? <p className="form-error">进度加载失败：{error}</p> : null}
 
-      <div className="message-thread" data-testid="message-thread">
-        {items.length === 0 ? <p className="empty">暂无消息</p> : null}
-        {blocks.map((block, idx) => {
-          if ('items' in block) {
-            // T-79：纯工具组（无叙述/消息）整组不渲染——组头不留孤儿（改动见右栏 Changes 卡）
-            const visible = block.items.filter((it) => !(it.kind === 'progress' && it.group.kind === 'tools'));
-            // T-88：活动条钉在 Agent 最新记录下（仅最后一个 Agent 组块挂）；终态不渲染；
-            // 组自身不渲染（纯工具组）时活动条单独占位（时序位置仍在 Agent 最新记录处）
-            const bar = idx === activityIdx && !terminal ? <ToolActivityBar key="tool-activity" rows={toolRows} /> : null;
-            if (visible.length === 0) return bar;
-            return (
-              <Fragment key={`grp-${itemKey(block.items[0])}`}>
-                <div
-                  className={`msg-group group-${block.author}`}
-                  data-testid={`msg-group-${itemKey(block.items[0])}`}
-                >
-                  <div className="group-head">
-                    <span className="msg-author">
-                      {block.author === 'system' ? '系统' : block.author === 'user' ? '我' : 'Agent'}
-                    </span>
-                    <span className="msg-time">{formatChatTime(isoOfItem(block.items[0], task))}</span>
+      {/* T-103：滚动区定位容器（「回到底部」悬浮箭头的定位锚点） */}
+      <div className="conv-scroll-area">
+        <div className="message-thread" data-testid="message-thread" ref={threadRef} onScroll={handleThreadScroll}>
+          {items.length === 0 ? <p className="empty">暂无消息</p> : null}
+          {blocks.map((block, idx) => {
+            if ('items' in block) {
+              // T-79：纯工具组（无叙述/消息）整组不渲染——组头不留孤儿（改动见右栏 Changes 卡）
+              const visible = block.items.filter((it) => !(it.kind === 'progress' && it.group.kind === 'tools'));
+              // T-88：活动条钉在 Agent 最新记录下（仅最后一个 Agent 组块挂）；终态不渲染；
+              // 组自身不渲染（纯工具组）时活动条单独占位（时序位置仍在 Agent 最新记录处）
+              const bar = idx === activityIdx && !terminal ? <ToolActivityBar key="tool-activity" rows={toolRows} /> : null;
+              if (visible.length === 0) return bar;
+              return (
+                <Fragment key={`grp-${itemKey(block.items[0])}`}>
+                  <div
+                    className={`msg-group group-${block.author}`}
+                    data-testid={`msg-group-${itemKey(block.items[0])}`}
+                  >
+                    <div className="group-head">
+                      <span className="msg-author">
+                        {block.author === 'system' ? '系统' : block.author === 'user' ? '我' : 'Agent'}
+                      </span>
+                      <span className="msg-time">{formatChatTime(isoOfItem(block.items[0], task))}</span>
+                    </div>
+                    <div className="group-body">{block.items.map((it) => renderItem(it, true))}</div>
                   </div>
-                  <div className="group-body">{block.items.map((it) => renderItem(it, true))}</div>
-                </div>
-                {bar}
-              </Fragment>
-            );
-          }
-          return renderItem(block, false);
-        })}
+                  {bar}
+                </Fragment>
+              );
+            }
+            return renderItem(block, false);
+          })}
+        </div>
+        {/* T-103 回到底部：仅未处于底部时出现；对话区底边水平居中悬浮（输入框上方；
+            终态无输入框则贴对话卡底边）；默认半透明、悬浮提透明度、点击滚底 */}
+        {atBottom ? null : (
+          <button
+            type="button"
+            className="conv-scroll-bottom"
+            data-testid="conv-scroll-bottom"
+            aria-label="回到底部"
+            title="回到底部"
+            onClick={scrollThreadToBottom}
+          >
+            <Icon name="arrow-down" size={16} />
+          </button>
+        )}
       </div>
 
       {terminal ? (

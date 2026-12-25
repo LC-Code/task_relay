@@ -2,6 +2,7 @@
 export const ICON_NAMES = [
   'archive',
   'archive-restore',
+  'arrow-down',
   'ban',
   'bell',
   'check',

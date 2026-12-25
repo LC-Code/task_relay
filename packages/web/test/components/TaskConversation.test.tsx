@@ -3,8 +3,9 @@
  * 超长折叠）/ 收尾完成总结卡（T-93：完成/失败/取消三态 + 摘要折叠 + 变更统计指引）/ 效果图气泡角色 /
  * 对话图灯箱 / agent 消息 Markdown。集成面（与消息交错排序等）见 pages/TaskDetail.conversation.test.tsx。
  */
-import { beforeEach, describe, expect, it } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { ReactElement } from 'react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { TaskConversation, buildConversationItems, groupConversationItems, type TaskConversationProps } from '../../src/components/TaskConversation';
 import { formatChatTime } from '../../src/format';
@@ -13,7 +14,7 @@ import { artifact, message, task as taskFixture } from '../helpers/fixtures';
 
 const client = { fetchArtifact: async () => new Blob([new Uint8Array([1, 2, 3])]) } as unknown as TaskConversationProps['client'];
 
-function renderConversation(over: Partial<TaskConversationProps> = {}) {
+function conversationElement(over: Partial<TaskConversationProps> = {}): ReactElement {
   const {
     task = taskFixture({ description: '示例任务描述', created_at: '2026-12-18T07:00:00.000Z' }),
     messages = [],
@@ -24,7 +25,7 @@ function renderConversation(over: Partial<TaskConversationProps> = {}) {
     loading = false,
     error = null,
   } = over;
-  return render(
+  return (
     <TaskConversation
       task={task}
       messages={messages}
@@ -37,8 +38,12 @@ function renderConversation(over: Partial<TaskConversationProps> = {}) {
       error={error}
       onAnswer={async () => undefined}
       onSend={async () => true}
-    />,
+    />
   );
+}
+
+function renderConversation(over: Partial<TaskConversationProps> = {}) {
+  return render(conversationElement(over));
 }
 
 describe('TaskConversation', () => {
@@ -534,6 +539,97 @@ describe('TaskConversation', () => {
       // 显示：首条任务消息在用户对话组，组头时间 = created_at 的 UTC 时刻中文短格式（T-78 组头承担时间显示）
       const group = screen.getByTestId('msg-group-task-prompt');
       expect(group.querySelector('.group-head .msg-time')?.textContent).toBe(formatChatTime('2026-12-23 10:00:00'));
+    });
+  });
+
+  describe('T-103 停留位置：打开即滚底 + 底部跟随 + 回到底部悬浮箭头', () => {
+    /** jsdom 无布局（scrollHeight/clientHeight 恒 0）：原型 getter 按 data-testid 供值，
+     *  渲染前安装使挂载滚底 effect 即可读到 mock 高度；heights 可变以模拟内容增高 */
+    function mockThreadLayout(heights: { scrollHeight: number; clientHeight: number }): void {
+      Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+        configurable: true,
+        get(this: HTMLElement) {
+          return this.getAttribute('data-testid') === 'message-thread' ? heights.scrollHeight : 0;
+        },
+      });
+      Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+        configurable: true,
+        get(this: HTMLElement) {
+          return this.getAttribute('data-testid') === 'message-thread' ? heights.clientHeight : 0;
+        },
+      });
+    }
+    function unmockThreadLayout(): void {
+      Reflect.deleteProperty(HTMLElement.prototype, 'scrollHeight');
+      Reflect.deleteProperty(HTMLElement.prototype, 'clientHeight');
+    }
+    const textEv = (seq: number, text: string) => ({
+      seq,
+      type: 'text' as const,
+      payload: { text },
+      createdAt: '2026-12-18T08:01:00.000Z',
+    });
+
+    afterEach(() => {
+      unmockThreadLayout();
+    });
+
+    it('打开非终态任务：首屏滚底（scrollTop 跟随 scrollHeight），处于底部不显示回底箭头', () => {
+      mockThreadLayout({ scrollHeight: 1000, clientHeight: 300 });
+      renderConversation({ events: [textEv(1, '我先定位代码')] });
+      const thread = screen.getByTestId('message-thread');
+      expect(thread.scrollTop).toBe(1000);
+      expect(screen.queryByTestId('conv-scroll-bottom')).toBeNull();
+    });
+
+    it('处于底部时新消息跟随滚底：内容增高 scrollTop 跟进', () => {
+      const heights = { scrollHeight: 1000, clientHeight: 300 };
+      mockThreadLayout(heights);
+      const view = render(conversationElement({ events: [textEv(1, '第一段')] }));
+      const thread = screen.getByTestId('message-thread');
+      heights.scrollHeight = 1600;
+      view.rerender(conversationElement({ events: [textEv(1, '第一段'), textEv(2, '再改样式')] }));
+      expect(thread.scrollTop).toBe(1600);
+      expect(screen.queryByTestId('conv-scroll-bottom')).toBeNull();
+    });
+
+    it('上翻阅读不强制跟随 + 底部居中出现回底箭头（CSS mask 图标零 svg）；点击滚底后隐藏', () => {
+      const heights = { scrollHeight: 1000, clientHeight: 300 };
+      mockThreadLayout(heights);
+      const view = render(conversationElement({ events: [textEv(1, '第一段')] }));
+      const thread = screen.getByTestId('message-thread');
+      // 上翻 400px：scrollHeight - scrollTop - clientHeight = 300 > 容差 → 非底部
+      thread.scrollTop = 400;
+      fireEvent.scroll(thread);
+      const btn = screen.getByTestId('conv-scroll-bottom');
+      // 图标走 CSS mask 图标体系：DOM 零 svg 节点
+      expect(btn.querySelector('svg')).toBeNull();
+      expect(btn.querySelector('.ic-arrow-down')).not.toBeNull();
+      // 新内容到达不强制跟随（上翻阅读不打断）
+      heights.scrollHeight = 1600;
+      view.rerender(conversationElement({ events: [textEv(1, '第一段'), textEv(2, '第二段')] }));
+      expect(thread.scrollTop).toBe(400);
+      // 点击回底：滚底 + 箭头隐藏
+      fireEvent.click(btn);
+      expect(thread.scrollTop).toBe(1600);
+      expect(screen.queryByTestId('conv-scroll-bottom')).toBeNull();
+    });
+
+    it('打开终态任务：滚底使结果摘要卡入视口（结论优先），处于底部不显示回底箭头', () => {
+      mockThreadLayout({ scrollHeight: 1200, clientHeight: 400 });
+      renderConversation({
+        terminal: true,
+        task: taskFixture({
+          status: 'done',
+          result_summary: '完成总结正文',
+          started_at: '2026-12-18T07:00:00.000Z',
+          finished_at: '2026-12-18T08:30:00.000Z',
+        }),
+        events: [textEv(1, '收尾叙述')],
+      });
+      expect(screen.getByTestId('msg-result')).toBeInTheDocument();
+      expect(screen.getByTestId('message-thread').scrollTop).toBe(1200);
+      expect(screen.queryByTestId('conv-scroll-bottom')).toBeNull();
     });
   });
 });
