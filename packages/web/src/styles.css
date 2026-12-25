@@ -2739,6 +2739,114 @@ input[type='radio'] {
   font-size: 12px;
   margin: 6px 0 0;
 }
+/* 执行组内叙述段落（T-79）：无气泡底/无独立头部（角色+时间由组头承担），正文段落直排 */
+.exec-text {
+  padding: 2px 0;
+}
+.exec-text .event-body {
+  margin-top: 0;
+  font-family: inherit;
+  font-size: 13px;
+}
+
+/* 右栏「文件改动」卡（T-79）：执行中实时 Changes（甲=事件时间线 / 乙=PR 式 diff） */
+.changes-panel h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+/* 「实时」徽标：绿点 + 浅绿底，呼应执行中语义 */
+.changes-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 7px;
+  border-radius: 8px;
+  background: rgba(74, 222, 128, 0.12);
+  color: var(--ok);
+  font-size: 11px;
+  font-weight: 600;
+}
+.changes-live::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+.changes-files {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.changes-files li {
+  min-width: 0;
+}
+.changes-files summary {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 12px;
+  min-width: 0;
+}
+.changes-files summary code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+  font-size: 11px;
+}
+.changes-count {
+  color: var(--muted);
+  font-size: 11px;
+  flex: none;
+}
+/* 文件条目展开体：PR 式 diff 切片 / 事件时间线共用左缩进 */
+.changes-files details[open] > summary {
+  margin-bottom: 4px;
+}
+.changes-files pre {
+  margin: 4px 0 0;
+  padding: 6px 8px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 11px;
+  line-height: 1.45;
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre;
+}
+.changes-timeline {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0 0 0 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-left: 2px solid var(--border);
+}
+.changes-timeline li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 1px 0 1px 10px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.changes-time {
+  font-size: 11px;
+}
+.changes-truncated {
+  color: #f59e0b;
+  font-size: 11px;
+  margin: 4px 0 0;
+}
 /* T-45 对话流：Agent 叙述气泡正文（Markdown 渲染，非等宽日志体；段落由 markdown-body/.msg-md 排版） */
 .event-text .event-body {
   margin-top: 6px;
@@ -2905,7 +3013,8 @@ input[type='radio'] {
 .task-conversation,
 .status-timeline,
 .task-info-card,
-.artifacts-gallery {
+.artifacts-gallery,
+.changes-panel {
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -2914,7 +3023,8 @@ input[type='radio'] {
 .task-chain h3,
 .task-conversation h3,
 .status-timeline h3,
-.task-info-card h3 {
+.task-info-card h3,
+.changes-panel h3 {
   margin: 0 0 6px;
   font-size: 13px;
   color: var(--muted);

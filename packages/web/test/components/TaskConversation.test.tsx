@@ -237,8 +237,8 @@ describe('TaskConversation', () => {
     expect(screen.getByTestId('msg-600')).toHaveAttribute('data-author', 'agent');
   });
 
-  describe('对话组（T-78 紧凑化）', () => {
-    it('groupConversationItems：相邻同角色合并为一组，不同角色打断，进度/结果卡独立且打断序列', () => {
+  describe('对话组（T-78 紧凑化 / T-79 执行组）', () => {
+    it('groupConversationItems：相邻同角色合并为一组，不同角色打断，进度并入执行组，note/结果卡独立', () => {
       const items = buildConversationItems(
         taskFixture({
           description: '任务描述',
@@ -252,7 +252,12 @@ describe('TaskConversation', () => {
           message({ id: 503, author_type: 'user', content: 'u1', created_at: '2026-12-18T08:02:00.000Z' }),
           message({ id: 504, author_type: 'agent', content: 'a3', created_at: '2026-12-18T08:03:00.000Z' }),
         ],
-        [{ seq: 9, type: 'text', payload: { text: '进度' }, createdAt: '2026-12-18T08:02:30.000Z' }],
+        [
+          { seq: 9, type: 'text', payload: { text: '进度' }, createdAt: '2026-12-18T08:02:30.000Z' },
+          { seq: 10, type: 'tool_use', payload: { name: 'Edit', input: { file_path: 'a.ts' } }, createdAt: '2026-12-18T08:02:40.000Z' },
+          { seq: 11, type: 'text', payload: { text: '进度2' }, createdAt: '2026-12-18T08:02:50.000Z' },
+          { seq: 12, type: 'status', payload: { text: '状态注记' }, createdAt: '2026-12-18T08:02:55.000Z' },
+        ],
         [],
         [],
       );
@@ -262,8 +267,9 @@ describe('TaskConversation', () => {
         'group:user(1)', // 首条任务消息
         'group:agent(2)', // a1 + a2 相邻同角色合并
         'group:user(1)', // u1
-        'progress', // 独立块，打断 agent 序列
-        'group:agent(1)', // a3（被打断后各自成组）
+        'group:agent(3)', // T-79 执行组：进度 text + tool_use + text 与 a3 合并（组头一次）
+        'progress', // note 注记保留独立居中，打断执行组
+        'group:agent(1)', // a3（note 打断后自成组）
         'result', // 结果卡独立
       ]);
     });
@@ -328,16 +334,89 @@ describe('TaskConversation', () => {
     expect(within(screen.getByTestId('message-thread')).getByText('暂无消息')).toBeInTheDocument();
   });
 
-  it('工具调用事件合并为可展开组（tool 键 payload 兼容）', () => {
-    // summarizeProgress 由 progress.test 覆盖；此处仅确认工具组 testid 形态
+  describe('Agent 执行组（T-79 降噪）', () => {
+    const EXEC_EVENTS = [
+      { seq: 1, type: 'text', payload: { text: '开始处理' }, createdAt: '2026-12-18T08:00:00.000Z' },
+      { seq: 2, type: 'tool_use', payload: { name: 'Edit', input: { file_path: 'a.ts' } }, createdAt: '2026-12-18T08:00:10.000Z' },
+      { seq: 3, type: 'tool_use', payload: { name: 'Edit', input: { file_path: 'b.ts' } }, createdAt: '2026-12-18T08:00:20.000Z' },
+      { seq: 4, type: 'text', payload: { text: '继续处理' }, createdAt: '2026-12-18T08:00:30.000Z' },
+    ];
+
+    it('相邻 Agent 进度（text/tools 交替）合并为单执行组：组头只出现一次，叙述作正文段落', () => {
+      renderConversation({
+        task: taskFixture({ description: null }),
+        events: EXEC_EVENTS,
+      });
+      const group = screen.getByTestId('msg-group-event-1');
+      expect(group.classList.contains('group-agent')).toBe(true);
+      // 组头（Agent+时间）只出现一次
+      expect(group.querySelectorAll('.group-head')).toHaveLength(1);
+      expect(group.querySelector('.group-head .msg-author')?.textContent).toBe('Agent');
+      expect(group.querySelector('.group-head .msg-time')?.textContent).toBe(formatChatTime('2026-12-18T08:00:00.000Z'));
+      // 组内无逐条 msg-head；叙述两段均为正文段落（无气泡底）；工具条目无 DOM
+      expect(group.querySelectorAll('.msg-head')).toHaveLength(0);
+      expect(group.querySelectorAll('.exec-text')).toHaveLength(2);
+      expect(group.querySelectorAll('.msg')).toHaveLength(0);
+      expect(within(group).getByTestId('event-1').textContent).toContain('开始处理');
+      expect(within(group).getByTestId('event-4').textContent).toContain('继续处理');
+      expect(within(group).queryByTestId('event-2')).toBeNull();
+      expect(within(group).queryByTestId('event-3')).toBeNull();
+    });
+
+    it('用户消息打断执行组：前后进度各自成组，组头各一次', () => {
+      renderConversation({
+        task: taskFixture({ description: null }),
+        messages: [message({ id: 800, author_type: 'user', content: '补充', created_at: '2026-12-18T08:00:15.000Z' })],
+        events: [EXEC_EVENTS[0], EXEC_EVENTS[3]],
+      });
+      expect(screen.getByTestId('msg-group-event-1').querySelectorAll('.group-head')).toHaveLength(1);
+      expect(screen.getByTestId('msg-group-event-4').querySelectorAll('.group-head')).toHaveLength(1);
+    });
+
+    it('note 注记保留居中系统注记（独立块，打断执行组）', () => {
+      renderConversation({
+        task: taskFixture({ description: null }),
+        events: [
+          { seq: 1, type: 'text', payload: { text: '叙述前' }, createdAt: '2026-12-18T08:00:00.000Z' },
+          { seq: 2, type: 'status', payload: { text: '状态注记' }, createdAt: '2026-12-18T08:00:05.000Z' },
+          { seq: 3, type: 'text', payload: { text: '叙述后' }, createdAt: '2026-12-18T08:00:10.000Z' },
+        ],
+      });
+      const note = screen.getByTestId('event-2');
+      expect(note).toHaveAttribute('data-author', 'system');
+      expect(note.classList.contains('event-note')).toBe(true);
+      expect(note.textContent).toContain('状态注记');
+      // 注记独立成块：不在任何执行组内
+      expect(note.closest('.msg-group')).toBeNull();
+      expect(screen.getByTestId('msg-group-event-1').textContent).toContain('叙述前');
+      expect(screen.getByTestId('msg-group-event-3').textContent).toContain('叙述后');
+    });
+
+    it('组内叙述段落悬浮 title 带完整时间；首条目时间缺失组头显示 —', () => {
+      renderConversation({
+        task: taskFixture({ description: null }),
+        events: [{ seq: 5, type: 'text', payload: { text: '无时间叙述' } }],
+      });
+      const group = screen.getByTestId('msg-group-event-5');
+      expect(group.querySelector('.group-head .msg-time')?.textContent).toBe('—');
+    });
+  });
+
+  it('工具气泡与逐条明细隐藏（T-79 降噪）：纯工具事件不产生对话流条目，也不留孤儿组头', () => {
     renderConversation({
+      task: taskFixture({ description: null }),
       events: [
         { seq: 7, type: 'tool_use', payload: { tool: 'Grep', input: { pattern: 'x' } }, createdAt: '2026-12-18T08:00:00.000Z' },
         { seq: 8, type: 'tool_use', payload: { name: 'Read', input: { file_path: 'y' } }, createdAt: '2026-12-18T08:01:00.000Z' },
       ],
     });
-    expect(screen.getByTestId('event-group-7')).toBeInTheDocument();
-    expect(screen.getByTestId('group-summary')).toHaveTextContent('Grep · Read');
+    expect(screen.queryByTestId('event-7')).toBeNull();
+    expect(screen.queryByTestId('event-8')).toBeNull();
+    expect(screen.queryByTestId('event-group-7')).toBeNull();
+    expect(screen.queryByTestId('group-summary')).toBeNull();
+    // 纯工具组整组不渲染（组头不留孤儿）
+    expect(document.querySelectorAll('.msg-group')).toHaveLength(0);
+    expect(document.querySelector('.group-head')).toBeNull();
   });
 
   it('buildConversationItems：首条任务消息/效果图/结果消息的构成与时间序', () => {
@@ -387,12 +466,15 @@ describe('TaskConversation', () => {
       ]);
     });
 
-    it('进度气泡头部时间：无标记 UTC 串按 UTC 时刻解析显示中文短格式（东八区次日 01:21，不再显示 17:21）', () => {
+    it('执行组组头时间：无标记 UTC 串按 UTC 时刻解析显示中文短格式（东八区次日 01:21，不再显示 17:21）', () => {
       renderConversation({
         task: taskFixture({ description: null }),
         events: [{ seq: 9, type: 'text', payload: { text: '执行中' }, createdAt: '2026-12-23 17:21:58' }],
       });
-      expect(screen.getByTestId('event-9').querySelector('.msg-time')?.textContent).toBe(formatChatTime('2026-12-23 17:21:58'));
+      // T-79 执行组：时间由组头承担（组内叙述段落无独立头部），气泡 title 悬浮完整时间
+      const group = screen.getByTestId('msg-group-event-9');
+      expect(group.querySelector('.group-head .msg-time')?.textContent).toBe(formatChatTime('2026-12-23 17:21:58'));
+      expect(screen.getByTestId('event-9').getAttribute('title')).toBe(new Date(Date.parse('2026-12-23T17:21:58Z')).toLocaleString());
     });
 
     it('首条任务消息与效果图排序：无标记 UTC 串按真实时刻落位并显示', async () => {

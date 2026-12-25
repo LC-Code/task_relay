@@ -78,7 +78,9 @@ export type ConversationBlock = ConversationGroup | ConversationItem;
 
 /**
  * 条目 → 对话角色：首条任务消息=我 / 效果图按其 author / 任务消息按 author_type；
- * 进度与结果卡为独立块（线框 v3：进度/提问/结果卡样式独立保留），返回 null 不参与合并。
+ * 进度条目（T-79 执行组）：text/tools 并入 Agent 执行组（相邻 text/tools 交替合并、
+ * 组头只出现一次，tools 不渲染气泡），note 注记保留独立居中（打断执行组）；
+ * 结果卡为独立块，返回 null 不参与合并。
  */
 function authorOf(it: ConversationItem): 'user' | 'agent' | 'system' | null {
   switch (it.kind) {
@@ -88,12 +90,15 @@ function authorOf(it: ConversationItem): 'user' | 'agent' | 'system' | null {
       return it.author;
     case 'message':
       return it.message.author_type;
+    case 'progress':
+      return it.group.kind === 'note' ? null : 'agent';
     default:
       return null;
   }
 }
 
-/** 条目时间源（组头短时间显示）：任务消息=created_at / 图=产物 created_at / 消息=消息 created_at */
+/** 条目时间源（组头短时间显示）：任务消息=created_at / 图=产物 created_at / 消息=消息 created_at /
+ *  进度=分组首事件时间（ms → ISO Z；缺失为 undefined → 组头显示 —） */
 function isoOfItem(it: ConversationItem, task: Task): string | null | undefined {
   switch (it.kind) {
     case 'prompt':
@@ -102,6 +107,8 @@ function isoOfItem(it: ConversationItem, task: Task): string | null | undefined 
       return it.artifact.created_at;
     case 'message':
       return it.message.created_at;
+    case 'progress':
+      return Number.isFinite(it.at) ? new Date(it.at).toISOString() : undefined;
     default:
       return undefined;
   }
@@ -124,8 +131,8 @@ function itemKey(it: ConversationItem): string {
 }
 
 /**
- * 相邻同角色普通气泡（prompt/image/message）合并为对话组（T-78）：组头只显示一次角色+时间，
- * 组内紧贴；进度/结果卡为独立块并打断合并序列（不同角色同样打断）。
+ * 相邻同角色条目合并为对话组（T-78 同角色气泡 / T-79 执行组）：组头只显示一次角色+时间，
+ * 组内紧贴；Agent 进度条目（text/tools）并入执行组，note 注记与结果卡为独立块并打断合并序列。
  * 返回序保持原 items 时间序，组与独立条目混排。
  */
 export function groupConversationItems(items: ConversationItem[]): ConversationBlock[] {
@@ -290,8 +297,9 @@ function TaskResultBubble({ task }: { task: Task }): ReactElement {
  * 两个对话角色（我=右侧 / Agent=左侧 / 系统注记=居中），一场完整对话：
  * 首条任务消息（我，描述+参考图）→ 实时进度/消息/效果图 → 末条结果消息（Agent，摘要+错误+变更卡）。
  * T-78 紧凑化：相邻同角色气泡合并为对话组（组头只显示一次角色+中文短时间，组内紧贴同宽、
- * 逐条完整时间 hover）；进度/结果卡独立成块并打断合并序列；标题行说明折叠为 ⓘ 悬浮提示。
- * 写入框固定在对话底部（终止态移除、撑满卡宽）；progress-stats 统计行保留。
+ * 逐条完整时间 hover）；T-79 降噪：Agent 进度 text/tools 合并为执行组（组头一次、叙述作正文
+ * 段落、工具气泡与逐条明细隐藏——文件改动见右栏 Changes 卡），note 注记保留居中、结果卡独立；
+ * 顶部统计行删除。标题行说明折叠为 ⓘ 悬浮提示；写入框固定在对话底部（终止态移除、撑满卡宽）。
  * 气泡原语复用 MessageBubble / ProgressBubble（与独立区块形态共用渲染）。
  */
 export function TaskConversation({
@@ -312,16 +320,19 @@ export function TaskConversation({
   const [imgUrls, setImgUrls] = useState<Record<number, string>>({});
   /** 对话图灯箱：index 指向 lightboxImages（首条消息附图在前、效果图在后） */
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
-  const view = useMemo(() => summarizeProgress(events), [events]);
   const items = useMemo(
     () => buildConversationItems(task, messages, events, referenceImages, effectImages),
     [task, messages, events, referenceImages, effectImages],
   );
-  /** 相邻同角色气泡合并为对话组（T-78），进度/结果卡独立成块 */
+  /** 相邻同角色条目合并为对话组（T-78/T-79 执行组），note/结果卡独立成块 */
   const blocks = useMemo(() => groupConversationItems(items), [items]);
 
-  /** 单条目渲染：组内（inGroup）气泡一律无头（角色+时间由组头显示一次），气泡 title 悬浮完整时间 */
-  const renderItem = (it: ConversationItem, inGroup: boolean): ReactElement => {
+  /**
+   * 单条目渲染：组内（inGroup）气泡一律无头（角色+时间由组头显示一次），气泡 title 悬浮完整时间；
+   * 执行组内进度条目特殊形态——text=无头叙述段落、tools=不渲染（T-79 降噪，改动文件见右栏 Changes 卡）；
+   * note 注记保留 ProgressBubble 居中形态。返回 null = 该条目不产生 DOM（组内占位条目）。
+   */
+  const renderItem = (it: ConversationItem, inGroup: boolean): ReactElement | null => {
     if (it.kind === 'prompt') {
       return (
         <TaskPromptBubble key="task-prompt" task={task} images={referenceImages} imgUrls={imgUrls} onImageClick={openLightbox} />
@@ -367,6 +378,25 @@ export function TaskConversation({
           timeTitle={formatDateTime(it.message.created_at)}
         />
       );
+    }
+    if (it.group.kind === 'text') {
+      // 执行组内叙述段落：无独立头部（角色+时间由组头承担），Markdown 正文直排；
+      // 保留 event-<seq> testid（断线补传契约 wsReconnect.tp 按其计数）与悬浮完整时间
+      return (
+        <div
+          key={`event-${it.group.seq}`}
+          className="exec-text"
+          data-testid={`event-${it.group.seq}`}
+          data-author="agent"
+          title={Number.isFinite(it.at) ? formatDateTime(new Date(it.at).toISOString()) : undefined}
+        >
+          <Markdown content={it.group.text} className="msg-md event-body" />
+        </div>
+      );
+    }
+    if (it.group.kind === 'tools') {
+      // 工具气泡与逐条明细隐藏（T-79）：工具名对用户零信息，文件改动聚合在右栏 Changes 卡
+      return null;
     }
     return <ProgressBubble key={it.group.seq} group={it.group} at={it.at} />;
   };
@@ -430,17 +460,14 @@ export function TaskConversation({
       </h3>
       {loading ? <p className="hint">加载进度…</p> : null}
       {error ? <p className="form-error">进度加载失败：{error}</p> : null}
-      {!loading && !error && events.length > 0 ? (
-        <p className="progress-stats" data-testid="progress-stats">
-          文本 {view.stats.texts} · 工具调用 {view.stats.toolCalls}
-          {view.stats.notes > 0 ? ` · 其他 ${view.stats.notes}` : ''}
-        </p>
-      ) : null}
 
       <div className="message-thread" data-testid="message-thread">
         {items.length === 0 ? <p className="empty">暂无消息</p> : null}
         {blocks.map((block) => {
           if ('items' in block) {
+            // T-79：纯工具组（无叙述/消息）整组不渲染——组头不留孤儿（改动见右栏 Changes 卡）
+            const visible = block.items.filter((it) => !(it.kind === 'progress' && it.group.kind === 'tools'));
+            if (visible.length === 0) return null;
             return (
               <div
                 key={`grp-${itemKey(block.items[0])}`}

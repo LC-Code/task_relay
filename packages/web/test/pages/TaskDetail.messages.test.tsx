@@ -253,7 +253,8 @@ describe('TaskDetailPage 进度流/时间线/diff', () => {
     expect(within(panel).getAllByTestId('event-2')).toHaveLength(1);
 
     lastSocket().simulateMessage({ type: 'task.event', task_id: 'T-1', seq: 3, event_type: 'tool_use', payload: { name: 'Bash', input: { cmd: 'ls' } } });
-    await waitFor(() => expect(within(panel).getByTestId('event-3')).toBeInTheDocument());
+    // T-79 降噪：工具事件不再渲染对话气泡（改动文件聚合在右栏 Changes 卡），但 seq 游标照常推进
+    await waitFor(() => expect(within(panel).queryByTestId('event-3')).toBeNull());
 
     // 断线重连 → 以 maxSeq=3 补传（after_seq=3 拉回 seq4）
     lastSocket().simulateClose(1006);

@@ -8,6 +8,7 @@ import { goBack, navigate } from '../router';
 import { useAuth } from '../state/auth';
 import { ArtifactsGallery, isInlineArtifact } from '../components/ArtifactsGallery';
 import { CancelTaskDialog, ROLLBACK_ELIGIBLE_STATUSES } from '../components/CancelTaskDialog';
+import { ChangesPanel } from '../components/ChangesPanel';
 import { EditTaskDialog } from '../components/EditTaskDialog';
 import { TaskConversation } from '../components/TaskConversation';
 import { NewTaskDialog } from '../components/NewTaskDialog';
@@ -402,6 +403,9 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
 
         <aside className="detail-aside" data-testid="detail-aside" aria-label="任务信息区">
           <StatusTimeline messages={detail.messages} task={task} />
+          {/* 文件改动卡（T-79）：执行中实时展示改动文件（甲=事件时间线 / 乙=live diff PR 式）；
+              终态后不渲染——结果卡「变更与提交」已含完整 diff，不重复展示 */}
+          {!terminal ? <ChangesPanel task={task} events={events} /> : null}
           <TaskInfoCard task={task} />
           <ArtifactsGallery artifacts={otherArtifacts} client={client} hint="任务执行产物与上传文件：点击缩略图预览、名称下载" />
         </aside>

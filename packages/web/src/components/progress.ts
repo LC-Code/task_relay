@@ -1,4 +1,5 @@
 import { extractToolTarget } from '@taskrelay/shared';
+import { parseDbTimestamp } from '../format';
 import type { NormalizedTaskEvent } from '../ws/useTaskEvents';
 
 export { extractToolTarget };
@@ -89,4 +90,58 @@ export function groupLabel(items: ToolCallItem[]): string {
     counts.set(it.tool, (counts.get(it.tool) ?? 0) + 1);
   }
   return order.map((t) => ((counts.get(t) ?? 0) > 1 ? `${t}×${counts.get(t)}` : t)).join(' · ');
+}
+
+/* ---------- 右栏 Changes 卡数据源（T-79）：文件改动事件聚合 ---------- */
+
+/** 产生文件改动的工具（进 Changes 卡）；Read/Bash/Grep 等只读/过程类不留痕 */
+export const FILE_CHANGE_TOOLS: ReadonlySet<string> = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+
+/** 单次文件改动事件（时间线展开行） */
+export interface FileChangeEvent {
+  seq: number;
+  tool: string;
+  /** 改动时刻（ms；缺失/不可解析为 null） */
+  at: number | null;
+}
+
+/** 聚合后的单文件改动条目（Changes 卡一行） */
+export interface ChangedFileEntry {
+  /** 改动文件路径（工具 input 提取，保持 agent 上报原文） */
+  path: string;
+  /** 改动次数 */
+  count: number;
+  /** 各次改动事件（按事件序；时间线展开用） */
+  events: FileChangeEvent[];
+}
+
+/** 工具调用事件的目标提取（文件类 input.file_path 优先）：仅 tool_use 且目标非空才聚合 */
+function changeTargetOf(ev: NormalizedTaskEvent): string | null {
+  const target = toolTargetOf(ev.payload);
+  return target && target.trim().length > 0 ? target.trim() : null;
+}
+
+/**
+ * 事件流 → 改动文件清单（Changes 卡甲阶段数据源）：仅 Edit/Write 类工具的 tool_use 计入，
+ * 按文件路径聚合（路径 = 首次出现顺序），每次改动保留事件 seq/工具/时刻供时间线展开。
+ * 非文件类工具（Read/Bash/Grep 等）与 tool_result 不留痕。
+ */
+export function changedFilesOf(events: NormalizedTaskEvent[]): ChangedFileEntry[] {
+  const map = new Map<string, ChangedFileEntry>();
+  for (const ev of events) {
+    if (ev.type !== 'tool_use') continue;
+    const tool = toolNameOf(ev.payload);
+    if (!FILE_CHANGE_TOOLS.has(tool)) continue;
+    const path = changeTargetOf(ev);
+    if (!path) continue;
+    const ts = parseDbTimestamp(ev.createdAt);
+    const at = Number.isNaN(ts) ? null : ts;
+    const entry = map.get(path);
+    if (entry) {
+      map.set(path, { ...entry, count: entry.count + 1, events: [...entry.events, { seq: ev.seq, tool, at }] });
+    } else {
+      map.set(path, { path, count: 1, events: [{ seq: ev.seq, tool, at }] });
+    }
+  }
+  return [...map.values()];
 }

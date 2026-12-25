@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractToolTarget, groupLabel, summarizeProgress, toolNameOf } from '../../src/components/progress';
+import { changedFilesOf, extractToolTarget, groupLabel, summarizeProgress, toolNameOf } from '../../src/components/progress';
 import type { NormalizedTaskEvent } from '../../src/ws/useTaskEvents';
 
 function ev(seq: number, type: string, payload: Record<string, unknown> = {}): NormalizedTaskEvent {
@@ -89,5 +89,49 @@ describe('groupLabel', () => {
       ]),
     ).toBe('Read×2 · Bash');
     expect(groupLabel([{ seq: 1, tool: 'Edit', target: 'x' }])).toBe('Edit');
+  });
+});
+describe('changedFilesOf（T-79 右栏 Changes 卡数据源）', () => {
+  const evAt = (seq: number, tool: string, file: string, at?: string): NormalizedTaskEvent => ({
+    seq,
+    type: 'tool_use',
+    payload: { name: tool, input: { file_path: file } },
+    ...(at ? { createdAt: at } : {}),
+  });
+
+  it('仅 Edit/Write 类工具计入；按文件路径聚合次数并保留事件时间线', () => {
+    const got = changedFilesOf([
+      evAt(1, 'Bash', 'x.sh'),
+      evAt(2, 'Edit', 'a.ts', '2026-12-18T08:00:10.000Z'),
+      evAt(3, 'Grep', ''),
+      evAt(4, 'Write', 'b.ts', '2026-12-18 08:00:30'),
+      evAt(5, 'Edit', 'a.ts'),
+      evAt(6, 'tool_result', 'noise'),
+    ]);
+    expect(got.map((f) => [f.path, f.count])).toEqual([
+      ['a.ts', 2],
+      ['b.ts', 1],
+    ]);
+    expect(got[0].events.map((e) => [e.seq, e.tool])).toEqual([
+      [2, 'Edit'],
+      [5, 'Edit'],
+    ]);
+    // WS ISO Z 串按真实时刻、DB 无标记串按 UTC（parseDbTimestamp 口径）；缺失 → null
+    expect(got[0].events[0].at).toBe(Date.parse('2026-12-18T08:00:10.000Z'));
+    expect(got[1].events[0].at).toBe(Date.parse('2026-12-18T08:00:30Z'));
+    expect(got[0].events[1].at).toBeNull();
+  });
+
+  it('tool 键 payload 与 MultiEdit/NotebookEdit 同样计入', () => {
+    const got = changedFilesOf([
+      { seq: 1, type: 'tool_use', payload: { tool: 'MultiEdit', input: { file_path: 'a.ts' } } },
+      { seq: 2, type: 'tool_use', payload: { tool: 'NotebookEdit', input: { notebook_path: 'n.ipynb' } } },
+    ]);
+    expect(got.map((f) => f.path)).toEqual(['a.ts', 'n.ipynb']);
+  });
+
+  it('无改动事件 → 空数组', () => {
+    expect(changedFilesOf([evAt(1, 'Read', 'a.ts')])).toEqual([]);
+    expect(changedFilesOf([])).toEqual([]);
   });
 });

@@ -51,28 +51,30 @@ describe('TaskDetailPage 对话流（实时进度并入对话）', () => {
     localStorage.clear();
   });
 
-  it('实时进度事件以 Agent 气泡进入对话容器，与消息按时间序交错且位于输入框上方', async () => {
+  it('实时进度事件以 Agent 执行组进入对话容器（叙述段落、工具气泡隐藏），位于输入框上方', async () => {
     renderDetail(
       detailRoutes({
         messages: [message({ id: 500, author_type: 'user', kind: 'comment', content: '补充指令', created_at: T0 })],
         events: [
           taskEvent({ id: 901, seq: 1, type: 'text', payload: JSON.stringify({ text: '我先定位代码' }), created_at: T1 }),
           taskEvent({ id: 902, seq: 2, type: 'tool_use', payload: JSON.stringify({ name: 'Bash', input: { cmd: 'ls' } }), created_at: T2 }),
-          taskEvent({ id: 903, seq: 3, type: 'tool_use', payload: JSON.stringify({ name: 'Read', input: { file_path: 'x.ts' } }), created_at: T3 }),
+          taskEvent({ id: 903, seq: 3, type: 'tool_use', payload: JSON.stringify({ name: 'Edit', input: { file_path: 'x.ts' } }), created_at: T3 }),
         ],
       }),
     );
     const thread = await screen.findByTestId('message-thread');
     const userMsg = within(thread).getByTestId('msg-500');
     const textEv = within(thread).getByTestId('event-1');
-    const toolEv = within(thread).getByTestId('event-group-2');
-    // 进度文本/工具组是 Agent 角色气泡（对话左角色）
+    // 执行组：叙述以 Agent 正文段落进入对话流（组内无独立头部），data-author=agent
     expect(textEv).toHaveAttribute('data-author', 'agent');
-    expect(toolEv.closest('.msg-agent')).not.toBeNull();
-    expect(within(toolEv).getByTestId('group-summary')).toHaveTextContent('Bash · Read');
-    // 时间序：消息 → 文本进度 → 工具组
+    expect(textEv.classList.contains('exec-text')).toBe(true);
+    expect(within(textEv.closest('.msg-group') as HTMLElement).queryAllByTestId('group-summary')).toHaveLength(0);
+    // T-79 降噪：工具气泡与逐条明细不出现在对话流
+    expect(within(thread).queryByTestId('event-2')).toBeNull();
+    expect(within(thread).queryByTestId('event-3')).toBeNull();
+    expect(within(thread).queryAllByTestId('group-summary')).toHaveLength(0);
+    // 时间序：消息 → 文本进度（执行组）
     expect(userMsg.compareDocumentPosition(textEv) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(textEv.compareDocumentPosition(toolEv) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // 对话流整体在输入框上方（输入框是容器最后一个交互块）
     const input = screen.getByTestId('message-input');
     expect(thread.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -114,7 +116,7 @@ describe('TaskDetailPage 对话流（实时进度并入对话）', () => {
     expect(note).toHaveTextContent('状态变更');
   });
 
-  it('对话区头部展示进度统计行', async () => {
+  it('顶部统计行删除（T-79 降噪）：对话区不再有 文本 N · 工具调用 N', async () => {
     renderDetail(
       detailRoutes({
         events: [
@@ -124,7 +126,8 @@ describe('TaskDetailPage 对话流（实时进度并入对话）', () => {
       }),
     );
     await screen.findByTestId('message-thread');
-    expect(screen.getByTestId('progress-stats')).toHaveTextContent('文本 1 · 工具调用 1');
+    expect(screen.queryByTestId('progress-stats')).toBeNull();
+    expect(document.querySelector('.progress-stats')).toBeNull();
   });
 
   it('空对话（无消息/无事件/无参考图）→ 占位提示 + 输入框仍在', async () => {
