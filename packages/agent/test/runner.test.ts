@@ -631,3 +631,61 @@ describe('runTask 实时 diff 循环（T-79 乙 task_live_diff）', () => {
     expect(truncateUtf8('短', 10)).toBe('短');
   });
 });
+
+describe('双轨超时（T-102：活性熔断 + 墙钟兜底）', () => {
+  it('持续静默超 idleTimeoutS → fail{idle_timeout}（墙钟未到即熔断，detail 带静默诊断）', async () => {
+    const deps = makeDeps({
+      query: (async function* () {
+        yield { type: 'system', subtype: 'init', session_id: 'sid-1' };
+        await new Promise(() => {}); // 永挂（卡死形态：无任何 SDK 消息）
+      }) as unknown as RunnerDeps['query'],
+    });
+    await runTask(conn(deps), { ...assign, timeout_s: 60 }, { ...deps, idleTimeoutS: 0.05 });
+    const fail = deps.sent.find((f) => f.type === 'fail');
+    expect(fail).toMatchObject({ task_id: 'T-1', reason: 'idle_timeout' });
+    expect(String(fail?.detail)).toContain('活性熔断');
+    expect(String(fail?.detail)).toContain('idle_timeout=0s');
+    expect(String(fail?.detail)).toContain('接续任务');
+    expect(deps.sent.find((f) => f.type === 'timeout')).toBeUndefined();
+    expect(deps.sent.find((f) => f.type === 'complete')).toBeUndefined();
+  });
+
+  it('持续出消息（stream_event 心跳）→ 不被活性熔断，正常 complete（误杀消除）', async () => {
+    const deps = makeDeps({
+      // 每 20ms 出一条 stream_event（长静默 bash 的存活证据），400ms 后正常收尾——
+      // idle 阈值 60ms：若静默计时未刷新，100ms 内就会误熔断
+      query: (async function* () {
+        yield { type: 'system', subtype: 'init', session_id: 'sid-1' };
+        for (let i = 0; i < 20; i += 1) {
+          await new Promise((r) => setTimeout(r, 20));
+          yield { type: 'stream_event', event: { delta: { text: 'x' } } };
+        }
+        yield assistantText('done');
+        yield resultMsg();
+      }) as unknown as RunnerDeps['query'],
+    });
+    await runTask(conn(deps), { ...assign, timeout_s: 60 }, { ...deps, idleTimeoutS: 0.06 });
+    expect(deps.sent.find((f) => f.type === 'complete')).toMatchObject({ task_id: 'T-1' });
+    expect(deps.sent.find((f) => f.type === 'fail')).toBeUndefined();
+  });
+
+  it('timeout_s 缺省 → 平台墙钟兜底（WALL_CLOCK_FALLBACK_S=6h）仍绝对生效', async () => {
+    vi.useFakeTimers();
+    try {
+      const deps = makeDeps({
+        query: (async function* () {
+          yield { type: 'system', subtype: 'init', session_id: 'sid-1' };
+          await new Promise(() => {}); // 永挂且「活跃」（活性阈值放大到永不触发，隔离墙钟轨道）
+        }) as unknown as RunnerDeps['query'],
+      });
+      const p = runTask(conn(deps), { task_id: 'T-1', prompt: 'x', workdir: '/w' }, { ...deps, idleTimeoutS: 100_000 });
+      await vi.advanceTimersByTimeAsync(6 * 3600 * 1000 + 60_000);
+      await p;
+      const fail = deps.sent.find((f) => f.type === 'fail');
+      expect(fail).toMatchObject({ reason: 'timeout' });
+      expect(String(fail?.detail)).toContain('timeout=21600s');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

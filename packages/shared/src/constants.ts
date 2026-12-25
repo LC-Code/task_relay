@@ -78,11 +78,13 @@ export const USER_PUSH_EVENTS = [
 ] as const;
 export type UserPushEventType = (typeof USER_PUSH_EVENTS)[number];
 
-/** fail 帧原因枚举 */
+/** fail 帧原因枚举（idle_timeout=T-102 活性熔断：持续静默超 idle_timeout_s 的卡死熔断，
+ *  与 timeout（墙钟兜底截断）语义分离——前者=执行器失联，后者=任务体量超限） */
 export const FAIL_REASONS = [
   'workdir_not_allowed',
   'workdir_dirty',
   'timeout',
+  'idle_timeout',
   'budget_exceeded',
   'resume_not_found',
   'split_failed',
@@ -90,6 +92,25 @@ export const FAIL_REASONS = [
   'internal_error',
 ] as const;
 export type FailReason = (typeof FAIL_REASONS)[number];
+
+/* ---------- 超时双轨（T-102：活性熔断 + 墙钟兜底） ---------- */
+
+/** 活性熔断缺省阈值（秒）：agent 配置 idle_timeout_s 缺省值——距最近一条 SDK 消息
+ *  （文本/tool_use/tool_result/stream_event 任一）持续静默超过该时长才熔断；
+ *  活跃推进的任务永不误杀。 */
+export const DEFAULT_IDLE_TIMEOUT_S = 600;
+/** 墙钟兜底缺省（秒）：timeout_s 未设置（任务行 NULL / 帧缺省）时的平台缺省上限——
+ *  防空转死循环（活性熔断管卡死，墙钟管「一直活跃但永不结束」）；原安装器缺省 3600 放大为 6h。 */
+export const WALL_CLOCK_FALLBACK_S = 6 * 3600;
+/** 对话线程回合内工具活动帧最小发送间隔（毫秒，节流下限）：仅工具名+单行摘要，最新态语义 */
+export const CHAT_TOOL_ACTIVITY_MIN_INTERVAL_MS = 10_000;
+/** waiting_confirm 等待提醒缺省阈值（秒，Hub 可经 HUB_WAITING_REMIND_S 覆盖）：
+ *  任务停留 waiting_confirm 超过该时长 → 经 chat_progress 管道向绑定会话推一条
+ *  「任务还在等你确认」系统提醒；只提醒不熔断，每轮 waiting 仅提醒一次。 */
+export const WAITING_REMIND_DEFAULT_S = 24 * 3600;
+/** 等待确认提醒内容标记前缀（chat_messages kind=task_progress 行识别用）：
+ *  「每轮 waiting 仅提醒一次」判定 = 本轮 question 之后是否已有携带该前缀的进度行 */
+export const WAITING_REMIND_MARKER = '【等待确认提醒】';
 
 /** ignored 帧原因枚举 */
 export const IGNORED_REASONS = ['already_running', 'terminal_state', 'unknown_task'] as const;
@@ -109,8 +130,10 @@ export type ChatRole = (typeof CHAT_ROLES)[number];
 
 /** 聊天消息类别：message=常规对话；summarize_request=总结请求（元回合）；summary=总结结果（元回合）；
  *  task_progress=任务进度（T-γ：任务线程向伴随会话回传的里程碑/收尾消息，role=system 纯下行，
- *  不触发 chat_assign 回合、不占会话 busy） */
-export const CHAT_MESSAGE_KINDS = ['message', 'summarize_request', 'summary', 'task_progress'] as const;
+ *  不触发 chat_assign 回合、不占会话 busy）；tool_activity=对话线程回合内工具活动快照（T-102：
+ *  仅经 chat.event 实时下行的合成行，**永不落库**——REST 响应不含该 kind，回合结束由前端清除；
+ *  id=-(回合 message_id) 合成负数 id，tool 列携工具名、content 携单行摘要） */
+export const CHAT_MESSAGE_KINDS = ['message', 'summarize_request', 'summary', 'task_progress', 'tool_activity'] as const;
 export type ChatMessageKind = (typeof CHAT_MESSAGE_KINDS)[number];
 
 /** 聊天消息回合状态：pending=等待 Agent 回复；replied=已回复；failed=失败（error 列存原因） */

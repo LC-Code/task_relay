@@ -34,7 +34,9 @@ Web「Agent 管理」创建（选归属项目）→ **明文 Key 仅创建时一
   "permission_mode": "bypass",                // bypass|dontAsk|acceptEdits
   "sandbox": { "enabled": true, "failIfUnavailable": true },   // SDK settings 下发
   "browser_tools": false,                        // 可选: Playwright MCP 注入
-  "task_timeout_s": 3600, "max_budget_usd": 5.0
+  "task_timeout_s": 21600,                    // 墙钟兜底上限（T-102；缺省 6h，防空转死循环）
+  "idle_timeout_s": 600,                      // 活性熔断阈值（T-102；缺省 600s，持续静默才熔断）
+  "max_budget_usd": 5.0
 }
 ```
 非 root 强制（root 拒启动）；init 经 stdin/交互传 token；workdir 不存在=拒绝执行。
@@ -336,6 +338,31 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
   无 live diff（旧 agent/旧 hub）→ 甲阶段事件时间线（Edit/Write 事件聚合）；终态不渲染（结果卡
   「变更与提交」DiffCommitsPanel 承载，不重复）。
 
+### 1.11 超时双轨与活性可视化（idle_timeout / chat_tool_activity / 等待提醒，T-102）
+- **双轨语义**（任务与聊天两通道同构，agent 侧执行）：超时从「只看墙钟」改为
+  **「活性熔断 + 墙钟兜底」**——① 活性轨道：runner/chat-runner 的 SDK 消息循环以**任一入站
+  消息**（文本 / tool_use / tool_result / stream_event，长静默 bash 的存活证据同样计入）刷新
+  last-active；持续静默超 `idle_timeout_s`（缺省 600s）→ abort + `fail{idle_timeout}`
+  （聊天通道复用 `chat_fail{timeout}`，detail 标明活性熔断）——只管「执行器失联」，
+  活跃任务永不误杀；② 墙钟轨道：`timeout_s` 降级为绝对兜底上限（自 run 起算、不随活性刷新，
+  防「一直活跃但永不结束」的空转死循环）；未设置（任务行 NULL/帧缺省）用平台缺省
+  `WALL_CLOCK_FALLBACK_S`=6h（shared 常量；安装器缺省同步放大）。两轨先熔断者 clearTimeout
+  对方（语义唯一）。waiting_confirm 无计时器：question 即 run 定态收尾，answer 接续新 run
+  重起两轨——**人类思考时间永不入预算**；回合结束（reply/fail）即清两轨。
+- **对话线程工具活动帧**：`chat_tool_activity {chat_id, message_id, tool, summary}`（Agent→Hub）——
+  chat_assign 回合执行期间以 ≥ `CHAT_TOOL_ACTIVITY_MIN_INTERVAL_MS`（10s）节流上报最近一次
+  工具调用（仅工具名+单行摘要，窗口内多次调用合并「最新态」到点补发）。Hub 校验会话归属/active +
+  回合 pending 后**合成 chat.event 行转发会话属主**：`kind='tool_activity'`、`id=-(回合 message_id)`
+  负数合成 id（与真实行永不冲突，前端据此反解回合）、`tool` 列携工具名、content 携摘要——
+  **不落库**（REST 响应不含该 kind），回合结束由前端清除；web 于「Agent 正在思考」气泡下渲染
+  实时工具活动条（复用任务线程面板组件）。拒绝帧（归属/归档/stale）debug 日志丢弃（best-effort）。
+- **waiting_confirm 等待提醒**（只提醒不熔断）：Hub 搭载看门狗周期扫描（缺省 15s tick）——
+  停留 waiting_confirm 超 `HUB_WAITING_REMIND_S`（秒，缺省 86400=24h）且绑定 active 会话的任务
+  → 落一条 `WAITING_REMIND_MARKER`（【等待确认提醒】）前缀的 task_progress 系统提醒（milestone=null）
+  并经 chat.event 下行会话属主。**每轮 waiting 恰好一条**：本轮 question 之后已有提醒行则跳过
+  （时间戳序判定）；回答后离开 waiting_confirm 不再扫到；新一轮 question → 时间晚于旧提醒 →
+  再提醒一次。任务状态不变、无自动取消/熔断；未绑定会话/会话归档的任务自然跳过。
+
 ## 2. Web 接入
 - 登录→JWT（localStorage v1 取舍）；REST Bearer；WS 一次性 ticket（POST /api/ws/ticket→
   30s 单次原子→wss://…/api/ws?ticket=；nginx 日志脱敏；timingSafeEqual）
@@ -391,6 +418,7 @@ Web: 「下达接续」→POST tasks{followup_of}→新任务注入前情→闭�
 - WS 帧穷举：下行 hello_ok/assign(chat_id? 伴随会话寻址)/chat_assign(images? 图片元数据≤3，不内联 base64)/cancel(rollback?)/answer/task_inject(T-δ
   {task_id,message_id,content} 执行中指令注入——hello 重连对账重发，agent 按 message_id 幂等去重)/pong/reconcile_reject/upgrade；
   上行 hello(caps?)/started/event_batch/complete/fail/question/cancelled_ack/ignored/ping/agent_ready/flush_done/reconcile/chat_reply/chat_fail/chat_progress(T-γ 任务进度)/
+  chat_tool_activity(T-102 §1.11 对话线程回合内工具活动快照——Hub 合成 chat.event 行转发，不落库)/
   task_inject_ack(T-δ 注入状态回执 queued/injected/dropped)/task_live_diff(T-79 乙 §1.10 执行中实时 diff)/
   upgrade_accepted/upgrade_deferred/upgrade_done/upgrade_failed；
   关闭码 4401/4403/4409/4410/4429（聊天/升级通道无独立关闭码：聊天断线由 Hub 懒过期兜底 §1.8，
@@ -400,9 +428,13 @@ Web: 「下达接续」→POST tasks{followup_of}→新任务注入前情→闭�
   agent.status/schedule.fired + P1 新增 chat.event{session_id,message}——聊天 reply/failed/summary
   均以落库消息行为载荷 + T-79 乙新增 task.live_diff{task_id,files,truncated,updated_at}——执行中实时
   diff 最新态下行（T-98 帧瘦身：files=清单元数据 LiveDiffFile[]，diff 全文仅
-  GET /api/tasks/:publicId/diff 按需返回），仅 Hub→Web）
+  GET /api/tasks/:publicId/diff 按需返回），仅 Hub→Web。chat.event 载荷含 T-102 回合内合成行
+  （kind='tool_activity'、id=-(回合 message_id) 负数、tool 列——不落库，REST 不含该 kind））
 - 标记行解析 parseMarkers(text)→{ask?,options[],files[],splits[]}（三层共用+去重键+顺序保证）
-- fail 原因枚举：workdir_not_allowed/workdir_dirty/timeout/budget_exceeded/resume_not_found/split_failed/executor_error/internal_error（与 shared FAIL_REASONS 一致）
+- fail 原因枚举：workdir_not_allowed/workdir_dirty/timeout/idle_timeout（T-102 §1.11 活性熔断——
+  与 timeout 墙钟兜底语义分离）/budget_exceeded/resume_not_found/split_failed/executor_error/internal_error（与 shared FAIL_REASONS 一致）
+- Agent 配置超时键（T-102 §1.2/§1.11）：task_timeout_s=墙钟兜底（缺省 21600=6h）、
+  idle_timeout_s=活性熔断阈值（缺省 600s）——双轨细节见 §1.11
 - API DTO：CreateTask(来源任务/timeout/priority/auto_commit_push/max_budget_usd)、Followup、
   Message(options)、Artifact(title/kind/sha256)、Schedule(timezone)、WechatBind(bind_ticket)
 - 全部 zod .strict()+长度上限；**architecture §4.2 帧概览非穷举，穷举以本清单为准**

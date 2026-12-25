@@ -54,6 +54,12 @@ cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web
 7. **成果裁定**：执行前基线快照（临时索引 tree）→ 执行后工作区树 diff；`.taskrelay/` 排除出快照与自动提交。
 8. **执行后端**：`executor_backend` 缺省 **cli**（spawn 原生 CLI + stream-json NDJSON，绕开 SDK 控制通道
    在 systemd 下秒死问题），`sdk` 可选；两者产出 SDK 同形消息，runner 循环零改动。
+9. **超时双轨（T-102）**：任一入站 SDK 消息（含 stream_event）刷新活性锚点——持续静默超
+   `idle_timeout_s`（agent config 缺省 600s）才 `fail{idle_timeout}`；`timeout_s` 降级墙钟兜底
+   （缺省 6h，`timeout_s=NULL` 用平台缺省）；waiting_confirm 期间 run 已定态无计时器。对话线程
+   活性可视化：`chat_tool_activity` 帧（≥10s 节流）→ hub 合成 chat.event 行（kind=tool_activity、
+   id=-(回合 message_id)、不落库）→ web 思考气泡下活动条；waiting_confirm 超阈值（缺省 24h，
+   `HUB_WAITING_REMIND_S`）提醒恰好一条进绑定会话（只提醒不熔断）。详见 docs/client-connection.md §1.11。
 
 ## 数据模型速记
 

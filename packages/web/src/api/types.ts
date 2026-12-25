@@ -292,8 +292,10 @@ export interface ChatMessage {
   id: number;
   role: 'user' | 'agent' | 'system';
   /** message=常规对话；summarize_request/summary=总结元回合（面板不直显请求行）；
-   *  task_progress=任务进度（T-γ：伴随会话「任务进度卡片」，纯下行不参与回合） */
-  kind: 'message' | 'summarize_request' | 'summary' | 'task_progress';
+   *  task_progress=任务进度（T-γ：伴随会话「任务进度卡片」，纯下行不参与回合）；
+   *  tool_activity=回合内工具活动快照（T-102：仅 chat.event 实时下行的合成行 id=-(回合
+   *  message_id)，永不落库——面板在帧处理层拦截、不入消息流） */
+  kind: 'message' | 'summarize_request' | 'summary' | 'task_progress' | 'tool_activity';
   content: string;
   status: 'pending' | 'replied' | 'failed';
   error: string | null;
@@ -309,6 +311,8 @@ export interface ChatMessage {
   /** 判定回合产物（T-δ：inject_state≥confirm 行携带；verdict=意图分类/reason=依据/
    *  suggestion=给用户的建议；其余 null） */
   verdict?: { verdict: string; reason: string; suggestion?: string } | null;
+  /** 工具名（T-102：仅 kind=tool_activity 合成行携带；持久化行恒 null/缺省） */
+  tool?: string | null;
   created_at: string;
 }
 

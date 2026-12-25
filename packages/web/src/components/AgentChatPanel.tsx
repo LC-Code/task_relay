@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type FormEvent,
@@ -10,6 +11,7 @@ import { CHAT_IMAGE_MAX_PER_MSG, CHAT_TEXT_MAX } from '@taskrelay/shared';
 import { Icon, type IconName } from './Icon';
 import { ImageLightbox, type LightboxImage } from './ImageLightbox';
 import { Markdown } from './Markdown';
+import { ToolActivityBar, type ToolActivityRow } from './ToolActivityBar';
 import { ApiClient, ApiError, getDefaultClient } from '../api/client';
 import { CHAT_INJECT_STATE_LABELS, CHAT_INJECT_VERDICT_LABELS, CHAT_MILESTONE_LABELS, chatErrorText } from '../constants';
 import { useWsStore } from '../ws/context';
@@ -89,6 +91,14 @@ export interface AgentChatPanelProps {
 }
 
 const DEFAULT_POLL_MS = 2000;
+/** 回合内工具活动行保留上限（T-102）：帧「最新态」节流入条目足够辨识活性，防超长回合无界增长 */
+const CHAT_ACTIVITY_ROWS_MAX = 50;
+/** 回合内工具活动状态（T-102）：turnId = 活动所属回合（chat_assign.message_id，即 pending 用户消息
+ *  行 id）；rows = 已收活动帧（节流后每帧一条）。null turnId = 本回合尚无活动帧（零渲染）。 */
+interface ChatActivityState {
+  turnId: number | null;
+  rows: ToolActivityRow[];
+}
 
 /** 任务进度里程碑图标（T-γ）：milestone → Icon 名（icons.gen 清单内）；无/未知 → sparkles */
 const PROGRESS_ICONS: Record<string, IconName> = {
@@ -142,6 +152,9 @@ export function AgentChatPanel({
   // T-δ 注入确认：单卡在途防抖（禁双击/并发确认）+ 卡内错误行（保留在其他卡片外）
   const [injectBusyId, setInjectBusyId] = useState<number | null>(null);
   const [injectError, setInjectError] = useState<{ messageId: number; code: string } | null>(null);
+  // T-102 回合内工具活动（「思考中」气泡下活动条）：chat_tool_activity 帧经 chat.event 合成行
+  // 下发（kind=tool_activity、id=-(回合 message_id)、不落库）——帧处理层拦截，不入消息流
+  const [activity, setActivity] = useState<ChatActivityState>({ turnId: null, rows: [] });
   const scrollRef = useRef<HTMLDivElement>(null);
   const draft = session === null;
   const draftNoProject = draft && draftProjectId === null;
@@ -243,7 +256,9 @@ export function AgentChatPanel({
   }, [api, sessionId, pollIntervalMs]);
 
   // chat.event 实时帧（P1 第 8 帧）：按消息 id 去重合并（已存在=状态推进替换，不存在=追加排序），
-  // 随后立即 REST 校准一轮（summary 终态判定依赖 session.summary，帧载荷不携带）
+  // 随后立即 REST 校准一轮（summary 终态判定依赖 session.summary，帧载荷不携带）。
+  // T-102：kind=tool_activity 合成行（id=负数回合 id、不落库）在此拦截——不进消息流、不触发校准，
+  // 追加为「思考中」活动条行（回合切换自动重置）；回合结束行随 pending 消失由下方 effect 清除
   const store = useWsStore();
   useEffect(() => {
     if (!store || sessionId === null) return;
@@ -253,6 +268,16 @@ export function AgentChatPanel({
       if (f.type !== 'chat.event' || f.session_id !== sessionId) return;
       const msg = f.message as ChatMessage | undefined;
       if (!msg || typeof msg.id !== 'number') return;
+      if (msg.kind === 'tool_activity') {
+        const turnId = -msg.id; // 合成 id = -(回合 message_id)
+        const row: ToolActivityRow = { seq: 0, tool: msg.tool ?? '', target: msg.content || null };
+        setActivity((prev) => {
+          const base = prev.turnId === turnId ? prev.rows : [];
+          const rows = [...base, { ...row, seq: base.length }].slice(-CHAT_ACTIVITY_ROWS_MAX);
+          return { turnId, rows };
+        });
+        return;
+      }
       setMessages((prev) => {
         const idx = prev.findIndex((m) => m.id === msg.id);
         if (idx >= 0) {
@@ -301,6 +326,20 @@ export function AgentChatPanel({
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [lastVisibleId, pending, summaryPhase]);
+
+  // 活动条生命周期（T-102）：所属回合不再 pending（回复/失败/会话切换）→ 清除（「回合结束消失」，
+  // 不落库）。轮询整组替换与 chat.event 状态推进两路收敛于此（messages 是回合状态的唯一事实源）。
+  // 新活动帧到达同样触发滚底（rows 长度进依赖）
+  const activityRows = activity.turnId !== null ? activity.rows : [];
+  const pendingMsgId = useMemo(() => visible.find((m) => m.status === 'pending')?.id ?? null, [visible]);
+  useEffect(() => {
+    if (activity.turnId === null) return;
+    if (activity.turnId !== pendingMsgId) setActivity({ turnId: null, rows: [] });
+  }, [activity.turnId, pendingMsgId]);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el && activityRows.length > 0) el.scrollTop = el.scrollHeight;
+  }, [activityRows.length]);
 
   // 灯箱序列 = 全部可见消息中已加载 URL 的附件（按消息序；跨消息翻页）
   const lightboxImages: LightboxImage[] = [];
@@ -668,6 +707,9 @@ export function AgentChatPanel({
         {pending ? (
           <div className="chat-msg chat-msg-agent" data-testid="chat-pending">
             <div className="chat-bubble chat-thinking">Agent 正在思考…</div>
+            {/* T-102 回合内工具活动条：「思考中」下的活体信号（chat_tool_activity 帧节流入条，
+                样式复用任务线程「执行中 · 工具活动」面板；回合内临时态、不落库、回合结束清除） */}
+            <ToolActivityBar rows={activityRows} head="思考中 · 工具活动" testId="chat-tool-activity" rowTestIdPrefix="chat-tool-row" />
           </div>
         ) : null}
       </div>

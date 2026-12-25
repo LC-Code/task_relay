@@ -4,7 +4,9 @@ import { openDatabase } from './db/index.js';
 
 /**
  * Hub 服务入口（deploy/Dockerfile.hub CMD）。
- * 环境变量：HUB_JWT_SECRET（必需）、HUB_PORT、HUB_HOST、HUB_DATA_DIR。
+ * 环境变量：HUB_JWT_SECRET（必需）、HUB_PORT、HUB_HOST、HUB_DATA_DIR、
+ * HUB_WAITING_REMIND_S（T-102 waiting_confirm 等待提醒阈值秒，缺省 86400=24h）、
+ * HUB_WATCHDOG_S（看门狗/僵尸/提醒扫描周期秒，缺省 15）。
  */
 
 async function main(): Promise<void> {
@@ -16,6 +18,8 @@ async function main(): Promise<void> {
   const port = Number(process.env.HUB_PORT ?? 8080);
   const host = process.env.HUB_HOST ?? '0.0.0.0';
   const dataDir = process.env.HUB_DATA_DIR ?? './data';
+  const waitingRemindS = Number(process.env.HUB_WAITING_REMIND_S ?? '');
+  const watchdogS = Number(process.env.HUB_WATCHDOG_S ?? '');
 
   const hub = openDatabase(`${dataDir}/hub.sqlite`);
   // B4 保留策略：启动清理 + 每日清理（终态任务事件 7 天）
@@ -26,7 +30,14 @@ async function main(): Promise<void> {
   };
   prune();
   const pruneTimer = setInterval(prune, 24 * 3600 * 1000);
-  const app = await buildApp({ db: hub.db, jwtSecret: secret, dataDir });
+  const app = await buildApp({
+    db: hub.db,
+    jwtSecret: secret,
+    dataDir,
+    // T-102：等待提醒阈值（非法/未设置 → 缺省 24h）+ 看门狗周期（E2E/测试可加速）
+    ...(Number.isFinite(waitingRemindS) && waitingRemindS > 0 ? { waitingRemindMs: waitingRemindS * 1000 } : {}),
+    ...(Number.isFinite(watchdogS) && watchdogS > 0 ? { gateway: { watchdogIntervalMs: watchdogS * 1000 } } : {}),
+  });
   await app.listen({ port, host });
   console.error(`[hub] listening on ${host}:${port}`);
 

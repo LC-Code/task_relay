@@ -1,4 +1,4 @@
-import { extractToolTarget, LIVE_DIFF_MAX_BYTES, LIVE_DIFF_MIN_INTERVAL_MS, parseMarkers, resolveOutcome, type ArtifactKind, type SplitSpec } from '@taskrelay/shared';
+import { DEFAULT_IDLE_TIMEOUT_S, extractToolTarget, LIVE_DIFF_MAX_BYTES, LIVE_DIFF_MIN_INTERVAL_MS, parseMarkers, resolveOutcome, WALL_CLOCK_FALLBACK_S, type ArtifactKind, type SplitSpec } from '@taskrelay/shared';
 import type { SteerWiring, TaskInjectBridge } from './inject-bridge.js';
 
 const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.gif', '.webp'] as const;
@@ -61,6 +61,10 @@ export interface RunnerDeps {
   commitAndPush?: (workdir: string, message: string) => Promise<{ ok: boolean; reason?: string; sha?: string }>;
   /** FILE 标记产物上传（PRD F5）；缺省不上传（测试替身注入） */
   uploadArtifact?: (input: { taskId: string; workdir: string; filePath: string; kind: string }) => Promise<{ ok: boolean; code?: string }>;
+  /** 活性熔断阈值（秒，T-102 双轨超时；agent config idle_timeout_s）：距最近一条 SDK 消息
+   *  持续静默超该时长 → abort + fail{idle_timeout}；缺省 DEFAULT_IDLE_TIMEOUT_S。
+   *  活性依据 = for-await 循环收到的任一 SDK 消息（文本/tool_use/tool_result/stream_event）。 */
+  idleTimeoutS?: number;
   /** 机器级 SDK 选项透传（skills/plugins/mcpServers 等，来自 agent config）；并入 query options */
   sdkOptions?: Record<string, unknown>;
   now?: () => number;
@@ -137,12 +141,25 @@ export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: Runne
     });
   };
 
-  const timeoutMs = (assign.timeout_s ?? 0) * 1000;
+  /* ---------- 双轨超时（T-102：活性熔断 + 墙钟兜底） ----------
+   *  轨道 1（活性）：lastInboundAt 以 for-await 收到的任一 SDK 消息刷新（文本/tool_use/
+   *  tool_result/stream_event——长静默 bash 的存活证据 stream_event 同样计入）；持续静默超
+   *  idleTimeoutS → abort + fail{idle_timeout}。只管「执行器失联」，活跃任务永不误杀。
+   *  轨道 2（墙钟）：timeout_s 绝对上限（自 run 起算，不随活性刷新）——防空转死循环；
+   *  未设置用平台缺省 WALL_CLOCK_FALLBACK_S（6h）兜底。waiting_confirm 无计时器：
+   *  question 即 run 定态收尾（settled），answer 接续新 run 重起两轨——人类思考时间不入预算。
+   *  两轨都经 abortController 收敛，先熔断者 clearTimeout 对方（语义唯一）。 ---------- */
+  const wallMs = (assign.timeout_s && assign.timeout_s > 0 ? assign.timeout_s : WALL_CLOCK_FALLBACK_S) * 1000;
+  const idleMs = (deps.idleTimeoutS && deps.idleTimeoutS > 0 ? deps.idleTimeoutS : DEFAULT_IDLE_TIMEOUT_S) * 1000;
   let timedOut = false;
+  let idleTripped = false;
   let timer: NodeJS.Timeout | null = null;
+  let idleTimer: NodeJS.Timeout | null = null;
   // 超时诊断上下文（T-73 复盘：fail{timeout} 裸词无上下文，用户无法判断是卡死还是超限截断）
   let lastActivityAt = 0;
   let eventCount = 0;
+  /** 活性锚点：任一入站 SDK 消息到达即刷新（run 启动即 armed，快照/等待执行器首消息期同样受保护） */
+  let lastInboundAt = Date.now();
   const runStartedAt = Date.now();
 
   /* ---------- 执行中实时 diff 循环（T-79 乙）：基线快照就绪后启动（iterate 内）。
@@ -190,18 +207,45 @@ export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: Runne
   const startLiveDiff = (): void => {
     if (deps.captureLiveDiff && baselineTree && !settled && !controller.signal.aborted) scheduleLiveDiff();
   };
-  /** 超时 fail 帧的 detail：上限/实际运行/最后活动/事件数——落 hub tasks.error 与失败通知体 */
+  /** 墙钟 fail 帧的 detail：上限/实际运行/最后活动/事件数——落 hub tasks.error 与失败通知体 */
   const timeoutDetail = (): string => {
-    const limitS = Math.round(timeoutMs / 1000);
+    const limitS = Math.round(wallMs / 1000);
     const ranS = Math.round((Date.now() - runStartedAt) / 1000);
     const last = lastActivityAt > 0 ? `，最后活动 ${new Date(lastActivityAt).toISOString()}` : '（无任何事件输出）';
     return `执行超时：达到 timeout=${limitS}s 上限被截断（实际运行 ${ranS}s${last}，已发 ${eventCount} 个事件）——通常为任务体量超出预估而非卡死；可「接续任务」续跑，或重建任务时调大超时`;
   };
-  if (timeoutMs > 0) {
-    timer = setTimeout(() => {
-      timedOut = true;
+  /** 活性熔断 fail 帧的 detail：静默时长与最后一条入站消息时刻（T-73 同哲学，卡死可诊断） */
+  const idleDetail = (): string => {
+    const idleS = Math.round(idleMs / 1000);
+    const silentS = Math.round((Date.now() - lastInboundAt) / 1000);
+    const ranS = Math.round((Date.now() - runStartedAt) / 1000);
+    return `活性熔断：连续 ${silentS}s 无 SDK 消息（idle_timeout=${idleS}s）被判定执行器失联而中止（实际运行 ${ranS}s，已发 ${eventCount} 个事件）——通常为执行器卡死；可「接续任务」续跑`;
+  };
+  timer = setTimeout(() => {
+    if (idleTripped) return; // 活性先熔断 → 墙钟语义让位（clearTimeout 竞态兜底）
+    timedOut = true;
+    if (idleTimer) {
+      clearInterval(idleTimer);
+      idleTimer = null;
+    }
+    controller.abort();
+  }, wallMs);
+  {
+    // 活性检查粒度：min(5s, idleMs/4)——阈值小时熔断延迟不劣于阈值的 1/4（测试小值可快速触发）
+    const tick = Math.max(20, Math.min(5000, Math.floor(idleMs / 4)));
+    idleTimer = setInterval(() => {
+      if (Date.now() - lastInboundAt < idleMs) return;
+      idleTripped = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (idleTimer) {
+        clearInterval(idleTimer);
+        idleTimer = null;
+      }
       controller.abort();
-    }, timeoutMs);
+    }, tick);
   }
 
   const aborted = new Promise<'abort'>((resolve) => {
@@ -249,6 +293,7 @@ export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: Runne
     });
     for await (const msg of stream) {
       const m = msg as Record<string, unknown>;
+      lastInboundAt = Date.now(); // 活性锚点：任一 SDK 消息（含 stream_event）到达即刷新（T-102 轨道 1）
       if (m.type === 'system' && m.subtype === 'init') {
         sessionId = String(m.session_id ?? sessionId);
         if (!startedSent) {
@@ -334,13 +379,13 @@ export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: Runne
   })();
 
   try {
-    if (timeoutMs > 0) {
-      await Promise.race([iterate, aborted]);
-    } else {
-      await iterate;
-    }
+    await Promise.race([iterate, aborted]);
   } catch (err) {
-    if (timedOut) {
+    if (idleTripped) {
+      // T-102 活性熔断：持续静默判定执行器失联 → fail{idle_timeout}（与墙钟 timeout 语义分离）
+      settled = true;
+      conn.send({ type: 'fail', task_id: assign.task_id, reason: 'idle_timeout', detail: idleDetail() });
+    } else if (timedOut) {
       settled = true;
       conn.send({ type: 'fail', task_id: assign.task_id, reason: 'timeout', detail: timeoutDetail() });
     } else if (controller.signal.aborted) {
@@ -352,11 +397,14 @@ export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: Runne
     }
   } finally {
     if (timer) clearTimeout(timer);
+    if (idleTimer) clearInterval(idleTimer);
     stopLiveDiff(); // T-79 乙：run 结束（终态/question/abort/抛错）即停实时 diff 循环
   }
 
   // race 分支：abort 先于迭代结束 → 定态（abort 后无 result，不等迭代器；真 SDK 由 abortController 杀子进程）
-  if (!settled && timedOut) {
+  if (!settled && idleTripped) {
+    conn.send({ type: 'fail', task_id: assign.task_id, reason: 'idle_timeout', detail: idleDetail() });
+  } else if (!settled && timedOut) {
     conn.send({ type: 'fail', task_id: assign.task_id, reason: 'timeout', detail: timeoutDetail() });
   } else if (!settled && controller.signal.aborted) {
     // Hub cancel 帧触发的 abort：回 cancelled_ack，不落 fail（终态由 Hub 置 cancelled）

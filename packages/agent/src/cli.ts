@@ -210,6 +210,8 @@ async function main(): Promise<void> {
     captureLiveDiff: (workdir, baselineTree) => captureLiveDiff(workdir, baselineTree),
     commitAndPush,
     uploadArtifact: (input) => uploadArtifactFile({ hubHttpBase: httpBase, agentToken: cfg.agent_token }, input),
+    // T-102 双轨超时：活性熔断阈值（agent config idle_timeout_s；缺省 600s 由 runner 兜底）
+    idleTimeoutS: cfg.idle_timeout_s,
     sdkOptions: machineSdkOptions(),
   });
 
@@ -507,6 +509,7 @@ async function main(): Promise<void> {
           allowDangerouslySkipPermissions: cfg.permission_mode === 'bypass',
           sdkOptions: machineSdkOptions(),
           defaultTimeoutS: cfg.task_timeout_s,
+          idleTimeoutS: cfg.idle_timeout_s, // T-102 双轨超时：聊天回合同活性熔断轨道
           downloadImages: ({ chatId, messageId, images }) =>
             downloadChatImages(
               { hubHttpBase: httpBase, agentToken: cfg.agent_token },

@@ -200,6 +200,21 @@ export const ChatProgressSchema = z
   })
   .strict();
 
+/** Agent→Hub：对话线程回合内工具活动快照（T-102）：chat_assign 回合执行期间，chat-runner 以
+ *  ≥ CHAT_TOOL_ACTIVITY_MIN_INTERVAL_MS 节流上报最近一次工具调用（仅工具名+单行摘要）。
+ *  Hub 校验会话归属/回合 pending 后**原样转发**为 chat.event 合成行（kind=tool_activity、
+ *  id=-(message_id)、tool 列携工具名）——不落库（REST 不含该 kind）、回合结束由前端清除；
+ *  活性可视化（web「思考中」气泡下工具活动条）数据源，与活性熔断共享同一 SDK 消息流。 */
+export const ChatToolActivitySchema = z
+  .object({
+    type: z.literal('chat_tool_activity'),
+    chat_id: z.number().int().min(1),
+    message_id: z.number().int().min(1),
+    tool: z.string().min(1).max(200),
+    summary: z.string().max(300),
+  })
+  .strict();
+
 /* ---------- 执行中用户指令注入（T-δ：判定确认后回合边界注入任务 CLI 会话） ---------- */
 
 /** Agent→Hub：注入状态回执。queued=已持有待写入（等回合边界/下一轮 run；hub 侧仍为 queued）；
@@ -276,6 +291,7 @@ export const AGENT_UP_FRAME = z.discriminatedUnion('type', [
   ChatReplySchema,
   ChatFailSchema,
   ChatProgressSchema,
+  ChatToolActivitySchema,
   TaskInjectAckSchema,
   TaskLiveDiffSchema,
   UpgradeAcceptedSchema,

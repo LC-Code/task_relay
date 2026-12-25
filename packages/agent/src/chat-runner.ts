@@ -1,4 +1,4 @@
-import type { ChatImageAttachment } from '@taskrelay/shared';
+import { CHAT_TOOL_ACTIVITY_MIN_INTERVAL_MS, DEFAULT_IDLE_TIMEOUT_S, WALL_CLOCK_FALLBACK_S, extractToolTarget, type ChatImageAttachment } from '@taskrelay/shared';
 import type { SentFrame } from './runner.js';
 
 /**
@@ -49,6 +49,11 @@ export interface ChatRunnerDeps {
   sdkOptions?: Record<string, unknown>;
   /** 只读硬约束 deny 清单（聊天通道注入 CHAT_DISALLOWED_TOOLS；任务通道不传） */
   disallowedTools?: readonly string[];
+  /** 活性熔断阈值（秒，T-102 双轨超时；agent config idle_timeout_s）：距最近一条 SDK 消息
+   *  持续静默超该时长 → abort + chat_fail{timeout, 活性熔断 detail}；缺省 DEFAULT_IDLE_TIMEOUT_S */
+  idleTimeoutS?: number;
+  /** 工具活动帧最小发送间隔（毫秒，测试缝；缺省 = shared CHAT_TOOL_ACTIVITY_MIN_INTERVAL_MS） */
+  activityIntervalMs?: number;
 }
 
 /**
@@ -80,6 +85,8 @@ export interface ChatAssignHandlerDeps {
   sdkOptions?: Record<string, unknown>;
   /** 帧未带 timeout_s 时的缺省超时（机器级 task_timeout_s） */
   defaultTimeoutS: number;
+  /** 活性熔断阈值（秒，T-102 双轨超时；透传 runChat）；缺省 shared DEFAULT_IDLE_TIMEOUT_S */
+  idleTimeoutS?: number;
   /** 图片附件下载（chat_assign.images 非空时调用；cli.ts 接线 GET /api/agent/uploads/:id →
    *  仓库外临时目录）。失败 → chat_fail{executor_error, image_download_failed: …}；未注入 → 跳过快过（测试替身） */
   downloadImages?: (input: ChatImageDownloadInput) => Promise<ChatImageDownloadResult>;
@@ -142,6 +149,7 @@ export async function handleChatAssign(conn: ChatConn, frame: ChatAssignFrame, d
       allowDangerouslySkipPermissions: deps.allowDangerouslySkipPermissions,
       sdkOptions: deps.sdkOptions,
       disallowedTools: CHAT_DISALLOWED_TOOLS,
+      idleTimeoutS: deps.idleTimeoutS,
     },
   ).finally(() => {
     deps.onRunEnd(key);
@@ -176,15 +184,75 @@ export async function runChat(conn: ChatConn, frame: ChatAssignFrame, deps: Chat
     });
   };
 
-  const timeoutMs = (frame.timeout_s ?? 0) * 1000;
+  /* ---------- 双轨超时（T-102，与 runTask 同构）：活性轨道只管执行器失联（聊天 deny 写类工具，
+   *  流间隔 ≈ 模型思考时长，600s 缺省远宽于正常思考）；墙钟为绝对兜底（防活性流永不终止），
+   *  未设置/非法值用平台缺省 WALL_CLOCK_FALLBACK_S。回合结束（reply/fail）即定态清两轨——
+   *  「答完等人」是会话静息态，无任何计时器在跑。 ---------- */
+  const wallMs = (frame.timeout_s && frame.timeout_s > 0 ? frame.timeout_s : WALL_CLOCK_FALLBACK_S) * 1000;
+  const idleMs = (deps.idleTimeoutS && deps.idleTimeoutS > 0 ? deps.idleTimeoutS : DEFAULT_IDLE_TIMEOUT_S) * 1000;
   let timedOut = false;
+  let idleTripped = false;
   let timer: NodeJS.Timeout | null = null;
-  if (timeoutMs > 0) {
-    timer = setTimeout(() => {
-      timedOut = true;
+  let idleTimer: NodeJS.Timeout | null = null;
+  let lastInboundAt = Date.now();
+  timer = setTimeout(() => {
+    if (idleTripped) return; // 活性先熔断 → 墙钟让位（clearTimeout 竞态兜底）
+    timedOut = true;
+    if (idleTimer) {
+      clearInterval(idleTimer);
+      idleTimer = null;
+    }
+    controller.abort();
+  }, wallMs);
+  {
+    const tick = Math.max(20, Math.min(5000, Math.floor(idleMs / 4)));
+    idleTimer = setInterval(() => {
+      if (Date.now() - lastInboundAt < idleMs) return;
+      idleTripped = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (idleTimer) {
+        clearInterval(idleTimer);
+        idleTimer = null;
+      }
       controller.abort();
-    }, timeoutMs);
+    }, tick);
   }
+  const idleFailText = (): string =>
+    `活性熔断：连续 ${Math.round((Date.now() - lastInboundAt) / 1000)}s 无 SDK 消息（idle_timeout=${Math.round(idleMs / 1000)}s）被判定执行器失联而中止——可重发消息重试（上轮内容已入会话记录）`;
+
+  /* ---------- 回合内工具活动帧（T-102）：assistant.tool_use 提取（工具名+单行摘要），
+   *  ≥ activityIntervalMs 节流「最新态」——间隔内的后续调用只保留最新一条，到点补发；
+   *  Hub 校验后经 chat.event 合成行转发（不落库），回合结束前端清除。 ---------- */
+  const activityMinMs = deps.activityIntervalMs ?? CHAT_TOOL_ACTIVITY_MIN_INTERVAL_MS;
+  let lastActivitySentAt = 0;
+  let activityTimer: NodeJS.Timeout | null = null;
+  let pendingActivity: { tool: string; summary: string } | null = null;
+  const sendActivity = (tool: string, summary: string): void => {
+    lastActivitySentAt = Date.now();
+    conn.send({ type: 'chat_tool_activity', chat_id: frame.chat_id, message_id: frame.message_id, tool, summary });
+  };
+  const reportActivity = (tool: string, summary: string): void => {
+    if (tool === '') return;
+    pendingActivity = { tool, summary }; // 间隔内最新态覆盖
+    if (activityTimer) return; // 已排程 → 到点发最新
+    const gap = activityMinMs - (Date.now() - lastActivitySentAt);
+    if (gap <= 0) {
+      pendingActivity = null;
+      sendActivity(tool, summary);
+      return;
+    }
+    activityTimer = setTimeout(() => {
+      activityTimer = null;
+      if (pendingActivity && !settled) {
+        const p = pendingActivity;
+        pendingActivity = null;
+        sendActivity(p.tool, p.summary);
+      }
+    }, gap);
+  };
 
   try {
     const stream = deps.query({
@@ -203,6 +271,7 @@ export async function runChat(conn: ChatConn, frame: ChatAssignFrame, deps: Chat
     let text = '';
     for await (const msg of stream) {
       const m = msg as Record<string, unknown>;
+      lastInboundAt = Date.now(); // 活性锚点：任一 SDK 消息到达即刷新（T-102 轨道 1）
       if (m.type === 'system' && m.subtype === 'init') {
         sessionId = String(m.session_id ?? sessionId);
         continue;
@@ -211,6 +280,10 @@ export async function runChat(conn: ChatConn, frame: ChatAssignFrame, deps: Chat
         const message = m.message as { content?: Array<Record<string, unknown>> } | undefined;
         for (const block of message?.content ?? []) {
           if (block.type === 'text' && typeof block.text === 'string') text += block.text;
+          else if (block.type === 'tool_use') {
+            // 工具活动快照（仅工具名+单行摘要；target 提取与任务线程 sendEvent 同源）
+            reportActivity(String(block.name ?? ''), extractToolTarget(block.input) ?? '');
+          }
         }
         continue;
       }
@@ -245,11 +318,17 @@ export async function runChat(conn: ChatConn, frame: ChatAssignFrame, deps: Chat
       }
     }
     // 流正常结束但无 result 消息（异常终止）
-    fail(timedOut ? 'timeout' : 'executor_error', timedOut ? '聊天回合超过时限被截断——可重发消息重试（上轮内容已入会话记录）' : NO_RESULT);
+    const timedOutText = idleTripped
+      ? idleFailText()
+      : '聊天回合超过时限被截断——可重发消息重试（上轮内容已入会话记录）';
+    fail(timedOut || idleTripped ? 'timeout' : 'executor_error', timedOut || idleTripped ? timedOutText : NO_RESULT);
   } catch (err) {
-    if (timedOut || controller.signal.aborted) fail('timeout', '聊天回合超过时限被截断——可重发消息重试（上轮内容已入会话记录）');
+    if (idleTripped) fail('timeout', idleFailText());
+    else if (timedOut || controller.signal.aborted) fail('timeout', '聊天回合超过时限被截断——可重发消息重试（上轮内容已入会话记录）');
     else fail('executor_error', err instanceof Error ? err.message : String(err));
   } finally {
     if (timer) clearTimeout(timer);
+    if (idleTimer) clearInterval(idleTimer);
+    if (activityTimer) clearTimeout(activityTimer);
   }
 }

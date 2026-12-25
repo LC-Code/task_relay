@@ -14,6 +14,11 @@ export interface AgentConfig {
   max_concurrency: number;
   permission_mode: 'bypass' | 'dontAsk' | 'acceptEdits';
   task_timeout_s: number;
+  /** 活性熔断阈值（秒，T-102 双轨超时）：距最近一条 SDK 消息持续静默超该时长 → abort +
+   *  fail{idle_timeout}；缺省 600（shared DEFAULT_IDLE_TIMEOUT_S）。活性轨道只管「执行器失联」，
+   *  墙钟（task_timeout_s）降级为防空转死循环的兜底上限——活跃推进的任务不受墙钟误杀以外的
+   *  限制（墙钟仍绝对生效）。 */
+  idle_timeout_s?: number;
   /** 单任务预算上限（USD）；缺省 = 不限预算（不向执行器传 --max-budget-usd）。显式设置时须为正数 */
   max_budget_usd?: number;
   sandbox_enabled?: boolean;
@@ -74,6 +79,9 @@ export function validateConfig(raw: unknown, env: ValidateEnv = {}): ValidateRes
   if (typeof c.max_concurrency !== 'number' || c.max_concurrency < 1 || c.max_concurrency > 8) errors.push('max_concurrency');
   if (typeof c.permission_mode !== 'string' || !(PERMISSION_MODES as readonly string[]).includes(c.permission_mode)) errors.push('permission_mode');
   if (typeof c.task_timeout_s !== 'number' || c.task_timeout_s <= 0) errors.push('task_timeout_s');
+  if (c.idle_timeout_s !== undefined && (typeof c.idle_timeout_s !== 'number' || !Number.isInteger(c.idle_timeout_s) || c.idle_timeout_s <= 0)) {
+    errors.push('idle_timeout_s');
+  }
   if (c.max_budget_usd !== undefined && (typeof c.max_budget_usd !== 'number' || c.max_budget_usd <= 0)) {
     errors.push('max_budget_usd');
   }
@@ -120,6 +128,7 @@ export function validateConfig(raw: unknown, env: ValidateEnv = {}): ValidateRes
       max_concurrency: c.max_concurrency as number,
       permission_mode: c.permission_mode as AgentConfig['permission_mode'],
       task_timeout_s: c.task_timeout_s as number,
+      idle_timeout_s: typeof c.idle_timeout_s === 'number' ? c.idle_timeout_s : undefined,
       max_budget_usd: typeof c.max_budget_usd === 'number' ? c.max_budget_usd : undefined,
       sandbox_enabled: c.sandbox_enabled === true,
       claude_settings_file: typeof c.claude_settings_file === 'string' ? c.claude_settings_file : undefined,

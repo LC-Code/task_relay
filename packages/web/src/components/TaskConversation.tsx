@@ -1,9 +1,10 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { Fragment, useEffect, useMemo, useState, type ReactElement } from 'react';
 import { Icon } from './Icon';
 import { isInlineArtifact } from './ArtifactsGallery';
 import { parseDiffFiles } from './DiffCommitsPanel';
 import { ImageLightbox, type LightboxImage } from './ImageLightbox';
 import { Markdown } from './Markdown';
+import { ToolActivityBar, type ToolActivityRow } from './ToolActivityBar';
 import { formatChatTime, formatDateTime, formatDuration, parseDbTimestamp, parseJsonSafe } from '../format';
 import { errorDisplay } from '../errorDisplay';
 import { summarizeProgress, type ProgressGroup } from './progress';
@@ -315,50 +316,6 @@ function TaskSummaryCard({ task }: { task: Task }): ReactElement {
         </p>
       ) : null}
     </section>
-  );
-}
-
-/** 活动条行：单次工具调用（工具名 + 目标；T-88） */
-interface ToolActivityRow {
-  seq: number;
-  tool: string;
-  target: string | null;
-}
-
-/**
- * 执行期工具活动条（T-88）：钉在 Agent 最新记录下——Agent 长时间无叙述回复时的活体信号。
- * 滚动小列表（可视区 4 行）+ 执行脉冲点；新事件自动滚到底部；每行 = 工具名 + 目标（弱化样式）。
- * 数据源复用 task_events REST + WS（events prop 经 summarizeProgress 聚合），页面刷新后可恢复。
- * 终态由调用方隐藏（无摘要、无可展开明细入口——需求沟通明确「不要明细」）。
- */
-function ToolActivityBar({ rows }: { rows: ToolActivityRow[] }): ReactElement | null {
-  const listRef = useRef<HTMLDivElement>(null);
-  // 新事件 → 列表滚到底（活体信号恒见最新活动；依赖 rows 引用：events 增量合并产生新数组）
-  useEffect(() => {
-    const el = listRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [rows]);
-  if (rows.length === 0) return null;
-  return (
-    <div className="tool-activity" data-testid="tool-activity" data-author="agent">
-      <div className="tool-activity-head">
-        <span className="tool-activity-dot" aria-hidden="true" />
-        <span>执行中 · 工具活动</span>
-      </div>
-      <div className="tool-activity-list" ref={listRef} data-testid="tool-activity-list">
-        {rows.map((r) => (
-          <div
-            key={r.seq}
-            className="tool-activity-row"
-            data-testid={`tool-row-${r.seq}`}
-            title={r.target ?? r.tool}
-          >
-            <span className="tool-activity-tool">{r.tool}</span>
-            {r.target ? <span className="tool-activity-target">{r.target}</span> : null}
-          </div>
-        ))}
-      </div>
-    </div>
   );
 }
 

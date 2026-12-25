@@ -486,3 +486,93 @@ describe('chat_assign 图片附件（下载 → prompt 烘入本地路径 → �
     expect(cleaned).toEqual([[7, 42]]);
   });
 });
+
+describe('双轨超时与工具活动帧（T-102）', () => {
+  const toolUseMsg = (name: string, target: string) => ({
+    type: 'assistant',
+    message: { content: [{ type: 'tool_use', name, input: { cmd: target }, id: 'tu-1' }] },
+  });
+
+  it('持续静默超 idleTimeoutS → chat_fail{timeout}，detail 标明活性熔断', async () => {
+    const { frames, conn } = collector();
+    const deps: ChatRunnerDeps = {
+      // 真 SDK 语义：abort → 流抛错终止（假流须镜像，否则 abort 无法打断永挂生成器）
+      query: (options) =>
+        async function* (): AsyncGenerator<unknown> {
+          yield initMsg;
+          await new Promise((_, rej) => {
+            options.abortController?.signal.addEventListener('abort', () => rej(new Error('aborted')), { once: true });
+          });
+        }(),
+      idleTimeoutS: 0.05,
+    };
+    await runChat(conn, { ...baseFrame, timeout_s: 60 }, deps);
+    const fail = frames.find((f) => f.type === 'chat_fail');
+    expect(fail).toMatchObject({ chat_id: 7, message_id: 42, reason: 'timeout' });
+    expect(String(fail?.detail)).toContain('活性熔断');
+    expect(String(fail?.detail)).toContain('可重发消息重试');
+  });
+
+  it('回合内 tool_use → chat_tool_activity 帧（工具名+target 摘要）；节流窗口内只留最新（补发）', async () => {
+    const { frames, conn } = collector();
+    const deps: ChatRunnerDeps = {
+      query: async function* (): AsyncGenerator<unknown> {
+        yield initMsg;
+        yield toolUseMsg('Read', 'cat a.ts'); // t=0 立即发
+        await new Promise((r) => setTimeout(r, 10));
+        yield toolUseMsg('Grep', 'grep TODO'); // t≈10 落窗口 → pending
+        await new Promise((r) => setTimeout(r, 10));
+        yield toolUseMsg('Glob', 'glob src'); // t≈20 覆盖 pending（最新态）
+        await new Promise((r) => setTimeout(r, 60)); // t≈80 > 排程点 t=50：补发 Glob 后才收尾
+        yield textMsg('答');
+        yield resultMsg();
+      },
+      activityIntervalMs: 50,
+    };
+    await runChat(conn, { ...baseFrame, timeout_s: 60 }, deps);
+    const activity = frames.filter((f) => f.type === 'chat_tool_activity') as Array<Record<string, unknown>>;
+    // 首条立即发 + 节流窗口内三次合并为「最新态」补发一条
+    expect(activity).toHaveLength(2);
+    expect(activity[0]).toMatchObject({ chat_id: 7, message_id: 42, tool: 'Read', summary: 'cat a.ts' });
+    expect(activity[1]).toMatchObject({ tool: 'Glob' }); // 补发的是最新一次调用（非窗口内首条）
+    // 活动帧之外仍有最终 reply
+    expect(frames.find((f) => f.type === 'chat_reply')).toBeTruthy();
+  });
+
+  it('节流窗口过后新调用立即发帧（≥interval 间隔推进）；空工具名不发', async () => {
+    const { frames, conn } = collector();
+    const deps: ChatRunnerDeps = {
+      query: async function* (): AsyncGenerator<unknown> {
+        yield initMsg;
+        yield toolUseMsg('Read', 'cat a.ts');
+        await new Promise((r) => setTimeout(r, 70));
+        yield toolUseMsg('Grep', 'grep TODO');
+        yield { type: 'assistant', message: { content: [{ type: 'tool_use', name: '', input: {}, id: 'tu-x' }] } };
+        yield textMsg('答');
+        yield resultMsg();
+      },
+      activityIntervalMs: 50,
+    };
+    await runChat(conn, { ...baseFrame, timeout_s: 60 }, deps);
+    const activity = frames.filter((f) => f.type === 'chat_tool_activity') as Array<Record<string, unknown>>;
+    expect(activity).toHaveLength(2);
+    expect(activity[1]).toMatchObject({ tool: 'Grep', summary: 'grep TODO' });
+  });
+
+  it('回合结束（reply）后不再发活动帧（pending 补发帧随定态丢弃）', async () => {
+    const { frames, conn } = collector();
+    const deps: ChatRunnerDeps = {
+      query: async function* (): AsyncGenerator<unknown> {
+        yield initMsg;
+        yield toolUseMsg('Read', 'cat a.ts');
+        yield textMsg('答');
+        yield resultMsg(); // reply 定态
+      },
+      activityIntervalMs: 30,
+    };
+    await runChat(conn, { ...baseFrame, timeout_s: 60 }, deps);
+    const replyIdx = frames.findIndex((f) => f.type === 'chat_reply');
+    const after = frames.slice(replyIdx + 1).filter((f) => f.type === 'chat_tool_activity');
+    expect(after).toHaveLength(0);
+  });
+});

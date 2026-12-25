@@ -32,6 +32,8 @@ export interface AppOptions {
   corsOrigins?: string[];
   gateway?: GatewayOptions;
   dataDir?: string;
+  /** waiting_confirm 等待提醒阈值毫秒（T-102；缺省 24h，env HUB_WAITING_REMIND_S 秒）——透传 gateway */
+  waitingRemindMs?: number;
   logger?: FastifyBaseLogger | false;
 }
 
@@ -68,7 +70,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   });
 
   await app.register(authRoutes);
-  await app.register((instance) => wsGateway(instance, opts.gateway ?? {}));
+  await app.register((instance) => wsGateway(instance, { waitingRemindMs: opts.waitingRemindMs, ...(opts.gateway ?? {}) }));
   await app.register(restRoutes);
   await app.register(chatRoutes);
   await app.register(installRoutes);

@@ -94,7 +94,10 @@ export function buildConfig({ hub, token, projectId, workdir, claudeSettings = '
     allowed_workdirs: [dirname(workdir)],
     max_concurrency: 1,
     permission_mode: permissionMode || 'bypass',
-    task_timeout_s: 3600,
+    // T-102 双轨超时：墙钟=绝对兜底上限（6h，防活性流永不终止）；活性熔断=持续静默 600s
+    // 才判卡死（活跃推进永不误杀，长静默 bash 的 stream_event 同样计活）
+    task_timeout_s: 21600,
+    idle_timeout_s: 600,
   };
   if (claudeSettings) cfg.claude_settings_file = claudeSettings;
   if (claudeSettingsManaged) cfg.claude_settings_managed = true;

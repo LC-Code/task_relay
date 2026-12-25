@@ -370,6 +370,39 @@
   留痕行不含提醒、5 处既有精确相等断言同步更新；hub 582 全绿 coverage 94%+，全仓 799
   绿；一次性 hub E2E（真 hub 进程+WS 协议假 agent，~/taskrelay-verify/e2e-language.mjs）
   25 断言全过：任务线程/聊天首轮/续轮/注入四路径 prompt 实收验证。
+
+## 超时双轨：活性熔断 + 墙钟兜底 + 活性可视化（2026-12-26；T-102 交付）
+- [x] shared 先行：FAIL_REASONS +`idle_timeout`（与 timeout 墙钟语义分离）；agent config 新增
+  `idle_timeout_s`（缺省 600s，安装器 task_timeout_s 3600→21600 同步放大）；新增上行帧
+  `chat_tool_activity{chat_id,message_id,tool,summary}`；CHAT_MESSAGE_KINDS +`tool_activity`
+  （chat.event 合成行专用，永不落库）；ChatMessage DTO +`tool` 列（持久化行恒 null）；常量
+  WALL_CLOCK_FALLBACK_S=6h / CHAT_TOOL_ACTIVITY_MIN_INTERVAL_MS=10s / WAITING_REMIND_DEFAULT_S=24h /
+  WAITING_REMIND_MARKER（【等待确认提醒】前缀，每轮去重识别用）；第三方对齐测试随协议演进同步
+  （T-79 乙先例）。
+- [x] agent 双轨（runner/chat-runner 同构）：for-await 循环任一入站 SDK 消息（文本/tool_use/
+  tool_result/stream_event）刷新 lastInboundAt——持续静默超 idle_timeout_s → abort +
+  fail{idle_timeout}（聊天通道 chat_fail{timeout}，detail 标明活性熔断；假流测试镜像真 SDK
+  abort 抛错语义）；timeout_s 降级为墙钟绝对兜底（不随活性刷新，防空转死循环），缺省
+  WALL_CLOCK_FALLBACK_S；两轨先熔断者 clearTimeout 对方；question/reply 即 run 定态收尾清两轨
+  （waiting_confirm 无计时器——人类思考时间不入预算，结构性保证）。chat-runner 回合内
+  chat_tool_activity 帧 ≥10s 节流「最新态」（窗口内多次调用合并，到点补发最新一条）。
+- [x] hub：gateway `chat_tool_activity` case——校验会话归属/active + 回合 pending 后合成
+  chat.event 行（kind=tool_activity、id=-(回合 message_id)、tool 列）转发属主，不落库，
+  迟到/越权帧 debug 丢弃；`sweepWaitingConfirmReminders` 搭载看门狗 tick（缺省 15s）——
+  waiting_confirm 停留超阈值（HUB_WAITING_REMIND_S 秒，缺省 24h；HUB_WATCHDOG_S 可调周期）
+  → WAITING_REMIND_MARKER 前缀 task_progress 提醒进绑定 active 会话 + chat.event 下行；
+  每轮 waiting 恰好一条（本轮 question 之后已有提醒行则跳过，时间戳 UTC 显式解析——
+  SQLite datetime('now') 空格式被 Date.parse 当本地时区的 +8h 偏差实测修正）；只提醒不熔断。
+- [x] web：ToolActivityBar 抽独立组件（任务/对话两线程共用，head/testid 参数化）；
+  AgentChatPanel 拦截 chat.event kind=tool_activity 合成行（不进消息流、不触发校准）→
+  「Agent 正在思考」气泡下渲染实时活动条（回合结束 pending 消失即清除；新回合重置；
+  上限 50 行）；样式复用任务线程面板（.chat-msg 宽度自适应覆盖）。
+- [x] 测试：agent runner/chat-runner 双轨用例（静默熔断/活性心跳防误杀/假计时器墙钟 6h
+  兜底/活动节流最新态/定态丢弃补发）+ hub waiting-remind.test.ts（校验链/恰好一条/多轮
+  重提醒/未绑定归档跳过/合成行不落库）+ web 活动条三态（渲染/清除/回合切换重置）；
+  全仓 2074 绿，覆盖率 lines 94-96%；一次性 hub E2E（~/taskrelay-verify/e2e-idle-timeout.mjs）
+  17 断言全过（活动帧转发/负数合成 id/定态迟到帧丢弃/提醒恰好一条/回答后不再提醒/
+  fail{idle_timeout} 落 failed）；可视化验收 2 图（思考中活动条 3 行 + 等待提醒卡片）。
 ## 里程碑验收
 - M1（P0-P1）：Hub 启动；主表/对账全分支/守卫/IDOR(body 引用)/审计/DST 测试全绿
 - M2（P2）：真机 Agent 跑通 SDK 任务（ASK 答复恢复/abort 取消/sandbox 硬门/洁净检查/降级切换）

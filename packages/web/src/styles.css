@@ -3335,6 +3335,13 @@ button.tree-group-label:hover {
   text-overflow: ellipsis;
 }
 
+/* 对话线程「思考中 · 工具活动」条（T-102）：复用任务线程面板组件，收进聊天气泡列宽
+   （.chat-msg 本身 92% 上限，活动条不再用自身的 960px 大宽度） */
+.chat-msg .tool-activity {
+  max-width: 100%;
+  align-self: stretch;
+}
+
 /* 右栏「文件改动」卡（T-79）：执行中实时 Changes（甲=事件时间线 / 乙=PR 式 diff） */
 .changes-panel h3 {
   display: flex;

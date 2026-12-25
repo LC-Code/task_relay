@@ -109,11 +109,12 @@ describe('推送事件名与帧原因枚举', () => {
     }
     expect(FAIL_REASONS).toContain('budget_exceeded');
     expect(FAIL_REASONS).not.toContain('budget'); // 文档 §6 列举以"…"结尾属示例性；分歧记录报告
-    // 实现全集钉住（漂移锁）：
+    // 实现全集钉住（漂移锁；T-102 +idle_timeout 活性熔断，经需求方批准）：
     expect([...FAIL_REASONS]).toEqual([
       'workdir_not_allowed',
       'workdir_dirty',
       'timeout',
+      'idle_timeout',
       'budget_exceeded',
       'resume_not_found',
       'split_failed',

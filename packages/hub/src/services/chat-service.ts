@@ -16,6 +16,7 @@ import {
   CHAT_SUMMARY_TRANSCRIPT_MSG_MAX,
   CHAT_TIMEOUT_S,
   TASK_INJECT_PENDING_MAX,
+  WAITING_REMIND_MARKER,
   TEXT_MAX,
   isTerminal,
   type ChatImageAttachment,
@@ -189,6 +190,7 @@ export function toChatMessageDTO(row: ChatMessageRow): ChatMessageDTO {
     milestone: (row.milestone as ChatMessageDTO['milestone']) ?? null,
     inject_state: (row.inject_state as ChatMessageDTO['inject_state']) ?? null,
     verdict: parseVerdictJson(row.verdict_json),
+    tool: null, // 持久化行恒 null（tool 仅 chat.event 下行的 tool_activity 合成行携带，T-102）
     created_at: row.created_at,
   };
 }
@@ -1001,7 +1003,8 @@ export function handleChatFail(
 /* ---------- 任务进度进伴随会话（T-γ：chat_progress 帧 → task_progress 消息） ---------- */
 
 /**
- * 落一条任务进度消息（hub 固定事件用：started/complete/failed/cancelled 终态收尾模板）。
+ * 落一条任务进度消息（hub 固定事件用：started/complete/failed/cancelled 终态收尾模板；
+ * milestone=null = 无固定里程碑的系统下行行，T-102 等待确认提醒等 Hub 自发进度用）。
  * 纯下行：kind=task_progress + role=system + status=replied（不占回合、不入 hasActivePendingTurn /
  * chatTurnGuard 的 pending 判定）；配额不在此检查（hub 固定事件为状态机驱动，无滥用向量；
  * agent 上报配额在 handleChatProgress）。会话非 active（已归档/弃置）→ 跳过返回 null。
@@ -1010,7 +1013,7 @@ export function handleChatFail(
 export function recordTaskProgress(
   db: Database.Database,
   task: { public_id: string; user_id: number; chat_session_id: number | null },
-  milestone: ChatMilestone,
+  milestone: ChatMilestone | null,
   content: string,
 ): ChatMessageRow | null {
   if (task.chat_session_id === null) return null;
@@ -1023,6 +1026,113 @@ export function recordTaskProgress(
     .run(session.id, content, milestone);
   db.prepare("UPDATE chat_sessions SET updated_at = datetime('now') WHERE id = ?").run(session.id);
   return db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(Number(info.lastInsertRowid)) as ChatMessageRow;
+}
+
+/* ---------- 对话线程工具活动转发 + waiting_confirm 等待提醒（T-102 超时双轨 · Hub 侧） ---------- */
+
+/**
+ * chat_tool_activity 帧（Agent→Hub，对话线程回合内工具活动快照）校验与合成转发载荷：
+ * 校验链——会话归属本 agent 且 active（not_found）→ 回合行存在且仍 pending（stale：
+ * 已回复/失败/迟到的活动帧不转发，防回合结束后前端已被清除的状态被重新拉起）。
+ * **不落库**（REST 响应不含 kind=tool_activity）：返回 chat.event 合成行——id=-(回合
+ * message_id) 负数合成 id（与真实行 id≥1 永不冲突，前端据此反解回合）、tool 携工具名、
+ * content 携单行摘要；gateway 据此推 chat.event 给会话属主。
+ */
+export function handleChatToolActivity(
+  db: Database.Database,
+  frame: { chat_id: number; message_id: number; tool: string; summary: string },
+  agentUserId: number,
+  agentProjectId: number,
+): { ok: true; sessionId: number; message: ChatMessageDTO } | { ok: false; code: string } {
+  const session = db.prepare('SELECT * FROM chat_sessions WHERE id = ?').get(frame.chat_id) as ChatSessionRow | undefined;
+  if (!session || session.user_id !== agentUserId || session.project_id !== agentProjectId || session.status !== 'active') {
+    return { ok: false, code: 'not_found' };
+  }
+  const turn = db
+    .prepare('SELECT id, status FROM chat_messages WHERE id = ? AND chat_session_id = ?')
+    .get(frame.message_id, session.id) as { id: number; status: string } | undefined;
+  if (!turn || turn.status !== 'pending') return { ok: false, code: 'stale' };
+  const message: ChatMessageDTO = {
+    id: -frame.message_id,
+    role: 'system',
+    kind: 'tool_activity',
+    content: frame.summary,
+    status: 'replied',
+    error: null,
+    attachments: [],
+    milestone: null,
+    inject_state: null,
+    verdict: null,
+    tool: frame.tool,
+    created_at: new Date().toISOString(),
+  };
+  return { ok: true, sessionId: session.id, message };
+}
+
+/** 等待提醒扫描行形状（tasks + 本轮 question 时刻） */
+interface WaitingScanRow {
+  id: number;
+  user_id: number;
+  public_id: string;
+  title: string;
+  chat_session_id: number;
+}
+
+export interface WaitingReminderHit {
+  userId: number;
+  taskPublicId: string;
+  chatSessionId: number;
+  row: ChatMessageRow;
+}
+
+/** SQLite datetime('now') 为 UTC 空格式时间戳（YYYY-MM-DD HH:MM:SS）；Date.parse 无 TZ 视作
+ *  本地时区 → 差出 TZ 偏移（实测 CST +8h：3h 前的 question 被算成 11h）。空格式显式按 UTC
+ *  解析；ISO（T 分隔/带 Z）直通 Date.parse。 */
+function sqlUtcMs(s: string): number {
+  return Date.parse(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s) ? `${s.replace(' ', 'T')}Z` : s);
+}
+
+/**
+ * waiting_confirm 等待提醒扫描（T-102，搭载 gateway 看门狗 tick 周期调用）：
+ * 对每个「绑定 active 会话且停留 waiting_confirm」的任务取**本轮**（最近一条）question 消息，
+ * 停留超 thresholdMs 且本轮尚未提醒过（本轮 question 之后无 WAITING_REMIND_MARKER 前缀的
+ * task_progress 行）→ 经 recordTaskProgress 落一条系统提醒并返回命中（gateway 推 chat.event）。
+ * 只提醒不熔断：任务状态不变、无自动取消；每轮 waiting 恰好一条（回答后 status 离开
+ * waiting_confirm 不再扫到；再次 question 进入新一轮 → 时间戳晚于旧提醒 → 再提醒一次）。
+ * 未绑定会话/会话已归档（converted/closed）的任务自然跳过（recordTaskProgress 返回 null 不入命中）。
+ */
+export function sweepWaitingConfirmReminders(db: Database.Database, opts: { thresholdMs: number; now: number }): WaitingReminderHit[] {
+  const tasks = db
+    .prepare("SELECT id, user_id, public_id, title, chat_session_id FROM tasks WHERE status = 'waiting_confirm' AND chat_session_id IS NOT NULL")
+    .all() as WaitingScanRow[];
+  const hits: WaitingReminderHit[] = [];
+  for (const task of tasks) {
+    const question = db
+      .prepare("SELECT created_at FROM messages WHERE task_id = ? AND kind = 'question' ORDER BY id DESC LIMIT 1")
+      .get(task.id) as { created_at: string } | undefined;
+    if (!question) continue; // 无 question 的 waiting_confirm（理论不可达，防御跳过）
+    const askedMs = sqlUtcMs(question.created_at);
+    if (!Number.isFinite(askedMs) || opts.now - askedMs < opts.thresholdMs) continue;
+    const lastRemind = db
+      .prepare(
+        "SELECT created_at FROM chat_messages WHERE chat_session_id = ? AND kind = 'task_progress' AND content LIKE ? || '%' ORDER BY id DESC LIMIT 1",
+      )
+      .get(task.chat_session_id, WAITING_REMIND_MARKER) as { created_at: string } | undefined;
+    if (lastRemind) {
+      const remindedMs = sqlUtcMs(lastRemind.created_at);
+      if (Number.isFinite(remindedMs) && remindedMs >= askedMs) continue; // 本轮已提醒过
+    }
+    const waitedHours = Math.max(1, Math.round((opts.now - askedMs) / 3600_000));
+    const title = task.title.length > 60 ? `${task.title.slice(0, 59)}…` : task.title;
+    const row = recordTaskProgress(
+      db,
+      { public_id: task.public_id, user_id: task.user_id, chat_session_id: task.chat_session_id },
+      null,
+      `${WAITING_REMIND_MARKER}任务 ${task.public_id}「${title}」已等待你的确认 ${waitedHours} 小时——到任务详情页选择选项或答复即可继续执行；任务会一直等待，不会自动取消。`,
+    );
+    if (row) hits.push({ userId: task.user_id, taskPublicId: task.public_id, chatSessionId: task.chat_session_id, row });
+  }
+  return hits;
 }
 
 /**

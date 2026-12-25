@@ -196,6 +196,7 @@ describe('A4 命名统一与帧形状（client-connection §6 / L2；architectur
         'workdir_not_allowed',
         'workdir_dirty',
         'timeout',
+        'idle_timeout',
         'budget_exceeded',
         'resume_not_found',
         'split_failed',

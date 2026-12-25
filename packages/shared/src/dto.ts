@@ -267,7 +267,9 @@ export const ChatSessionSchema = z
  *  attachments = 用户随消息上传的图片元数据，无图为空数组。
  *  milestone = 任务进度里程碑标识（T-γ：仅 kind=task_progress 行携带，其余恒 null）。
  *  inject_state / verdict = 执行中指令注入生命周期与判定产物（T-δ：仅伴随会话绑定
- *  非终态任务期间的用户消息行携带，其余恒 null） */
+ *  非终态任务期间的用户消息行携带，其余恒 null）。
+ *  tool = 工具名（T-102：仅 chat.event 下行的回合内工具活动合成行 kind=tool_activity 携带，
+ *  content 携单行摘要、id=-(回合 message_id)；持久化行恒 null——该 kind 永不落库） */
 export const ChatMessageSchema = z
   .object({
     id: z.number().int(),
@@ -280,6 +282,7 @@ export const ChatMessageSchema = z
     milestone: z.enum(CHAT_MILESTONES).nullable(),
     inject_state: z.enum(CHAT_INJECT_STATES).nullable(),
     verdict: ChatInjectVerdictSchema.nullable(),
+    tool: z.string().min(1).max(200).nullable().default(null),
     created_at: z.string(),
   })
   .strict();

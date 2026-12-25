@@ -200,3 +200,68 @@ describe('AgentChatPanel × chat.event 注入状态（T-δ）', () => {
     expect(screen.queryByTestId('chat-inject-card-4')).toBeNull();
   });
 });
+
+/* ---------- 回合内工具活动条（T-102）：chat_tool_activity 经 chat.event 合成行下发 ---------- */
+
+describe('AgentChatPanel × 回合内工具活动（T-102）', () => {
+  const activity = (turnMessageId: number, tool: string, summary: string): Record<string, unknown> =>
+    chatEvent(1, {
+      id: -turnMessageId,
+      role: 'system',
+      kind: 'tool_activity',
+      content: summary,
+      status: 'replied',
+      error: null,
+      attachments: [],
+      milestone: null,
+      inject_state: null,
+      verdict: null,
+      tool,
+      created_at: '2026-12-26 08:00:00',
+    } as ChatMessage);
+
+  it('pending 回合收到 tool_activity 帧 → 「思考中」气泡下渲染活动条（不入消息流）', async () => {
+    const state: State = { messages: [msg({ id: 5, role: 'user', content: '帮我看看', status: 'pending' })] };
+    setup(state, { pollIntervalMs: 600_000 });
+    const sock = await openSocket();
+    await waitFor(() => expect(screen.getByTestId('chat-pending')).toBeInTheDocument());
+    sock.simulateMessage(activity(5, 'Read', 'src/a.ts'));
+    sock.simulateMessage(activity(5, 'Grep', 'grep TODO'));
+    const bar = await waitFor(() => screen.getByTestId('chat-tool-activity'));
+    expect(bar).toHaveTextContent('思考中 · 工具活动');
+    expect(screen.getByTestId('chat-tool-row-0')).toHaveTextContent('Read');
+    expect(screen.getByTestId('chat-tool-row-0')).toHaveTextContent('src/a.ts');
+    expect(screen.getByTestId('chat-tool-row-1')).toHaveTextContent('Grep');
+    // 不入消息流：无新增气泡（仅原 pending 用户消息）
+    expect(screen.queryByTestId('chat-msg-agent')).toBeNull();
+  });
+
+  it('回合结束（pending→replied 帧推进）→ 活动条消失（回合内临时态、不落库）', async () => {
+    const state: State = { messages: [msg({ id: 5, role: 'user', content: '帮我看看', status: 'pending' })] };
+    setup(state, { pollIntervalMs: 600_000 });
+    const sock = await openSocket();
+    sock.simulateMessage(activity(5, 'Read', 'src/a.ts'));
+    await waitFor(() => expect(screen.getByTestId('chat-tool-activity')).toBeInTheDocument());
+    // Hub 时序：chat_reply 落库 → 推同 id 用户行（status=replied）→ 前端回合结束清活动条
+    const settled = msg({ id: 5, role: 'user', content: '帮我看看', status: 'replied' });
+    state.messages = [settled, msg({ id: 6, role: 'agent', content: '答' })];
+    sock.simulateMessage(chatEvent(1, settled));
+    await waitFor(() => expect(screen.queryByTestId('chat-tool-activity')).toBeNull());
+    expect(screen.getByTestId('chat-msg-agent')).toHaveTextContent('答');
+  });
+
+  it('新回合（不同 message_id）活动行重置；他回合帧不串线', async () => {
+    const state: State = { messages: [msg({ id: 5, role: 'user', content: '第一问', status: 'pending' })] };
+    setup(state, { pollIntervalMs: 600_000 });
+    const sock = await openSocket();
+    sock.simulateMessage(activity(5, 'Read', '第一回合读文件'));
+    await waitFor(() => expect(screen.getByTestId('chat-tool-row-0')).toHaveTextContent('第一回合读文件'));
+    // 回合 5 结束 → 新回合 9 pending（用户再发一问）
+    state.messages = [msg({ id: 5, role: 'user', content: '第一问', status: 'replied' }), msg({ id: 9, role: 'user', content: '第二问', status: 'pending' })];
+    sock.simulateMessage(chatEvent(1, msg({ id: 5, role: 'user', content: '第一问', status: 'replied' })));
+    sock.simulateMessage(chatEvent(1, msg({ id: 9, role: 'user', content: '第二问', status: 'pending' })));
+    sock.simulateMessage(activity(9, 'Glob', '第二回合列文件'));
+    await waitFor(() => expect(screen.getByTestId('chat-tool-row-0')).toHaveTextContent('第二回合列文件'));
+    expect(screen.getAllByTestId(/^chat-tool-row-/)).toHaveLength(1); // 旧回合行已随清除重置
+  });
+});

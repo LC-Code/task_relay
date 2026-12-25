@@ -2,7 +2,15 @@ import type { FastifyInstance } from 'fastify';
 import websocket from '@fastify/websocket';
 import type { WebSocket } from 'ws';
 import type Database from 'better-sqlite3';
-import { AGENT_UP_FRAME, CLOSE_CODES, HelloSchema, parseDiffFileMeta, PERMISSION_MODES, type TaskStatus } from '@taskrelay/shared';
+import {
+  AGENT_UP_FRAME,
+  CLOSE_CODES,
+  HelloSchema,
+  parseDiffFileMeta,
+  PERMISSION_MODES,
+  WAITING_REMIND_DEFAULT_S,
+  type TaskStatus,
+} from '@taskrelay/shared';
 import type { ChatMessageRow } from '../db/types.js';
 import {
   appendTaskEvent,
@@ -57,6 +65,9 @@ export interface GatewayOptions {
   assignGraceMs?: number;
   /** assigned 僵尸自动回队重派上限（缺省 ZOMBIE_REQUEUE_MAX=2，超限 → failed 浮出人工；§6.2） */
   zombieRequeueMax?: number;
+  /** waiting_confirm 等待提醒阈值毫秒（T-102，缺省 WAITING_REMIND_DEFAULT_S=24h；env HUB_WAITING_REMIND_S）：
+   *  停留超阈值 → 绑定会话推一条「任务还在等你确认」系统提醒（只提醒不熔断，每轮 waiting 一次） */
+  waitingRemindMs?: number;
 }
 
 interface Conn {
@@ -602,6 +613,20 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
         });
         return;
       }
+      /* ---------- 对话线程工具活动转发（T-102）：chat_tool_activity = 回合内最近一次工具调用
+         *  （工具名+单行摘要，≥10s 节流「最新态」）。服务层校验会话归属/active + 回合 pending 后
+         *  合成 chat.event 行（kind=tool_activity、id=-(回合 message_id)、tool 列）转发会话属主
+         *  ——**不落库**（REST 不含该 kind，web「思考中」气泡下活动条回合结束清除）；
+         *  拒绝帧 debug 日志（best-effort 可视化通道，无关任务状态） ---------- */
+      case 'chat_tool_activity': {
+        const res = chatService.handleChatToolActivity(db, frame as never, agent.user_id, agent.project_id);
+        if (!res.ok) {
+          app.log.debug({ frame, code: res.code }, 'chat_tool_activity dropped');
+          return;
+        }
+        wsHub.pushUser(agent.user_id, { type: 'chat.event', session_id: res.sessionId, message: res.message });
+        return;
+      }
       /* ---------- 注入状态回执（T-δ）：task_inject_ack = Agent 写入 stdin/持有/丢弃回执。
          * 状态迁移在服务层（只前进不后退；queued 回执无迁移）；归属校验在服务层（任务归属
          * agent + 消息属绑定会话）。行经 chat.event 推会话属主——徽章即时收敛（待注入→已注入/已丢弃） ---------- */
@@ -791,9 +816,24 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
       }
     }
   }, 60_000);
+  /**
+   * waiting_confirm 等待提醒周期扫描（T-102，与看门狗/僵尸扫描同 tick）：停留超阈值
+   * （缺省 24h，waitingRemindMs）的任务 → 绑定会话推一条「任务还在等你确认」系统提醒。
+   * 只提醒不熔断（状态机不动、不自动取消）；每轮 waiting 恰好一条（本轮 question 之后
+   * 已有提醒行则跳过，判定在服务层）；命中行经 chat.event 实时下行会话属主。
+   */
+  const sweepWaitingReminders = (): void => {
+    const hits = chatService.sweepWaitingConfirmReminders(db, { thresholdMs: opts.waitingRemindMs ?? WAITING_REMIND_DEFAULT_S * 1000, now: Date.now() });
+    for (const hit of hits) {
+      wsHub.pushUser(hit.userId, { type: 'chat.event', session_id: hit.chatSessionId, message: chatService.toChatMessageDTO(hit.row) });
+      app.log.info({ publicId: hit.taskPublicId, chatId: hit.chatSessionId }, 'waiting_confirm reminder pushed to bound session');
+    }
+  };
+
   const timer = setInterval(() => {
     scanWatchdog(db, Date.now(), wsHub.pushUser, offlineSince);
     sweepAssignedZombies(); // assigned 僵尸周期扫描（与看门狗同 tick；不依赖 agent 重连）
+    sweepWaitingReminders(); // T-102 waiting_confirm 等待提醒（同 tick；只提醒不熔断）
   }, opts.watchdogIntervalMs ?? 15_000);
   app.addHook('onClose', () => {
     clearInterval(timer);
