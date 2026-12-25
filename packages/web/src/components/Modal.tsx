@@ -11,6 +11,8 @@ export interface ModalProps {
   dismissOnBackdrop?: boolean;
   /** 侧栏面板（需求沟通聊天等）：提供时主面板与侧栏并排（窄屏经 CSS 纵排） */
   aside?: ReactNode;
+  /** 宽幅面板（T-89 diff 大视图）：放宽 max-width 展示宽 diff */
+  wide?: boolean;
 }
 
 /**
@@ -18,9 +20,9 @@ export interface ModalProps {
  * 门控到 document.body（T-42）：挂载点可能处于层叠上下文（如 position:sticky 的侧栏），
  * 内联渲染时模态会被 DOM 更后的主内容（看板便签等）盖住。
  */
-export function Modal({ testId, title, onClose, children, dismissOnBackdrop = false, aside }: ModalProps): ReactElement {
+export function Modal({ testId, title, onClose, children, dismissOnBackdrop = false, aside, wide = false }: ModalProps): ReactElement {
   const panel = (
-    <div className="modal-panel">
+    <div className={wide ? 'modal-panel modal-panel-wide' : 'modal-panel'}>
       <div className="modal-header">
         <h3>{title}</h3>
         {onClose ? (

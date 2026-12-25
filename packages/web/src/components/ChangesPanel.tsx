@@ -2,6 +2,7 @@ import { isTerminal } from '@taskrelay/shared';
 import { type ReactElement } from 'react';
 import { formatChatTime } from '../format';
 import { parseDiffFiles } from './DiffCommitsPanel';
+import { DiffFileAccordion } from './DiffView';
 import { changedFilesOf } from './progress';
 import type { Task } from '../api/types';
 import type { NormalizedTaskEvent } from '../ws/useTaskEvents';
@@ -57,16 +58,7 @@ export function ChangesPanel({ task, events, liveDiff = null }: ChangesPanelProp
           ) : null}
           <ul className="changes-files" data-testid="changes-files">
             {prFiles.map((f, i) => (
-              <li key={`${f.path}-${i}`} data-testid={`changes-file-${i}`}>
-                <details>
-                  <summary>
-                    <code>{f.path}</code>
-                    <span className="diff-stat diff-add">+{f.additions}</span>
-                    <span className="diff-stat diff-del">-{f.deletions}</span>
-                  </summary>
-                  <pre data-testid={`changes-diff-${i}`}>{f.chunk}</pre>
-                </details>
-              </li>
+              <DiffFileAccordion key={`${f.path}-${i}`} file={f} ids={{ item: `changes-file-${i}`, diff: `changes-diff-${i}` }} />
             ))}
           </ul>
         </>

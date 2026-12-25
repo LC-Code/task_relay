@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { DiffCommitsPanel, parseDiffFiles } from '../../src/components/DiffCommitsPanel';
 import { task } from '../helpers/fixtures';
 
@@ -59,6 +60,17 @@ describe('DiffCommitsPanel', () => {
     render(<DiffCommitsPanel task={task({ diff_snapshot: '+evil()' })} />);
     expect(screen.queryByTestId('changed-files')).toBeNull();
     expect(screen.getByTestId('diff-content')).toHaveTextContent('+evil()');
+  });
+
+  it('展开按钮弹窗大视图：完整高亮 diff + Esc 关闭（T-89）', async () => {
+    const user = userEvent.setup();
+    render(<DiffCommitsPanel task={task({ diff_snapshot: TWO_FILE_DIFF })} />);
+    await user.click(screen.getByTestId('changed-file-0-expand'));
+    const modal = screen.getByTestId('diff-modal');
+    expect(modal).toHaveTextContent('src/a.ts'); // 弹窗标题 = 文件路径
+    expect(screen.getByTestId('diff-modal-body').querySelector('.diff-row-add')).toHaveTextContent('new1');
+    await user.keyboard('{Escape}');
+    expect(screen.queryByTestId('diff-modal')).toBeNull();
   });
 
   it('commits 列表保持原有 testid', () => {

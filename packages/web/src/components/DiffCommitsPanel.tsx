@@ -1,14 +1,11 @@
 import type { ReactElement } from 'react';
 import { parseJsonSafe } from '../format';
+import { DiffFileAccordion } from './DiffView';
 import type { Task } from '../api/types';
 
-/** 单文件变更统计（unified diff 切片） */
-export interface DiffFileInfo {
-  path: string;
-  additions: number;
-  deletions: number;
-  chunk: string;
-}
+import type { DiffFileInfo } from '../diff';
+
+export type { DiffFileInfo };
 
 /** 按 `diff --git` 行边界切分 unified diff；无头 → 空列表（不猜测文件归属） */
 export function parseDiffFiles(diff: string): DiffFileInfo[] {
@@ -42,16 +39,7 @@ export function DiffCommitsPanel({ task }: { task: Task }): ReactElement {
           <h4>修改文件</h4>
           <ul>
             {files.map((f, i) => (
-              <li key={`${f.path}-${i}`} data-testid={`changed-file-${i}`}>
-                <details>
-                  <summary>
-                    <code>{f.path}</code>
-                    <span className="diff-stat diff-add">+{f.additions}</span>
-                    <span className="diff-stat diff-del">-{f.deletions}</span>
-                  </summary>
-                  <pre data-testid={`diff-file-${i}`}>{f.chunk}</pre>
-                </details>
-              </li>
+              <DiffFileAccordion key={`${f.path}-${i}`} file={f} ids={{ item: `changed-file-${i}`, diff: `diff-file-${i}` }} />
             ))}
           </ul>
         </div>

@@ -103,8 +103,11 @@ describe('ChangesPanel', () => {
     expect(within(files[0]).getByText('-1')).toBeInTheDocument();
     // 事件时间线形态被 PR 式取代（无「次改动」计数）
     expect(within(panel).queryByText(/次改动/)).toBeNull();
-    await user.click(files[0].querySelector('summary') as HTMLElement);
-    expect(within(files[0]).getByTestId('changes-diff-0').textContent).toContain('+added');
+    await user.click(within(files[0]).getByTestId('changes-file-0-toggle'));
+    const diff = within(files[0]).getByTestId('changes-diff-0');
+    expect(diff.querySelector('.diff-row-add')).toHaveTextContent('added');
+    expect(diff.querySelector('.diff-row-del')).toHaveTextContent('removed');
+    expect(diff.querySelectorAll('.diff-row-hunk')).toHaveLength(1);
   });
 
   it('乙阶段：live diff 为空串 → 回落甲阶段事件时间线', () => {
