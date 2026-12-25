@@ -1,5 +1,6 @@
 import { INLINE_PREVIEW_MIMES, isAcceptanceSvgFilename, SVG_MIME } from '@taskrelay/shared';
 import { Icon } from './Icon';
+import { svgFenceDataUri } from './Markdown';
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactElement } from 'react';
 import { LIGHTBOX_MAX_SCALE, useLightboxView, useLightboxWheel } from '../hooks/useLightboxView';
 import type { ApiClient } from '../api/client';
@@ -31,19 +32,33 @@ export function isInlineArtifact(a: Artifact): boolean {
   return (INLINE_PREVIEW_MIMES as readonly string[]).includes(a.mime_type);
 }
 
+/**
+ * 画廊可预览产物 = inline 白名单位图 + SVG 附件（T-82）：SVG 走「取文本 → sanitizeSvgDocument
+ * 净化 → data-URI <img>」管线（安全静态模式：脚本不执行、DOM 零 <svg> 节点，与聊天 ```svg
+ * 围栏同源净化，复用 Markdown.svgFenceDataUri）；净化失败（非 <svg> 根 / 含 <script> / 超长）
+ * 回落 attachment 下载态。仅画廊内部使用——位图分区判定（TaskDetailPage）与对话图预览
+ * （TaskConversation）不受影响。
+ */
+function isGalleryPreviewArtifact(a: Artifact): boolean {
+  return isInlineArtifact(a) || a.mime_type === SVG_MIME;
+}
+
 /** 验收样例附件（需求沟通 ```svg final 定稿线框转存）：hub 转存文件名约定识别
- *  （final-<消息id>.svg + mime=svg；shared svg.ts 单一事实源）。svg 仍在内联白名单外
- *  （attachment 下载、不 <img> 渲染——PRD F5/H4），仅加徽章区分验收基线。 */
+ *  （final-<消息id>.svg + mime=svg；shared svg.ts 单一事实源）。卡片与灯箱均加徽章
+ *  标记验收基线；预览与其他 svg 同管线（净化 → data-URI）。 */
 export function isAcceptanceSvgArtifact(a: Artifact): boolean {
   return a.mime_type === SVG_MIME && isAcceptanceSvgFilename(a.filename);
 }
 
 /**
- * 产物画廊（附件/效果图共用）：inline 白名单 mime（shared INLINE_PREVIEW_MIMES）→ 缩略图+灯箱；
- * 其余一律 attachment 下载（security H4）。下载端点需 Authorization 头 → blob 取回再 objectURL。
+ * 产物画廊（附件/效果图共用）：inline 白名单位图（shared INLINE_PREVIEW_MIMES）→ blob
+ * objectURL 缩略图+灯箱；SVG 附件（T-82）→ 净化后 data-URI 缩略图+灯箱（净化失败回落
+ * attachment 下载）。下载端点需 Authorization 头 → blob 取回再 objectURL。
  */
 export function ArtifactsGallery({ artifacts, client, title = '附件', testId = 'artifacts-gallery', hint }: ArtifactsGalleryProps): ReactElement {
   const [urls, setUrls] = useState<Record<number, string>>({});
+  // SVG 净化失败集合（T-82）：非 <svg> 根 / 含 <script> / 超长 → 回落下载态，不再重试取回
+  const [svgRejected, setSvgRejected] = useState<Record<number, true>>({});
   const [lightboxId, setLightboxId] = useState<number | null>(null);
   // 滑动过渡：slide = 方向+序号；ghost = 滑出中的上一张（animationend 后移除）
   const [slide, setSlide] = useState<SlideState>(INITIAL_SLIDE);
@@ -52,11 +67,22 @@ export function ArtifactsGallery({ artifacts, client, title = '附件', testId =
   useEffect(() => {
     let cancelled = false;
     for (const a of artifacts) {
-      if (!isInlineArtifact(a) || urls[a.id] !== undefined) continue;
+      if (!isGalleryPreviewArtifact(a) || urls[a.id] !== undefined || svgRejected[a.id]) continue;
       client
         .fetchArtifact(a.id)
-        .then((blob) => {
+        .then(async (blob) => {
           if (cancelled) return;
+          if (a.mime_type === SVG_MIME) {
+            // SVG：文本取回 → 净化（shared 同源规则）→ data-URI（安全静态模式 <img>）；
+            // 净化失败 → 记入 rejected，卡片回落下载态、不渲染不重试
+            const uri = svgFenceDataUri(await blob.text());
+            if (uri === null) {
+              setSvgRejected((prev) => (prev[a.id] ? prev : { ...prev, [a.id]: true }));
+              return;
+            }
+            setUrls((prev) => (prev[a.id] !== undefined ? prev : { ...prev, [a.id]: uri }));
+            return;
+          }
           const url = URL.createObjectURL(blob);
           setUrls((prev) => (prev[a.id] !== undefined ? prev : { ...prev, [a.id]: url }));
         })
@@ -65,10 +91,11 @@ export function ArtifactsGallery({ artifacts, client, title = '附件', testId =
     return () => {
       cancelled = true;
     };
-  }, [artifacts, client, urls]);
+  }, [artifacts, client, urls, svgRejected]);
 
-  // 灯箱翻页：可导航序列 = inline 且预览 URL 已加载的产物（按画廊顺序），首尾循环
-  const navigable = artifacts.filter((a) => isInlineArtifact(a) && urls[a.id] !== undefined);
+  // 灯箱翻页：可导航序列 = 可预览且预览 URL 已加载的产物（按画廊顺序；svg 净化失败无 URL
+  // 自动排除），位图与 SVG 混排，首尾循环
+  const navigable = artifacts.filter((a) => isGalleryPreviewArtifact(a) && urls[a.id] !== undefined);
   const currentIndex = lightboxId === null ? -1 : navigable.findIndex((a) => a.id === lightboxId);
   const current = currentIndex >= 0 ? navigable[currentIndex] : null;
 
@@ -159,7 +186,12 @@ export function ArtifactsGallery({ artifacts, client, title = '附件', testId =
       <ul>
         {artifacts.map((a) => (
           <li key={a.id} className="artifact-item">
-            {isInlineArtifact(a) ? (
+            {isAcceptanceSvgArtifact(a) ? (
+              <span className="artifact-acceptance-badge" data-testid={`artifact-acceptance-${a.id}`}>
+                验收样例
+              </span>
+            ) : null}
+            {isGalleryPreviewArtifact(a) && !svgRejected[a.id] ? (
               urls[a.id] !== undefined ? (
                 <button
                   type="button"
@@ -170,20 +202,13 @@ export function ArtifactsGallery({ artifacts, client, title = '附件', testId =
                   <img className="artifact-thumb" role="img" data-testid={`artifact-img-${a.id}`} src={urls[a.id]} alt={a.filename} />
                 </button>
               ) : (
-                <span className="hint">预览加载中…</span>
+                <span className="artifact-thumb-loading hint">预览加载中…</span>
               )
             ) : (
-              <>
-                {isAcceptanceSvgArtifact(a) ? (
-                  <span className="artifact-acceptance-badge" data-testid={`artifact-acceptance-${a.id}`}>
-                    验收样例
-                  </span>
-                ) : null}
-                <button type="button" data-testid={`artifact-download-${a.id}`} onClick={() => void download(a)}>
-                  <Icon name="download" />
-                  {a.filename}（{formatBytes(a.size)}，下载）
-                </button>
-              </>
+              <button type="button" data-testid={`artifact-download-${a.id}`} onClick={() => void download(a)}>
+                <Icon name="download" />
+                {a.filename}（{formatBytes(a.size)}，下载）
+              </button>
             )}
             <span className="artifact-meta">
               {a.title ? `${a.title} · ` : ''}
@@ -227,7 +252,10 @@ export function ArtifactsGallery({ artifacts, client, title = '附件', testId =
                 <img
                   key={`ghost-${ghost.seq}`}
                   data-testid="lightbox-ghost"
-                  className={`lightbox-ghost lightbox-ghost-out-${ghost.dir === 1 ? 'next' : 'prev'}`}
+                  className={
+                    `lightbox-ghost lightbox-ghost-out-${ghost.dir === 1 ? 'next' : 'prev'}` +
+                    (navigable.find((a) => a.id === ghost.id)?.mime_type === SVG_MIME ? ' lightbox-img-svg' : '')
+                  }
                   src={urls[ghost.id] as string}
                   alt=""
                   aria-hidden="true"
@@ -238,7 +266,12 @@ export function ArtifactsGallery({ artifacts, client, title = '附件', testId =
                 key={current.id}
                 data-testid="lightbox-current"
                 className={
-                  view.hasTransform || slide.seq === 0 ? undefined : `lightbox-enter-${slide.dir === 1 ? 'next' : 'prev'}`
+                  [
+                    view.hasTransform || slide.seq === 0 ? undefined : `lightbox-enter-${slide.dir === 1 ? 'next' : 'prev'}`,
+                    current.mime_type === SVG_MIME ? 'lightbox-img-svg' : undefined,
+                  ]
+                    .filter((c) => c !== undefined)
+                    .join(' ') || undefined
                 }
                 role="img"
                 src={urls[current.id] as string}
@@ -262,6 +295,11 @@ export function ArtifactsGallery({ artifacts, client, title = '附件', testId =
             {navigable.length > 1 ? (
               <span className="lightbox-counter" data-testid="lightbox-counter" aria-live="polite">
                 {currentIndex + 1} / {navigable.length}
+              </span>
+            ) : null}
+            {isAcceptanceSvgArtifact(current) ? (
+              <span className="artifact-acceptance-badge" data-testid="lightbox-acceptance-badge">
+                验收样例
               </span>
             ) : null}
             <div className="lightbox-zoom">

@@ -353,18 +353,89 @@ describe('ArtifactsGallery 灯箱缩放', () => {
     expect(within(lightbox).getByTestId('lightbox-zoom-level')).toHaveTextContent('100%');
   });
 });
-describe('ArtifactsGallery 验收样例徽章（会话定稿线框转存）', () => {
-  it('定稿 svg（final-<消息id>.svg + mime=svg）→ 下载按钮 + 「验收样例」徽章；不渲染 <img>（白名单外）', () => {
-    renderGallery([
+describe('ArtifactsGallery SVG 附件预览与统一缩略图（T-82）', () => {
+  const SVG_OK = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="#38bdf8"/></svg>';
+  const SVG_EVIL = '<svg xmlns="http://www.w3.org/2000/svg" onload="window.__xss=1"><script>window.__xss=2</script><rect/></svg>';
+
+  function svgResponse(text: string): FakeRouteResult {
+    return { raw: new Response(text, { status: 200, headers: { 'Content-Type': 'image/svg+xml' } }) };
+  }
+
+  /** svg 画廊渲染：按 id 注入 svg 内容路由（缺省全部 SVG_OK；png 用 renderGallery，svg 用本函数） */
+  function renderSvgGallery(arts: ReturnType<typeof artifact>[], contentById: Record<number, string> = {}): void {
+    const routes: Record<string, FakeRouteResult> = {};
+    for (const a of arts) {
+      routes[`GET /api/artifacts/${a.id}`] = a.mime_type === 'image/svg+xml' ? svgResponse(contentById[a.id] ?? SVG_OK) : pngResponse();
+    }
+    fakeApi(routeTable(routes));
+    render(<ArtifactsGallery artifacts={arts} client={new ApiClient()} />);
+  }
+
+  it('净化通过的 svg 附件 → data-URI 缩略图（非 blob）+ 进灯箱；验收样例徽章挂卡片', async () => {
+    renderSvgGallery([
       artifact({ id: 41, filename: 'final-12.svg', mime_type: 'image/svg+xml', kind: 'screenshot' }),
       artifact({ id: 42, filename: 'svg-9.svg', mime_type: 'image/svg+xml', kind: 'screenshot' }),
-      artifact({ id: 43, filename: 'evil.svg', mime_type: 'image/svg+xml', kind: 'other' }),
     ]);
+    const thumb = await screen.findByAltText('final-12.svg');
+    // svg 走净化 data-URI（与聊天围栏同管线），非 blob objectURL
+    expect(thumb).toHaveAttribute('src', `data:image/svg+xml;charset=utf-8,${encodeURIComponent(SVG_OK)}`);
+    expect(screen.getByAltText('svg-9.svg')).toHaveAttribute('src', expect.stringContaining('data:image/svg+xml'));
+    // 定稿徽章挂卡片；草稿无徽章；净化通过不再回落下载按钮
     expect(screen.getByTestId('artifact-acceptance-41').textContent).toBe('验收样例');
-    expect(screen.getByTestId('artifact-download-41')).toBeInTheDocument();
-    // 草稿/异形名无徽章；三者均不走内联预览（无 <img>）
     expect(screen.queryByTestId('artifact-acceptance-42')).toBeNull();
+    expect(screen.queryByTestId('artifact-download-41')).toBeNull();
+    expect(screen.queryByTestId('artifact-download-42')).toBeNull();
+  });
+
+  it('恶意 svg（含 <script>）→ 净化拒收回落下载按钮，不渲染 <img>、不进灯箱序列', async () => {
+    renderSvgGallery(
+      [
+        artifact({ id: 43, filename: 'evil.svg', mime_type: 'image/svg+xml', kind: 'other' }),
+        artifact({ id: 44, filename: 'a.png', mime_type: 'image/png', kind: 'screenshot' }),
+      ],
+      { 43: SVG_EVIL },
+    );
+    // 初始为加载占位 → 净化失败后回落下载态
+    const dl = await screen.findByTestId('artifact-download-43');
+    expect(dl).toBeInTheDocument();
+    expect(screen.queryByTestId('artifact-img-43')).toBeNull();
     expect(screen.queryByTestId('artifact-acceptance-43')).toBeNull();
-    expect(document.querySelectorAll('img').length).toBe(0);
+    // 位图不受影响正常预览；灯箱可导航序列只含位图（svg 净化失败无 URL 自动排除——
+    // 单张无翻页控件/页码，既有行为）
+    await screen.findByAltText('a.png');
+    const user = userEvent.setup();
+    await user.click(screen.getAllByAltText('a.png')[0] as HTMLElement);
+    expect(within(screen.getByTestId('lightbox')).getByAltText('a.png')).toBeInTheDocument();
+    expect(within(screen.getByTestId('lightbox')).queryByTestId('lightbox-counter')).toBeNull();
+  });
+
+  it('灯箱内 svg 与位图混排翻页；验收样例 svg 在灯箱 bar 挂徽章，位图不挂', async () => {
+    const user = userEvent.setup();
+    renderSvgGallery([
+      artifact({ id: 45, filename: 'a.png', mime_type: 'image/png', kind: 'screenshot' }),
+      artifact({ id: 46, filename: 'final-7.svg', mime_type: 'image/svg+xml', kind: 'screenshot' }),
+      artifact({ id: 47, filename: 'b.png', mime_type: 'image/png', kind: 'screenshot' }),
+    ], {});
+    await screen.findByAltText('final-7.svg'); // 先等 svg 预览 URL 加载完，灯箱序列才是 3 张
+    const lightbox = await openLightboxAt('a.png');
+    expect(within(lightbox).getByTestId('lightbox-counter')).toHaveTextContent('1 / 3');
+    expect(within(lightbox).queryByTestId('lightbox-acceptance-badge')).toBeNull();
+
+    // → 翻到验收样例 svg：data-URI 源 + bar 徽章 + svg 显式定尺寸类（viewBox-only svg 防塌 0）
+    await user.click(within(lightbox).getByTestId('lightbox-next'));
+    const svgImg = within(lightbox).getByAltText('final-7.svg');
+    expect(svgImg).toHaveAttribute('src', expect.stringContaining('data:image/svg+xml'));
+    expect(svgImg).toHaveClass('lightbox-img-svg');
+    expect(within(lightbox).getByTestId('lightbox-acceptance-badge').textContent).toBe('验收样例');
+
+    // → 位图：徽章消失、svg 类不挂
+    await user.click(within(lightbox).getByTestId('lightbox-next'));
+    expect(within(lightbox).getByAltText('b.png')).toBeInTheDocument();
+    expect(within(lightbox).getByAltText('b.png')).not.toHaveClass('lightbox-img-svg');
+    expect(within(lightbox).queryByTestId('lightbox-acceptance-badge')).toBeNull();
+
+    // ← 从位图回到 svg（循环序列）：徽章随当前图恢复
+    await user.click(within(lightbox).getByTestId('lightbox-prev'));
+    expect(within(lightbox).getByTestId('lightbox-acceptance-badge')).toBeInTheDocument();
   });
 });
