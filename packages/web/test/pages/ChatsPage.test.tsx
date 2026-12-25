@@ -323,11 +323,13 @@ describe('ChatsPage（会话中心）', () => {
     expect(screen.getByLabelText('项目')).toBeDisabled(); // 会话项目锁定
     expect(screen.getByTestId('task-followup')).toHaveValue('T-9');
 
-    // 提交接续 → followup_of 源编号 + 不携带 chat_session_id（接续不绑定本会话）
+    // 提交接续 → followup_of 源编号 + 携带本会话 id（T-80 接续继承：Hub 复活会话并绑定，
+    // 沟通记录全量烘入接续任务 assign prompt）
     await user.type(screen.getByLabelText('标题'), '报表导出接续');
     await user.click(screen.getByTestId('task-create-submit'));
-    await waitFor(() => expect(state.taskBody).toMatchObject({ project_id: 1, title: '报表导出接续', followup_of: 'T-9' }));
-    expect('chat_session_id' in (state.taskBody ?? {})).toBe(false);
+    await waitFor(() =>
+      expect(state.taskBody).toMatchObject({ project_id: 1, title: '报表导出接续', followup_of: 'T-9', chat_session_id: 4 }),
+    );
     // 新任务页导航 + 对话框关闭
     await waitFor(() => expect(window.location.hash).toBe('#/task/T-99'));
     await waitFor(() => expect(screen.queryByTestId('followup-dialog')).toBeNull());

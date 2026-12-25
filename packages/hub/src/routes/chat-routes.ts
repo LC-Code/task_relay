@@ -183,6 +183,31 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
     },
   );
 
+  /** 复活会话并携首条消息（T-80 接续复活）：converted 会话发起接续任务时，首条消息发出即
+   *  converted → active + 落首条 + 派发 chat_assign（单事务，任一步失败不落库不复活）；
+   *  仅 converted 放行（active 走消息端点；closed 人工弃置不复活 → 409 session_not_active）；
+   *  无在线 Agent → 409 no_agent_online（不落行不复活）；纯图消息合法，空文本且无图 → 400。
+   *  复活≠绑定：绑定发生在接续任务创建时；此处会话回 active 未绑定，放弃建任务无损 */
+  app.post<{ Params: { id: string }; Body: unknown }>('/api/chat/sessions/:id/revive', { preHandler: pre }, async (req, reply) => {
+    const id = parseSessionId(req, reply);
+    if (id === null) return;
+    const parsed = ChatMessagePostSchema.safeParse(req.body);
+    if (!parsed.success || (parsed.data.content.trim() === '' && (parsed.data.image_ids?.length ?? 0) === 0)) {
+      return reply.code(400).send({ error: 'invalid_request' });
+    }
+    const db = req.server.db;
+    const session = chatService.getChatSessionRow(db, id, req.user!.id);
+    if (!session) return notFound(reply);
+    const agentId = resolveChatAgent(req, session.project_id);
+    if (agentId === null) return reply.code(409).send({ error: 'no_agent_online' });
+    const res = chatService.reviveChatSessionWithFirstMessageForUser(db, req.user!.id, id, parsed.data.content, agentId, {
+      imageIds: parsed.data.image_ids,
+    });
+    if (!res.ok) return reply.code(errorStatus(res.code)).send({ error: res.code });
+    wsHub.agentSend(agentId, res.dispatch.frame);
+    return reply.code(201).send({ session: chatService.toChatSessionDTO(db, res.session), message: chatService.toChatMessageDTO(res.message) });
+  });
+
   /** 「从对话生成」：总结请求元回合（转写直入 prompt）；无对话内容 → 409 no_messages */
   app.post<{ Params: { id: string } }>('/api/chat/sessions/:id/summarize', { preHandler: pre }, async (req, reply) => {
     const id = parseSessionId(req, reply);

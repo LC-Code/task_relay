@@ -81,14 +81,22 @@ cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web
   **会话三态（T-β 全生命周期伴随频道）**：active=未绑定永活可转化，绑定任务存续期=伴随频道
   （可续聊补需求）；converted=绑定任务终态（done/failed 含僵尸处置）→ 归档只读+「接续任务」
   入口（closed 不复活）；closed=人工弃置（仅未绑定 active 可关），只读无转化入口。
-  **建任务=转化**：带 chat_session_id 四校验（须 active；进行中回合→409 turn_in_progress；
-  被其他非终态任务占用→409 chat_session_occupied；跨项目/他人→404 chat_session_not_found）→
+  **接续复活（T-80）**：converted 会话可经接续任务复活回 active——建任务四校验仅接续场景
+  （followup_of 非空）放行 converted，任务创建事务内复活+绑定原子生效；首条消息路径走
+  POST /api/chat/sessions/:id/revive（复活+落首条原子，closed/active 拒 409 session_not_active）；
+  会话 DTO `task_chain` = 绑定任务链（followup_of 串接，链尾=当前绑定），会话头渲染接续链条
+  （历史可点/当前高亮/超 3 折叠）；任务详情与会话中心两个接续入口按源会话现状分派
+  （converted→继承复活；active 被占用/closed/拉取失败→降级新建+徽章提示）。
+  **建任务=转化**：带 chat_session_id 四校验（须 active，接续场景 converted 放行——T-80；
+  进行中回合→409 turn_in_progress；被其他非终态任务占用→409 chat_session_occupied；
+  跨项目/他人→404 chat_session_not_found）→
   会话保持 active **不关闭**，其他任务残留引用清 NULL（转化独占）；取消（含取消并回滚/强制
   升级取消）→ 软解绑回 active（任务行保留引用）；cancelled→pending 重新排队：原会话 active
   且未占用则恢复绑定、否则清引用，重跑前重置执行结果列（agent_id 一并清）。DELETE 会话守卫：
   非终态绑定→409 chat_session_bound；converted→409 session_not_active；closed 幂等 204。
   summarize 仅 active 放行（busy 回合 409 turn_in_progress；closed 放行旧设计已废除）；会话
-  DTO 带 `task{public_id,status}` 绑定引用，会话中心↔任务详情互链（「沟通会话」`#/chats/:id`）。
+  DTO 带 `task{public_id,status}` 绑定引用（+`task_chain` 绑定链，T-80），会话中心↔任务详情
+  互链（「沟通会话」`#/chats/:id`）。
   T-α 草稿态：点「聊一聊」只开草稿面板、首条消息发出才建会话（POST 携 first_message 原子路径；
   24h 懒回收已移除，CHAT_SESSION_CAP=20 兜底）。列表 API
   `GET /api/chat/sessions?project_id=&status=`（preview/message_count 聚合）。**独立聊天线程**（T-54）：聊天不取 per-workdir 锁、与任务

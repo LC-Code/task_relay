@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent, type ReactElement } from 'react';
 import { Icon } from './Icon';
-import { PRIORITIES, type Priority } from '@taskrelay/shared';
+import { isTerminal, PRIORITIES, type Priority } from '@taskrelay/shared';
 import { ApiClient, ApiError, getDefaultClient } from '../api/client';
 import { chatErrorText, PRIORITY_LABELS } from '../constants';
 import type { ChatSession, Project } from '../api/types';
@@ -39,7 +39,22 @@ export interface FollowupSourceInfo {
   description: string | null;
   /** 源项目 id：接续任务与源任务同项目（表单项目锁定） */
   projectId: number;
+  /** 源任务的需求沟通会话 id（T-80 接续继承候选；null/缺省 = 源任务无会话，走新建通道）。
+   *  对话框按会话现状分派：converted→继承复活（首条消息原子复活并绑定）；active 空闲→复用；
+   *  active 被占用 / closed / 拉取失败→降级新建（源任务摘要通道，徽章提示原因） */
+  chatSessionId?: number | null;
 }
+
+/**
+ * 接续聊天继承计划（T-80）：打开接续对话框时按源会话现状计算（Hub 四校验的 Web 前置投影，
+ * 服务端仍为权威——边界竞态由 409 兜底）。
+ * - inherit：复用源会话——revivable=true（converted）首条消息经复活端点原子复活；
+ *   revivable=false（active 空闲）首条消息直接进伴随会话；
+ * - new：降级新建（T-α 草稿态路径，followup_of 烘源摘要）——reason 供降级徽章提示。
+ */
+export type FollowupChatPlan =
+  | { mode: 'inherit'; sessionId: number; historyCount: number; revivable: boolean }
+  | { mode: 'new'; reason: 'closed' | 'occupied' | 'unavailable' | null };
 
 /** 接续模式描述预填：源任务标号 + 任务标题 + 工作内容（源描述；源无描述时省略工作内容块）
  *  + 末尾【本次要做】标签（与 assign prompt 正文块同词；光标定位于标签后，可直接键入接续描述） */
@@ -115,8 +130,13 @@ export function NewTaskDialog({
   const [serverError, setServerError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // 需求沟通聊天：会话/面板开关/总结回填状态（initialChatSession 注入 → 绑定并直接展开）。
-  // T-α 草稿态：chatOpen 且 chatSession=null = 面板已开、会话未建——首条消息才建会话
+  // T-α 草稿态：chatOpen 且 chatSession=null = 面板已开、会话未建——首条消息才建会话。
+  // T-80 接续继承：chatPlan=inherit 时面板直接挂源会话（inheritSession）——converted 待复活
+  //（首条消息走复活端点）/ active 空闲直接续聊；chatSession 仍 null（未复活未绑定），
+  // 复活成功后回写为新 active 会话（同 id 平滑转绑定态）
   const [chatSession, setChatSession] = useState<ChatSession | null>(initialChatSession);
+  const [inheritSession, setInheritSession] = useState<ChatSession | null>(null);
+  const [chatPlan, setChatPlan] = useState<FollowupChatPlan | null>(null);
   const [chatOpen, setChatOpen] = useState(initialChatSession !== null);
   const [summarizeFromId, setSummarizeFromId] = useState<number | null>(null);
   const [summarizing, setSummarizing] = useState(false);
@@ -155,6 +175,52 @@ export function NewTaskDialog({
     },
     [],
   );
+
+  /* ---------- 接续聊天继承计划（T-80）：按源会话现状分派继承/降级 ---------- */
+
+  // 挂载时取源会话详情计算计划（仅接续模式且源任务带会话）：converted→继承复活；
+  // active 空闲→复用；active 被占用（绑定非终态任务）/closed/拉取失败→降级新建。
+  // Hub 建任务四校验仍为权威：此处分派仅决定面板行为与徽章提示，竞态由 409 兜底
+  const followupChatId = isFollowup ? (followupSource?.chatSessionId ?? null) : null;
+  useEffect(() => {
+    if (followupChatId === null) return;
+    let alive = true;
+    api
+      .getChatSession(followupChatId)
+      .then((res) => {
+        if (!alive) return;
+        const s = res.session;
+        const historyCount = res.messages.filter((m) => m.kind === 'message').length;
+        if (s.status === 'converted') {
+          setInheritSession(s);
+          setChatPlan({ mode: 'inherit', sessionId: s.id, historyCount, revivable: true });
+        } else if (s.status === 'active') {
+          const occupied = s.task != null && !isTerminal(s.task.status);
+          if (occupied) {
+            setChatPlan({ mode: 'new', reason: 'occupied' });
+          } else {
+            setInheritSession(s);
+            setChatPlan({ mode: 'inherit', sessionId: s.id, historyCount, revivable: false });
+          }
+        } else {
+          setChatPlan({ mode: 'new', reason: 'closed' });
+        }
+      })
+      .catch(() => {
+        if (alive) setChatPlan({ mode: 'new', reason: 'unavailable' });
+      });
+    return () => {
+      alive = false;
+    };
+  }, [api, followupChatId]);
+
+  // 面板实际挂载的会话：用户首条消息建/复活的会话（chatSession）优先，继承会话次之
+  const panelSession = chatSession ?? inheritSession;
+  const inheritRevivable = chatPlan?.mode === 'inherit' && chatPlan.revivable;
+  // 继承会话尚未复活（converted 原始态）：总结元回合会被 Hub 守卫拒（session_closed）——
+  // 隐藏「从对话生成」直至首条消息复活；其余链路（草稿/绑定/转为任务注入）不受限
+  const summarizeBlocked = inheritRevivable && chatSession === null;
+  const effectiveChatId = chatSession?.id ?? (chatPlan?.mode === 'inherit' ? chatPlan.sessionId : null);
 
   /** 预上传图片：类型客户端粗筛（Hub 魔数为准）；同内容幂等（Hub 去重返回同 id）→ 前端按 id 防重 */
   const uploadFiles = async (files: File[]): Promise<void> => {
@@ -210,15 +276,17 @@ export function NewTaskDialog({
 
   /* ---------- 需求沟通聊天（T-α 草稿态：面板先开、首条消息才建会话） ---------- */
 
-  /** 聊一聊：桌面 = 纯开合面板（草稿态/绑定态皆然，不查/不建/不恢复会话——chat_sessions
+  /** 聊一聊：桌面 = 纯开合面板（草稿态/绑定态/继承态皆然，不查/不建/不恢复会话——chat_sessions
    *  零新增；首条消息发出前项目可切换）。移动端 = 不渲染内嵌面板：跳 #/chats 新建会话
-   *  表单并预选当前项目（该表单本就是主题即首条消息、提交才建）；已绑定会话（转为任务
-   *  注入）「继续沟通」跳 #/chats/:id 全屏会话页 */
+   *  表单并预选当前项目（该表单本就是主题即首条消息、提交才建）；已绑定/继承会话「继续沟通」
+   *  跳 #/chats/:id 全屏会话页（继承复活态为 converted 只读——移动端复活链路不做，可查看
+   *  历史后回桌面接续，或直接建任务不聊天） */
   const toggleChat = (): void => {
     if (isMobile) {
-      if (chatSession) {
+      const bound = chatSession ?? inheritSession;
+      if (bound) {
         onClose();
-        navigate(`#/chats/${chatSession.id}`);
+        navigate(`#/chats/${bound.id}`);
         return;
       }
       onClose();
@@ -230,9 +298,10 @@ export function NewTaskDialog({
 
   /** 草稿态轻提示数据源：面板开且未建会话时按所选项目查 active 会话数（>0 → 顶部提示
    *  去会话中心续聊，不阻断）；失败静默（提示非关键路径）。该查询同时也是首条发送
-   *  失败重试幂等的 id 快照（见 handleFirstSend） */
+   *  失败重试幂等的 id 快照（见 handleFirstSend）。继承态（T-80，inheritSession 已挂）
+   *  本就是在复用会话，不再出「去会话中心」提示 */
   useEffect(() => {
-    if (!chatOpen || chatSession !== null || projectId === '') {
+    if (!chatOpen || chatSession !== null || inheritSession !== null || projectId === '') {
       setExistingActives(null);
       return;
     }
@@ -248,14 +317,31 @@ export function NewTaskDialog({
     return () => {
       alive = false;
     };
-  }, [api, chatOpen, chatSession, projectId]);
+  }, [api, chatOpen, chatSession, inheritSession, projectId]);
 
   /** 草稿态首条消息：调原子建会话接口（建会话+落首条+派发一步完成）并绑定会话。
    *  发送失败重试幂等：发送前快照该项目既有 active 会话 id 集，失败后重查、新增者即
    *  本次所建（网络层失败但服务端已受理的场景）→ 绑定复用不重复建；无新增 = 真失败
    *  → 抛回原错误由面板提示（输入已回填可重试）。接续编号现值随首条消息下发
    *  （followup_of）：接续入口预填与手动填编号两种场景统一生效 */
+  /** 首条消息发送（面板草稿态/复活态回调）。
+   *  T-80 继承态：revivable（converted）→ 复活端点原子复活+落首条（成功回写 active 会话，
+   *  同 id 平滑转绑定态）；active 空闲 → 普通发消息进伴随会话（面板本地直发，本函数不被调）。
+   *  降级新建（草稿态）：原子建会话接口（建会话+落首条+派发一步完成）并绑定会话。
+   *  发送失败重试幂等：发送前快照该项目既有 active 会话 id 集，失败后重查、新增者即
+   *  本次所建（网络层失败但服务端已受理的场景）→ 绑定复用不重复建；无新增 = 真失败
+   *  → 抛回原错误由面板提示（输入已回填可重试）。接续编号现值随首条消息下发
+   *  （followup_of）：接续入口预填与手动填编号两种场景统一生效 */
   const handleFirstSend = async (content: string, imageIds?: number[]): Promise<void> => {
+    if (chatPlan?.mode === 'inherit') {
+      if (chatPlan.revivable) {
+        const res = await api.reviveChatSession(chatPlan.sessionId, content, imageIds);
+        setInheritSession(res.session);
+        setChatSession(res.session);
+        setExistingActives(null);
+      }
+      return;
+    }
     if (!projectId) throw new ApiError('项目未选择', 400, 'project_not_selected');
     const pid = Number(projectId);
     const snapshot = new Set((await api.listChatSessions(pid, 'active')).map((s) => s.id));
@@ -285,12 +371,12 @@ export function NewTaskDialog({
 
   /** 从对话生成：发起总结元回合（面板轮询监测终态后经 handleSummarySettled 回填） */
   const handleSummarize = async (): Promise<void> => {
-    if (!chatSession || summarizing) return;
+    if (!panelSession || summarizing || summarizeBlocked) return;
     setSummarizing(true);
     setSummaryError(null);
     setSummaryNote(null);
     try {
-      const reqId = await api.requestChatSummary(chatSession.id);
+      const reqId = await api.requestChatSummary(panelSession.id);
       setSummarizeFromId(reqId);
     } catch (err) {
       setSummarizing(false);
@@ -321,12 +407,12 @@ export function NewTaskDialog({
   /** 移动端总结终态监测：桌面由内嵌 AgentChatPanel 轮询判定，移动端面板不渲染 →
    *  对话框自身轮询会话详情直至终态（判定走共享纯函数 chatSummary.ts，单一事实源） */
   useEffect(() => {
-    if (!isMobile || chatSession === null || summarizeFromId === null) return;
+    if (!isMobile || panelSession === null || summarizeFromId === null) return;
     let alive = true;
     let settled = false;
     const tick = async (): Promise<void> => {
       try {
-        const res = await api.getChatSession(chatSession.id);
+        const res = await api.getChatSession(panelSession.id);
         if (!alive || settled) return;
         const result = detectChatSummarySettlement(res, summarizeFromId);
         if (result) {
@@ -343,7 +429,7 @@ export function NewTaskDialog({
       alive = false;
       clearInterval(timer);
     };
-  }, [isMobile, api, chatSession, summarizeFromId, chatPollIntervalMs]);
+  }, [isMobile, api, panelSession, summarizeFromId, chatPollIntervalMs]);
 
   /** 移动端「转为任务」（initialChatSession 注入）：挂载即自动总结回填——无「从对话生成」
    *  按钮（该行移动端不渲染），一键闭环：已有 summary 直接回填，否则发起总结请求等终态 */
@@ -389,8 +475,10 @@ export function NewTaskDialog({
         auto_commit_push: autoCommit,
         followup_of: followupOf.trim() || undefined,
         image_ids: images.length > 0 ? images.map((im) => im.id) : undefined,
-        // 聊天会话 → Hub 烘入沟通记录为任务起始上下文；会话转为任务伴随频道保持 active（compact 剔除 undefined）
-        chat_session_id: chatSession?.id,
+        // 聊天会话 → Hub 烘入沟通记录为任务起始上下文；会话转为任务伴随频道保持 active（compact 剔除
+        // undefined）。T-80 继承态：effectiveChatId=源会话 id——Hub 对接续场景放行 converted 并
+        // 原子复活绑定（未发过消息即提交同样生效；沟通记录全量烘入 assign prompt）
+        chat_session_id: effectiveChatId ?? undefined,
       });
       onCreated(task.public_id);
     } catch (err) {
@@ -400,6 +488,34 @@ export function NewTaskDialog({
     }
   };
 
+  /** 头部徽章（T-80）：继承态绿「将复用源会话（历史 N 条随任务继承）」；降级新建灰蓝 + 悬停原因 */
+  const headerBadge = (() => {
+    if (!isFollowup || !chatOpen) return undefined;
+    if (chatPlan?.mode === 'inherit') {
+      return {
+        tone: 'reuse' as const,
+        text: `将复用 ${followupSource?.publicId ?? ''} 的沟通会话（历史 ${chatPlan.historyCount} 条随任务继承）`,
+        title: chatPlan.revivable
+          ? '创建接续任务时，已转化的源会话将复活并绑定新任务：沟通记录与图片全量继承为执行上下文，首条消息发出即生效（发送前不复活）'
+          : '创建接续任务时将绑定该进行中会话为其伴随频道：沟通记录全量继承为执行上下文',
+      };
+    }
+    if (chatPlan?.mode === 'new') {
+      const reason =
+        chatPlan.reason === 'closed'
+          ? '源会话已结束（人工弃置），不可复用'
+          : chatPlan.reason === 'occupied'
+            ? '源会话正伴随其他任务执行，不可复用'
+            : '源会话状态获取失败';
+      return {
+        tone: 'new' as const,
+        text: '新建会话（源任务摘要已烘入）',
+        title: `${reason}——将新建会话沟通，仅源任务摘要烘入任务上下文`,
+      };
+    }
+    return undefined;
+  })();
+
   return (
     <Modal
       testId={isFollowup ? 'followup-dialog' : 'new-task-dialog'}
@@ -408,11 +524,13 @@ export function NewTaskDialog({
       aside={
         /* 移动端不渲染内嵌聊天 aside（Modal aside 纵排垫在长表单下方形同无响应）——
            沟通走 #/chats 全屏会话页。key：草稿态 → 首条消息建会话后由 'draft' 换为
-           会话 id 重挂载（绑定态轮询/实时帧自然接管，无跨态残留） */
+           会话 id 重挂载（绑定态轮询/实时帧自然接管，无跨态残留）。
+           T-80 继承态：session=源会话（converted 历史照常展示）+ reviveOnFirstSend —
+           首条消息经复活端点放行；降级/草稿态 session=null 原建会话路径不变 */
         !isMobile && chatOpen ? (
           <AgentChatPanel
-            key={chatSession?.id ?? 'draft'}
-            session={chatSession}
+            key={panelSession?.id ?? 'draft'}
+            session={panelSession}
             client={api}
             summarizeFromId={summarizeFromId}
             onSummarySettled={handleSummarySettled}
@@ -421,6 +539,8 @@ export function NewTaskDialog({
             onFirstSend={handleFirstSend}
             draftProjectId={projectId === '' ? null : Number(projectId)}
             hasExistingActive={(existingActives ?? 0) > 0}
+            reviveOnFirstSend={inheritRevivable}
+            headerBadge={headerBadge}
           />
         ) : undefined
       }
@@ -431,13 +551,13 @@ export function NewTaskDialog({
           selectId="nt-project"
           testId="task-project"
           value={projectId}
-          disabled={isFollowup || chatSession !== null}
+          disabled={isFollowup || panelSession !== null}
           placeholder="选择项目…"
           options={projects.map((p) => ({ value: String(p.id), label: p.name }))}
           onChange={setProjectId}
         />
         <span className="field-hint">
-          {chatSession ? '已发起 Agent 沟通，项目锁定（沟通内容在项目仓库内进行）' : '任务归属的项目：任务将在该项目的仓库目录内执行，看板按项目分组展示'}
+          {panelSession ? '已发起 Agent 沟通，项目锁定（沟通内容在项目仓库内进行）' : '任务归属的项目：任务将在该项目的仓库目录内执行，看板按项目分组展示'}
         </span>
 
         <label htmlFor="nt-title">标题</label>
@@ -448,12 +568,12 @@ export function NewTaskDialog({
           <label htmlFor="nt-description">描述</label>
           <button type="button" className="chat-open-btn" data-testid="task-chat-open" onClick={toggleChat}>
             <Icon name="messages-square" />
-            {isMobile ? (chatSession ? '继续沟通' : '聊一聊') : chatOpen ? '收起沟通' : '聊一聊'}
+            {isMobile ? (panelSession ? '继续沟通' : '聊一聊') : chatOpen ? '收起沟通' : '聊一聊'}
           </button>
         </div>
         {/* 移动端不渲染「从对话生成」操作行（转为任务链路由挂载自动总结承接）——
             仅保留总结状态提示一行 */}
-        {chatSession && isMobile ? (
+        {panelSession !== null && !summarizeBlocked && isMobile ? (
           <div className="chat-gen-row" data-testid="task-chat-mobile-status">
             <span className="hint">
               {summarizing
@@ -462,7 +582,7 @@ export function NewTaskDialog({
             </span>
           </div>
         ) : null}
-        {chatSession && !isMobile ? (
+        {panelSession !== null && !summarizeBlocked && !isMobile ? (
           <div className="chat-gen-row" data-testid="task-chat-gen-row">
             <button type="button" className="chat-gen-btn" data-testid="task-chat-summarize" disabled={summarizing} onClick={() => void handleSummarize()}>
               <Icon name="sparkles" />

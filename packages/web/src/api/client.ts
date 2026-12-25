@@ -403,6 +403,16 @@ export class ApiClient {
     return res.message;
   }
 
+  /** 复活会话并携首条消息（T-80 接续复活）：converted 会话发起接续任务时，首条消息发出即
+   *  Hub 原子完成 converted → active + 落首条 + 派发 chat_assign；仅 converted 放行
+   *  （409 session_not_active）；复活≠绑定——绑定发生在接续任务创建时，放弃建任务无损 */
+  async reviveChatSession(id: number, content: string, imageIds?: number[]): Promise<{ session: ChatSession; message: ChatMessage }> {
+    return this.request<{ session: ChatSession; message: ChatMessage }>('POST', `/api/chat/sessions/${id}/revive`, {
+      content,
+      ...(imageIds && imageIds.length > 0 ? { image_ids: imageIds } : {}),
+    });
+  }
+
   /** 「从对话生成」：发起总结元回合，返回请求行 id（轮询见 summary 行/请求行 failed 即达终态） */
   async requestChatSummary(id: number): Promise<number> {
     const res = await this.request<{ message_id: number }>('POST', `/api/chat/sessions/${id}/summarize`, {});

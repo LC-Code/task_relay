@@ -42,7 +42,7 @@ export const PRIORITY_LABELS: Record<Priority, string> = {
 export const CHAT_ERROR_LABELS: Record<string, string> = {
   no_agent_online: '当前项目暂无在线 Agent，请确认 Agent 已连接后重试',
   turn_in_progress: 'Agent 还在回复上一条消息，请稍候…',
-  session_not_active: '会话不是进行中状态（已转化归档或已结束），不可转为任务',
+  session_not_active: '会话不是进行中状态（已转化归档或已结束），不可执行该操作',
   chat_session_occupied: '会话已被其他进行中任务占用，请先处理该任务',
   chat_session_bound: '会话正随任务执行（伴随频道），请先处理任务再结束会话',
   session_closed: '会话已结束（只读留档），不可发消息或转任务',

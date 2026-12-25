@@ -253,6 +253,10 @@ export const ChatSessionSchema = z
     summary: ChatSummarySchema.nullable(),
     /** 绑定任务引用（互链展示；新建会话响应恒 null，详情/列表随绑定落库/解绑动态） */
     task: ChatSessionTaskRefSchema.nullable(),
+    /** 绑定任务链（T-80 接续复活）：本会话历史绑定的全部任务按 followup_of 串接（祖先→链尾），
+     *  链尾=当前绑定（与 task 同一引用）；无绑定 → 空数组。接续复活的会话链上有多代任务，
+     *  会话头据此渲染接续链条（历史可点跳转、当前高亮）。缺省容错（旧 hub 无此字段 → 视为无链） */
+    task_chain: z.array(ChatSessionTaskRefSchema).max(50).default([]),
     created_at: z.string(),
     updated_at: z.string(),
   })

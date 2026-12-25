@@ -242,8 +242,10 @@ describe('ChatsPage 移动端（列表 ↔ 全屏对话）', () => {
 
     await user.type(screen.getByLabelText('标题'), '接续新任务');
     await user.click(screen.getByTestId('task-create-submit'));
-    await waitFor(() => expect(state.taskBody).toMatchObject({ project_id: 1, title: '接续新任务', followup_of: 'T-9' }));
-    expect('chat_session_id' in (state.taskBody ?? {})).toBe(false); // 接续走源任务摘要通道
+    // T-80 接续继承：携带本会话 id——Hub 复活会话并绑定（沟通记录全量烘入接续任务）
+    await waitFor(() =>
+      expect(state.taskBody).toMatchObject({ project_id: 1, title: '接续新任务', followup_of: 'T-9', chat_session_id: 13 }),
+    );
     await waitFor(() => expect(window.location.hash).toBe('#/task/T-99'));
   });
 

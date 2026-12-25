@@ -61,6 +61,13 @@ export interface AgentChatPanelProps {
   draftProjectId?: number | null;
   /** 草稿态轻提示：同项目已有进行中会话 → 顶部一行「去会话中心继续」链接（不阻断新建） */
   hasExistingActive?: boolean;
+  /** 复活草稿态（T-80 接续复活）：会话非空（converted 归档）但首条消息改走 onFirstSend
+   *  （父层调复活端点：converted→active+落首条原子完成）——历史消息照常轮询展示、输入可发；
+   *  成功后父层以复活后的 active 会话更新 session，本组件同 id 平滑转为绑定态 */
+  reviveOnFirstSend?: boolean;
+  /** 头部徽章（T-80 接续聊天继承/降级提示）：tone=reuse 绿「将复用源会话」/ new 灰蓝「新建会话」；
+   *  title 悬停展开完整原因。缺省不渲染（会话中心等场景无此语义） */
+  headerBadge?: { tone: 'reuse' | 'new'; text: string; title?: string };
 }
 
 const DEFAULT_POLL_MS = 2000;
@@ -100,6 +107,8 @@ export function AgentChatPanel({
   onFirstSend,
   draftProjectId = null,
   hasExistingActive = false,
+  reviveOnFirstSend = false,
+  headerBadge,
 }: AgentChatPanelProps): ReactElement {
   const api = client ?? getDefaultClient();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -127,6 +136,9 @@ export function AgentChatPanel({
   attUrlsRef.current = attUrls;
   const draft = session === null;
   const draftNoProject = draft && draftProjectId === null;
+  // 复活草稿态（T-80）：会话非空（converted 归档）但首条消息改走 onFirstSend（父层复活端点）——
+  // 只读守卫按可发处理（历史照常展示，输入/选图可用）；成功后父层更新 session 为 active 平滑转绑定态
+  const reviveMode = reviveOnFirstSend && session !== null;
   const sessionId = session?.id ?? null;
   // 卸载时回收全部 object URL（缩略图/预览；removePendingImage 单独回收）
   useEffect(
@@ -148,12 +160,13 @@ export function AgentChatPanel({
   onSummarySettledRef.current = onSummarySettled;
   const onFirstSendRef = useRef(onFirstSend);
   onFirstSendRef.current = onFirstSend;
-  // 父层 session prop 状态下降沿（active→converted/closed，如任务终态归档或会话页显式「结束」）
-  // → 本地立即转只读，不等下一轮轮询（2s 延迟内输入框仍可键入，结束操作应即时生效）
+  // 父层 session prop 状态变化即时镜像（T-80 起双向）：下降沿（active→converted/closed，如任务
+  // 终态归档或会话页显式「结束」）→ 本地立即转只读，不等下一轮轮询（2s 延迟内输入框仍可键入，
+  // 结束操作应即时生效）；上升沿（converted→active，接续复活成功父层回写）→ 立即解除只读
   const sessionStatusRef = useRef(session?.status);
   useEffect(() => {
-    if (session && sessionStatusRef.current === 'active' && session.status !== 'active') {
-      setSess((prev) => (prev && prev.id === session.id && prev.status === 'active' ? { ...prev, status: session.status } : prev));
+    if (session && sessionStatusRef.current !== session.status) {
+      setSess((prev) => (prev && prev.id === session.id && prev.status !== session.status ? { ...prev, status: session.status } : prev));
     }
     sessionStatusRef.current = session?.status;
   }, [session]);
@@ -262,16 +275,18 @@ export function AgentChatPanel({
   }
 
   const send = async (content: string, imageIds?: number[]): Promise<void> => {
-    // 只读守卫：T-β 三态——converted（随任务终态归档）/closed（人工弃置）均不可再发
-    if (sending || pending || (sess !== null && sess.status !== 'active')) return;
-    // 草稿态：首条消息经父层原子建会话（成功后父层绑定会话 + key 重挂载为绑定态）
-    if (draft) {
-      if (draftNoProject || !onFirstSendRef.current) return;
+    if (sending || pending) return;
+    // 只读守卫：T-β 三态——converted（随任务终态归档）/closed（人工弃置）均不可再发；
+    // 复活草稿态例外（T-80）：首条消息经父层复活端点放行（converted → active 原子完成）
+    if (!draft && !reviveMode && (sess !== null && sess.status !== 'active')) return;
+    // 草稿/复活态：首条消息经父层原子建会话/复活（成功后父层绑定会话，key/轮询平滑接管）
+    if (draft || reviveMode) {
+      if ((draft && draftNoProject) || !onFirstSendRef.current) return;
       setSending(true);
       setSendError(null);
       try {
         await onFirstSendRef.current(content, imageIds);
-        // 成功路径由父层重挂载承接，无需本地善后
+        // 成功路径由父层绑定/复活会话承接，无需本地善后
       } catch (err) {
         setSendError(err instanceof ApiError ? err.code : 'send_failed');
         // 输入回填（消息未落库无处可显，回填才可重试/修改；待发送图片队列本就未清空）
@@ -391,8 +406,9 @@ export function AgentChatPanel({
   /** Ctrl+V 粘贴截图：剪贴板含图片文件 → 拦截默认粘贴（防占位文本插进输入框）走统一
    *  选图上传管线（类型/大小/条数校验同源）；纯文本粘贴不动（默认行为自然落回 textarea） */
   const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>): void => {
-    // 只读守卫同 send：converted/closed 均不可粘贴图片（草稿态仍走选项目提示分支）
-    if ((sess !== null && sess.status !== 'active') || draftNoProject) return;
+    // 只读守卫同 send：converted/closed 均不可粘贴图片（复活态放行——随首条消息下发；
+    // 草稿态仍走选项目提示分支）
+    if ((!draft && !reviveMode && sess !== null && sess.status !== 'active') || draftNoProject) return;
     const items = e.clipboardData?.items;
     if (!items) return;
     const files: File[] = [];
@@ -421,8 +437,9 @@ export function AgentChatPanel({
   };
 
   // 只读 = 非 active 会话（T-β 三态：converted=随任务终态归档 / closed=人工弃置，均只读）；
+  // 复活草稿态例外（T-80：首条消息复活会话，历史已展示、输入可发）；
   // 草稿态 sess=null 不禁用输入（会话未建，首条消息建会话）
-  const closed = sess !== null && sess.status !== 'active';
+  const closed = !reviveMode && sess !== null && sess.status !== 'active';
   const readonlyText = sess?.status === 'converted' ? '会话已随任务终态归档（只读）' : '会话已结束（只读）';
   const canSubmit =
     !closed && !sending && !pending && !uploading && !draftNoProject && (input.trim() !== '' || pendingImages.length > 0);
@@ -431,10 +448,18 @@ export function AgentChatPanel({
     <div className="chat-panel" data-testid="chat-panel" aria-label="Agent 沟通">
       <div className="chat-header">
         <div className="chat-header-text">
-          <h3>
-            <Icon name="messages-square" />
-            Agent 沟通
-          </h3>
+          <div className="chat-header-title-row">
+            <h3>
+              <Icon name="messages-square" />
+              Agent 沟通
+            </h3>
+            {/* 接续聊天继承/降级徽章（T-80）：绿=将复用源会话（历史随任务继承）；灰蓝=降级新建 */}
+            {headerBadge ? (
+              <span className={`chat-reuse-badge tone-${headerBadge.tone}`} data-testid="chat-header-badge" title={headerBadge.title}>
+                {headerBadge.text}
+              </span>
+            ) : null}
+          </div>
           <p className="field-hint">
             {draft
               ? '与 Agent 对话澄清需求、确认方案（可发送图片辅助说明）；发出第一条消息即创建沟通会话并绑定当前所选项目'

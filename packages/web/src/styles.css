@@ -2029,6 +2029,81 @@ input[type='radio'] {
   color: var(--accent);
   border-color: #0ea5e966;
 }
+/* 会话头接续链条（T-80）：历史灰化可点、链尾=当前绑定高亮（followup_of 串接可视化） */
+.chat-chain {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.chat-chain-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.chat-chain-arrow {
+  color: var(--muted);
+  font-size: 12px;
+}
+.chat-chain-chip {
+  font-size: 11px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  background: var(--panel-2);
+  cursor: pointer;
+}
+.chat-chain-chip:hover {
+  color: var(--text);
+  border-color: var(--muted);
+}
+.chat-chain-chip.current {
+  color: #fff;
+  background: #2563eb;
+  border-color: #2563eb;
+  cursor: pointer;
+}
+.chat-chain-chip.current:hover {
+  background: #1d4fd7;
+}
+.chat-chain-ellipsis {
+  color: var(--muted);
+  font-size: 12px;
+  padding: 0 2px;
+  cursor: default;
+}
+/* 接续聊天继承/降级徽章（T-80，AgentChatPanel 头部）：
+   reuse=绿「将复用源会话」；new=灰蓝「新建会话（源任务摘要已烘入）」 */
+.chat-header-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.chat-reuse-badge {
+  flex: none;
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-reuse-badge.tone-reuse {
+  color: #16a34a;
+  border-color: #16a34a55;
+  background: #16a34a14;
+}
+.chat-reuse-badge.tone-new {
+  color: #64748b;
+  border-color: #64748b55;
+  background: #64748b14;
+}
 .chats-detail-empty {
   margin: 24px 0;
 }

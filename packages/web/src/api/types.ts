@@ -251,6 +251,9 @@ export interface ChatSession {
   status: ChatSessionStatus;
   /** 绑定任务引用（互链；无绑定 = null；旧 hub 缺省容错） */
   task?: ChatSessionTaskRef | null;
+  /** 绑定任务链（T-80 接续复活）：历史绑定任务按 followup_of 串接（祖先→链尾=当前绑定）；
+   *  会话头接续链条渲染数据源；旧 hub 无此字段容错为 undefined */
+  task_chain?: ChatSessionTaskRef[];
   /** 最近一轮 Agent CLI 会话（Hub 内部接续用；Web 只读展示） */
   session_id: string | null;
   /** 「从对话生成」最新成功产物（未生成/解析失败为 null） */

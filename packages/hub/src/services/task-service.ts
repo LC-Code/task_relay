@@ -111,14 +111,21 @@ export function createTaskForUser(
   }
   // 聊天会话转化校验（T-β 伴随频道模型；全部前置通过才建任务，与 image_ids 同批防半途失败）：
   // ① 不存在/他人/跨项目 → 404 语义 chat_session_not_found（跨项目拒收防错误仓库上下文烘入）；
-  // ② 须 active：converted（已转化归档）/closed（人工弃置）不可转化 → 409 session_not_active；
+  // ② 须 active：closed（人工弃置）不可转化 → 409 session_not_active；converted（已转化归档）
+  //    仅接续场景（followup_of 非空）放行——接续复活（T-80）：任务创建成功后会话回 active 并
+  //    绑定接续任务，沟通记录经 buildChatContextBlock 全量烘入；非接续带 converted 仍 409；
   // ③ 有进行中回合（Agent 回复中）→ 409 turn_in_progress（稍候再转，与 summarize 同语义）；
   // ④ 无其他非终态任务占用（伴随频道独占）→ 409 chat_session_occupied
   let chatImageIds: number[] = [];
+  let revivableConverted = false;
   if (input.chat_session_id !== undefined && input.chat_session_id !== null) {
     const chat = getChatSessionRow(db, input.chat_session_id, userId);
     if (!chat || chat.project_id !== input.project_id) return { ok: false, code: 'chat_session_not_found' };
-    if (chat.status !== 'active') return { ok: false, code: 'session_not_active' };
+    const followupMode = input.followup_of !== null && input.followup_of !== undefined;
+    if (chat.status !== 'active') {
+      if (!(followupMode && chat.status === 'converted')) return { ok: false, code: 'session_not_active' };
+      revivableConverted = true;
+    }
     if (hasActivePendingTurn(db, chat.id)) return { ok: false, code: 'turn_in_progress' };
     if (countActiveBoundTasks(db, chat.id) > 0) return { ok: false, code: 'chat_session_occupied' };
     // 完整转存：会话消息引用的图片随建任务一并转存为任务附件（screenshot 通道——执行 Agent
@@ -141,57 +148,65 @@ export function createTaskForUser(
     if (!up) return { ok: false, code: 'upload_not_found' };
     uploads.push(up);
   }
-  const row = createTask(db, {
-    user_id: userId,
-    project_id: input.project_id,
-    title: input.title,
-    description: input.description ?? null,
-    priority: input.priority ?? 'medium',
-    permission_mode: null,
-    timeout_s: input.timeout_s ?? null,
-    max_budget_usd: input.max_budget_usd ?? null,
-    auto_commit_push: input.auto_commit_push === false ? 0 : 1,
-    followup_of: null,
-    parent_source: null,
-    chat_session_id: input.chat_session_id ?? null,
-  });
-  // 聊天会话生命周期（T-β）：绑定即「转化」——会话保持 active 成为任务伴随频道（不再关闭；
-  // 沟通记录已烘入本任务 assign prompt）；其他任务对本会话的残留引用清除（转化独占绑定，
-  // 唯残留来源 = 软解绑的 cancelled 任务行——其引用被本任务取代，重排队恢复绑定判据失效）
-  if (input.chat_session_id) {
-    db.prepare('UPDATE tasks SET chat_session_id = NULL WHERE chat_session_id = ? AND id != ?').run(
-      input.chat_session_id,
-      row.id,
-    );
-  }
-  // followup_of/parent_source 存内部 id（public_id 已由服务层校验归属）
-  if (input.followup_of) {
-    const src = getTaskByPublicId(db, input.followup_of);
-    db.prepare('UPDATE tasks SET followup_of = ? WHERE id = ?').run(src!.id, row.id);
-  }
-  if (input.parent_source) {
-    const src = getTaskByPublicId(db, input.parent_source);
-    db.prepare('UPDATE tasks SET parent_source = ? WHERE id = ?').run(src!.id, row.id);
-  }
-  // 图片/SVG 线框转写为任务附件（(task_id,sha256) 去重；storage_path 复用内容寻址路径；
-  // svg 定稿以文件名约定识别——final-<消息id>.svg，见 shared svg.ts），随后删除预上传行
-  for (const up of uploads) {
-    const dup = db.prepare('SELECT id FROM artifacts WHERE task_id = ? AND sha256 = ?').get(row.id, up.sha256);
-    if (!dup) {
-      insertArtifact(db, {
-        task_id: row.id,
-        user_id: userId,
-        filename: up.filename,
-        title: null,
-        kind: 'screenshot',
-        mime_type: up.mime_type,
-        size: up.size,
-        storage_path: up.storage_path,
-        sha256: up.sha256,
-      });
+  // 建任务 + 会话绑定/复活 + followup 谱系 + 附件转写单事务提交（复活与绑定原子生效，T-80；
+  // createTask 内嵌事务由 better-sqlite3 以 savepoint 展开不冲突）。revive 须在引用清除前：
+  // 复活守卫只看会话自身 status，清除副作用不影响，仅保证半途失败时全部回滚不留半态
+  const row = db.transaction(() => {
+    const created = createTask(db, {
+      user_id: userId,
+      project_id: input.project_id,
+      title: input.title,
+      description: input.description ?? null,
+      priority: input.priority ?? 'medium',
+      permission_mode: null,
+      timeout_s: input.timeout_s ?? null,
+      max_budget_usd: input.max_budget_usd ?? null,
+      auto_commit_push: input.auto_commit_push === false ? 0 : 1,
+      followup_of: null,
+      parent_source: null,
+      chat_session_id: input.chat_session_id ?? null,
+    });
+    // 聊天会话生命周期（T-β）：绑定即「转化」——会话保持 active 成为任务伴随频道（不再关闭；
+    // 沟通记录已烘入本任务 assign prompt）；其他任务对本会话的残留引用清除（转化独占绑定，
+    // 唯残留来源 = 软解绑的 cancelled 任务行——其引用被本任务取代，重排队恢复绑定判据失效）
+    if (input.chat_session_id) {
+      // 接续复活（T-80）：converted 会话经接续建任务回 active（先复活再清残留，同一事务）
+      if (revivableConverted) reactivateChatSession(db, input.chat_session_id);
+      db.prepare('UPDATE tasks SET chat_session_id = NULL WHERE chat_session_id = ? AND id != ?').run(
+        input.chat_session_id,
+        created.id,
+      );
     }
-    db.prepare('DELETE FROM uploads WHERE id = ?').run(up.id);
-  }
+    // followup_of/parent_source 存内部 id（public_id 已由服务层校验归属）
+    if (input.followup_of) {
+      const src = getTaskByPublicId(db, input.followup_of);
+      db.prepare('UPDATE tasks SET followup_of = ? WHERE id = ?').run(src!.id, created.id);
+    }
+    if (input.parent_source) {
+      const src = getTaskByPublicId(db, input.parent_source);
+      db.prepare('UPDATE tasks SET parent_source = ? WHERE id = ?').run(src!.id, created.id);
+    }
+    // 图片/SVG 线框转写为任务附件（(task_id,sha256) 去重；storage_path 复用内容寻址路径；
+    // svg 定稿以文件名约定识别——final-<消息id>.svg，见 shared svg.ts），随后删除预上传行
+    for (const up of uploads) {
+      const dup = db.prepare('SELECT id FROM artifacts WHERE task_id = ? AND sha256 = ?').get(created.id, up.sha256);
+      if (!dup) {
+        insertArtifact(db, {
+          task_id: created.id,
+          user_id: userId,
+          filename: up.filename,
+          title: null,
+          kind: 'screenshot',
+          mime_type: up.mime_type,
+          size: up.size,
+          storage_path: up.storage_path,
+          sha256: up.sha256,
+        });
+      }
+      db.prepare('DELETE FROM uploads WHERE id = ?').run(up.id);
+    }
+    return created;
+  })();
   return { ok: true, task: getTask(db, row.id, userId) as TaskRow };
 }
 

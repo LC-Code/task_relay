@@ -94,7 +94,69 @@ export function boundTaskRefOf(db: Database.Database, sessionId: number): ChatSe
   return row ? { public_id: row.public_id, status: row.status as ChatSessionTaskRef['status'] } : null;
 }
 
-/** 会话行 → DTO（含绑定任务引用；db 由调用方传入——路由层单例 req.server.db） */
+/** 绑定任务链上限（防御性；正常链长 = 接续代数，个位量级） */
+const SESSION_CHAIN_MAX = 50;
+
+/**
+ * 会话绑定任务链（T-80 接续复活）：本会话全部绑定任务（tasks.chat_session_id 指向本会话，
+ * 含终态/软解绑残留引用行）按 followup_of 串接为祖先→链尾有序数组；链尾=最新绑定（与
+ * boundTaskRefOf 同一引用）。链内 followup_of 指向链外任务（如某代接续未绑定本会话）视为
+ * 链头（悬空引用不追溯）；环引用按 id 序兜底截断；多根（理论不可达，防御）按根 id 序拼接。
+ * 无绑定任务 → 空数组。会话头接续链条渲染（当前高亮/历史可点）数据源。
+ */
+export function chatSessionTaskChain(db: Database.Database, sessionId: number): ChatSessionTaskRef[] {
+  interface ChainRow {
+    id: number;
+    public_id: string;
+    status: string;
+    followup_of: number | null;
+  }
+  const rows = db
+    .prepare('SELECT id, public_id, status, followup_of FROM tasks WHERE chat_session_id = ? ORDER BY id ASC')
+    .all(sessionId) as ChainRow[];
+  if (rows.length === 0) return [];
+  const byPublicId = new Map(rows.map((r) => [r.public_id, r]));
+  const inChain = new Set<number>();
+  const out: ChatSessionTaskRef[] = [];
+  const pushRow = (r: ChainRow): void => {
+    inChain.add(r.id);
+    out.push({ public_id: r.public_id, status: r.status as ChatSessionTaskRef['status'] });
+  };
+  // 根 = followup_of 为空 / 悬空（指向链外任务，如某代接续未绑定本会话）；多根按 id 序拼接
+  const isRoot = (r: ChainRow): boolean => {
+    if (r.followup_of === null) return true;
+    const prevPublicId = publicIdOfInternal(db, r.followup_of);
+    return prevPublicId === null || !byPublicId.has(prevPublicId);
+  };
+  const roots = rows.filter(isRoot);
+  for (const root of roots) {
+    if (out.length >= SESSION_CHAIN_MAX) break;
+    if (inChain.has(root.id)) continue;
+    pushRow(root);
+    // 沿链尾向后继走：next = 链内 followup_of 指向当前行的最小 id 行（rows 本就 id 升序）
+    let cur = root;
+    while (out.length < SESSION_CHAIN_MAX) {
+      const next = rows.find((r) => !inChain.has(r.id) && r.followup_of === cur.id);
+      if (!next) break;
+      pushRow(next);
+      cur = next;
+    }
+  }
+  // 兜底：环引用等未入链行按 id 序补齐（防数据异常静默丢任务）
+  for (const r of rows) {
+    if (out.length >= SESSION_CHAIN_MAX) break;
+    if (!inChain.has(r.id)) pushRow(r);
+  }
+  return out;
+}
+
+/** 内部 id → public_id（chatSessionTaskChain 链内判定用；悬空 → null） */
+function publicIdOfInternal(db: Database.Database, internalId: number): string | null {
+  const row = db.prepare('SELECT public_id FROM tasks WHERE id = ?').get(internalId) as { public_id: string } | undefined;
+  return row?.public_id ?? null;
+}
+
+/** 会话行 → DTO（含绑定任务引用与绑定链；db 由调用方传入——路由层单例 req.server.db） */
 export function toChatSessionDTO(db: Database.Database, row: ChatSessionRow): ChatSessionDTO {
   let summary: ChatSessionDTO['summary'] = null;
   if (row.summary_json) {
@@ -108,6 +170,7 @@ export function toChatSessionDTO(db: Database.Database, row: ChatSessionRow): Ch
     session_id: row.session_id,
     summary,
     task: boundTaskRefOf(db, row.id),
+    task_chain: chatSessionTaskChain(db, row.id),
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
@@ -249,6 +312,63 @@ export function createChatSessionWithFirstMessageForUser(
  *  绑定守卫在路由层（非终态任务绑定 → 409 chat_session_bound，先处理任务） */
 export function closeChatSession(db: Database.Database, chatSessionId: number): void {
   db.prepare("UPDATE chat_sessions SET status = 'closed', updated_at = datetime('now') WHERE id = ? AND status = 'active'").run(chatSessionId);
+}
+
+/**
+ * 复活会话并携首条消息原子完成（T-80 接续复活）：converted 会话发起接续任务时，首条消息
+ * 发出即 converted → active + 落首条 pending 消息 + 派发 chat_assign（单事务，任一步校验
+ * 失败不落库不复活）。仅 converted 放行（active 会话直接走消息端点；closed 人工弃置不复活
+ * ——与建任务四校验「closed 不复活」不变量同源）；违规 → session_not_active。
+ * 复活≠绑定：绑定发生在接续任务创建时（task-service），此处会话回 active 未绑定——
+ * 用户放弃建任务也无损（会话可在会话中心找回续聊，对齐 T-α 草稿态语义）。
+ * CLI 会话接续：复活后 session.session_id 仍在 → chat_assign 携 resume（沟通上下文无缝衔接）；
+ * 已丢失则 prompt 全量转写兜底（buildChatTurnPrompt 首轮角色块语义，不依赖 CLI 会话存活）。
+ */
+export function reviveChatSessionWithFirstMessageForUser(
+  db: Database.Database,
+  userId: number,
+  sessionId: number,
+  content: string,
+  agentId: number,
+  opts: { imageIds?: number[] } = {},
+): ChatServiceResult<{ session: ChatSessionRow; message: ChatMessageRow; dispatch: ChatDispatch }> {
+  const row = getChatSessionRow(db, sessionId, userId);
+  if (!row) return { ok: false, code: 'not_found' };
+  if (row.status !== 'converted') return { ok: false, code: 'session_not_active' };
+  const imageIds = opts.imageIds ?? [];
+  if (content.trim() === '' && imageIds.length === 0) return { ok: false, code: 'invalid_request' };
+  const refs = imageIds.length > 0 ? resolveChatImageRefs(db, userId, imageIds) : { ok: true as const, attachments: [] as ChatImageAttachment[] };
+  if (!refs.ok) return { ok: false, code: refs.code };
+  // 项目必在（FK CASCADE 同消息路径）；回合守卫先于复活（懒过期消解超时 pending 后：
+  // 仍有进行中回合 → turn_in_progress 稍候；消息达上限 → message_cap；全部前置通过才迁移）
+  const project = getProject(db, row.project_id, userId);
+  expireStaleChatTurns(db, row.id);
+  const pending = (db.prepare("SELECT COUNT(*) AS n FROM chat_messages WHERE chat_session_id = ? AND status = 'pending'").get(row.id) as { n: number }).n;
+  if (pending > 0) return { ok: false, code: 'turn_in_progress' };
+  const cap = (db.prepare('SELECT COUNT(*) AS n FROM chat_messages WHERE chat_session_id = ?').get(row.id) as { n: number }).n;
+  if (cap >= CHAT_MESSAGE_CAP) return { ok: false, code: 'message_cap' };
+  const attachmentsJson = refs.attachments.length > 0 ? JSON.stringify(refs.attachments) : null;
+  const { session: sessionRow, message: messageRow } = db.transaction(() => {
+    db.prepare("UPDATE chat_sessions SET status = 'active', updated_at = datetime('now') WHERE id = ? AND status = 'converted'").run(row.id);
+    const s = db.prepare('SELECT * FROM chat_sessions WHERE id = ?').get(row.id) as ChatSessionRow;
+    const mInfo = db
+      .prepare(
+        "INSERT INTO chat_messages (chat_session_id, role, kind, content, status, attachments_json) VALUES (?, 'user', 'message', ?, 'pending', ?)",
+      )
+      .run(row.id, content, attachmentsJson);
+    const m = db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(Number(mInfo.lastInsertRowid)) as ChatMessageRow;
+    return { session: s, message: m };
+  })();
+  const prompt = buildChatTurnPrompt(db, sessionRow, content, project, refs.attachments);
+  return {
+    ok: true,
+    session: sessionRow,
+    message: messageRow,
+    dispatch: {
+      agentId,
+      frame: buildAssignFrame(sessionRow, messageRow, prompt, project, sessionRow.session_id ?? undefined, refs.attachments),
+    },
+  };
 }
 
 /** 会话转化归档（T-β）：任务终态（done/failed，含僵尸处置 failed 路径）收尾调用——

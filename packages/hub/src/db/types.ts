@@ -118,7 +118,7 @@ export interface ChatSessionRow {
   project_id: number;
   /** 最近一轮 Agent CLI 会话 id（resume 接续；executor_error 失败后清空防死会话卡死） */
   session_id: string | null;
-  status: 'active' | 'closed';
+  status: 'active' | 'converted' | 'closed';
   /** 「从对话生成」最新成功产物 JSON {"title","description"}（无/解析失败为 null） */
   summary_json: string | null;
   /** 接续源任务内部 id（null=普通新建聊天；创建时归属+同项目校验，首轮 prompt 烘入源任务上下文） */

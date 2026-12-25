@@ -453,6 +453,9 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
             title: task.title,
             description: task.description,
             projectId: task.project_id,
+            // 源任务沟通会话（T-80 接续继承候选）：对话框按会话现状分派继承复活/降级新建；
+            // null = 源任务无会话（新建通道，现状不变）
+            chatSessionId: task.chat_session_id ?? null,
           }}
           onClose={() => setFollowupOpen(false)}
           onCreated={(newId) => {
