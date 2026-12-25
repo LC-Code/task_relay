@@ -98,10 +98,18 @@ describe('decideHelloUpgrade 判定矩阵（§5/§6）', () => {
     expect(d.setState).toBeUndefined();
   });
 
-  it('推送进行中（pushed/accepted/draining）→ 不重推（agent 侧 pending-upgrade.json 续跑）', () => {
-    for (const state of ['pushed', 'accepted', 'draining']) {
+  it('pushed（hub 已发帧但无 agent 回执）+ 仍落后 → 重推（hello 对账恢复死锁；agent 侧幂等）', () => {
+    const d = decideHelloUpgrade({ version: '0.1.0', caps: ['upgrade'], upgradeState: 'pushed' });
+    expect(d.push).toEqual({ version: BASELINE, src: '/install/agent-src.tgz', sha256: SHA });
+    expect(d.setState).toBe('pushed');
+    expect(d.reason).toContain('re-push');
+  });
+
+  it('accepted/draining（agent 回执证明已受理处理中）→ 不重推不打扰（pending 持久化保证终局）', () => {
+    for (const state of ['accepted', 'draining']) {
       const d = decideHelloUpgrade({ version: '0.1.0', caps: ['upgrade'], upgradeState: state });
       expect(d.push, state).toBeUndefined();
+      expect(d.setState, state).toBeUndefined();
     }
   });
 
@@ -233,6 +241,33 @@ describe('WS 集成：hello 推送 + 状态机 + 派发排除（§6/§10）', ()
     expect(row.upgrade_state).toBe('failed');
     expect(parseUpgradeInfo(row.upgrade_state_json)).toEqual({ stage: 'verify', error: 'sha256 mismatch' });
     ws.close();
+  });
+
+  it('pushed 无回执 + 重连仍落后 → hello 对账重推（2026-12-26 死锁自校准出口）；状态保持 pushed', async () => {
+    const made = mkAgent(ctx.db, userId, mkProject(ctx.db, userId, '/home/u/repush').id);
+    const c1 = await connectAgent(made.token, { ...helloBase, version: '0.1.0', caps: ['upgrade'] });
+    // 首推到达（state=pushed）；模拟 agent 忽略/帧丢失：不发任何 upgrade 回执 → 断开重连
+    await sleep(150);
+    expect(c1.frames.some((f) => f.type === 'upgrade')).toBe(true);
+    expect(agentRow(made.agent.id).upgrade_state).toBe('pushed');
+    c1.ws.close();
+    await sleep(120);
+    const c2 = await connectAgent(made.token, { ...helloBase, version: '0.1.0', caps: ['upgrade'] });
+    await sleep(150);
+    // 重连对账重推：第二次连接再次收到 upgrade 帧（hub 不再被 in-flight 短路卡死）
+    expect(c2.frames.some((f) => f.type === 'upgrade')).toBe(true);
+    expect(agentRow(made.agent.id).upgrade_state).toBe('pushed');
+    // 对照：agent 回执 accepted 后重连 → 不重推（回执证明处理中，不打扰 drain）
+    c2.ws.send(JSON.stringify({ type: 'upgrade_accepted', version: '0.1.0' }));
+    await sleep(80);
+    expect(agentRow(made.agent.id).upgrade_state).toBe('accepted');
+    c2.ws.close();
+    await sleep(120);
+    const c3 = await connectAgent(made.token, { ...helloBase, version: '0.1.0', caps: ['upgrade'] });
+    await sleep(150);
+    expect(c3.frames.some((f) => f.type === 'upgrade')).toBe(false);
+    expect(agentRow(made.agent.id).upgrade_state).toBe('accepted');
+    c3.ws.close();
   });
 });
 

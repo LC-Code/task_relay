@@ -69,6 +69,14 @@ Hub 发版高频（2026-12-21 单日 12+ 次），agent 升级链路空白：
 agent 受理（`pending-upgrade.json` 持久化）→ drain（§10）→ 执行升级（§10 核心模块）→
 重启重连 → hello 上报新版本 → 状态回「最新」。
 
+对账与防死锁（2026-12-26 修复）：`pushed` 是唯一「hub 已发帧、无 agent 回执」的状态——
+重连仍落后即 hello **重推**（帧丢失/agent 侧忽略的自校准出口；agent 侧幂等：同版忽略且由
+resumeOnStartup 自愈、新版接管替换）。`accepted/draining` 有 agent 回执 → 不重推不打扰
+（pending 持久化保证终局；卡死极端情况走 §8 force-upgrade 人工出口）。agent 侧 pending 守卫
+只忽略**同版/更旧**帧——残留 pending 不再拦下更新版本推送（旧守卫曾致「hub 等回执 ↔ agent
+等推送」互等死锁，靠 force-upgrade 解开）。升级完成后 pending 必清（内存+盘；先清盘再发
+done 的抗崩溃顺序；清盘失败只记日志不翻整局，残留文件由下次启动幂等守卫重试清）。
+
 安全：token 鉴权 WS 通道；tarball 下载 sha256 校验；`insertAuditLog` 记录推送
 （action=`agent_upgrade_push`，target=agent_id）；永不降级。
 不支持 caps 的旧 agent → UI 给可复制的**手动升级指令**（§10 入口 A）。

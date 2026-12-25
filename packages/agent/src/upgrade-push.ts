@@ -169,8 +169,9 @@ export class UpgradeChannel {
 
   /** hub upgrade 帧入口（cli.ts handleFrame 调用）。帧策略：
    *  - 执行中（换包秒级窗口）→ 一律忽略（执行不可中断；hub 状态机经 hello 对账自校准）；
-   *  - drain 等待中 + force → 接管（generation+1，旧 run 退出；管理员决断优先于等待）；
-   *  - drain 等待中 + 非 force → 忽略（重复推送）；空闲 → 正常受理。
+   *  - 有 pending + force → 接管（generation+1，旧 run 退出；管理员决断优先于等待）；
+   *  - 有 pending + 非 force → 帧版本更新 → 接管替换（残留 pending 不拦新推送，死锁修复）；
+   *    同版/更旧/不可解析 → 忽略（重复推送）；空闲 → 正常受理。
    *  返回 promise 供调用方等待（帧处理不阻塞——drain 可能数小时）。 */
   onUpgradeFrame(frame: UpgradeFramePayload): Promise<void> {
     if (this.executeActive) {
@@ -178,8 +179,15 @@ export class UpgradeChannel {
       return Promise.resolve();
     }
     if (this.pending && frame.force !== true) {
-      this.deps.log(`upgrade frame for ${frame.version} ignored (already pending ${this.pending.version})`);
-      return Promise.resolve();
+      // 死锁修复（2026-12-26 事故）：残留 pending 不得无条件拦下更新的推送——
+      // 帧核心版本 > pending 核心版本 → 接管替换（generation+1，旧 drain 等待在检查点退出，
+      // 新 run 负责收尾）；同版/更旧 → 仍忽略（重复推送/迟帧不抖）；版本不可解析 → 不妄判（保守忽略）。
+      const cmp = compareVersionCores(frame.version, this.pending.version);
+      if (cmp === null || cmp <= 0) {
+        this.deps.log(`upgrade frame for ${frame.version} ignored (already pending ${this.pending.version})`);
+        return Promise.resolve();
+      }
+      this.deps.log(`upgrade frame for ${frame.version} supersedes pending ${this.pending.version}`);
     }
     const pending: PendingUpgrade = {
       version: frame.version,
@@ -213,7 +221,7 @@ export class UpgradeChannel {
       this.deps.log(`pending upgrade ${p.version} already applied (installed ${installed}); clearing`);
       this.pending = null;
       this.draining = false;
-      this.store.clear();
+      this.clearPendingFile();
       return;
     }
     this.generation += 1;
@@ -300,10 +308,13 @@ export class UpgradeChannel {
         this.sendFailed(core.stage === 'swap' ? 'swap' : 'deps', core.error ?? 'upgrade core failed', true);
         return;
       }
-      // 升级完成：清 pending（重启后无残留）→ done 帧（即将重启重连）→ 监督器重启
+      // 升级完成：清 pending（重启后无残留）→ done 帧（即将重启重连）→ 监督器重启。
+      // 顺序抗崩溃（验收①）：先清内存+盘、再发 done——两步之间进程死亡也无 pending 残留；
+      // 清盘失败不翻整局（clearPendingFile 只记日志）：done 如实上报，残留文件由下次启动
+      // resumeOnStartup 幂等守卫（installed >= pending → 清）重试收敛。
       this.pending = null;
       this.draining = false;
-      this.store.clear();
+      this.clearPendingFile();
       this.deps.send({ type: 'upgrade_done', version: core.version ?? p.version });
       const restart = (this.deps.restartImpl ?? (() => restartAgent()))();
       if (!restart.restarted) {
@@ -324,8 +335,18 @@ export class UpgradeChannel {
     this.draining = false;
     if (!keepPending) {
       this.pending = null;
-      this.store.clear();
+      this.clearPendingFile();
     }
     this.deps.send({ type: 'upgrade_failed', stage, error });
+  }
+
+  /** 清 pending 文件（尽力而为，验收①兜底）：失败只记日志——绝不把已完成的升级翻成 failed、
+   *  绝不让 resumeOnStartup（void 调用）因未处理 rejection 崩进程；残留文件下次启动由幂等守卫重试清。 */
+  private clearPendingFile(): void {
+    try {
+      this.store.clear();
+    } catch (err) {
+      this.deps.log(`pending-upgrade.json clear failed (retry on next startup): ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 }

@@ -177,6 +177,10 @@ describe('普通推送升级（§6/§10）', () => {
     await promise;
     expect(frameTypes(h.frames)).toContain('upgrade_done');
     expect(h.restarts.count).toBe(1);
+    // 验收①：done 路径 pending 必清（内存 + 盘上文件；drain→done 后无残留）
+    expect(h.channel.current()).toBeNull();
+    expect(h.channel.isDraining()).toBe(false);
+    expect(new PendingUpgradeStore(join(h.confDir, 'pending-upgrade.json')).load().pending).toBeNull();
   });
 
   it('下载 HTTP 失败 → failed{download}；pending 保留（重启自愈重试）', async () => {
@@ -274,6 +278,9 @@ describe('启动重载（§10 deferred 持久化）', () => {
     const h2 = mkHarnessWithStore(h.confDir);
     await h2.channel.resumeOnStartup();
     expect(frameTypes(h2.frames)).toEqual(['upgrade_accepted', 'upgrade_done']);
+    // 验收①：启动续跑→done 同样必清 pending（内存 + 盘）
+    expect(h2.channel.current()).toBeNull();
+    expect(new PendingUpgradeStore(join(h2.confDir, 'pending-upgrade.json')).load().pending).toBeNull();
   });
 
   it('幂等守卫：已换入版本 >= 目标（升级成功后崩溃残留）→ 清盘即毕，不再升级', async () => {
@@ -292,6 +299,76 @@ describe('启动重载（§10 deferred 持久化）', () => {
     expect(frameTypes(h2.frames)).toEqual([]); // 无帧（hello 报最新已自校准 hub 状态）
     expect(h2.restarts.count).toBe(0);
     expect(new PendingUpgradeStore(join(h.confDir, 'pending-upgrade.json')).load().pending).toBeNull();
+  });
+});
+
+describe('pending 残留死锁修复（2026-12-26 事故：残留 pending 拦下新版推送 ↔ hub pushed 短路互等）', () => {
+  it('残留 pending（0.3.11）+ 推更新版本（0.3.12）→ 接管替换并升级，不再忽略（事故现场重现）', async () => {
+    const h = mkHarness();
+    // 模拟残留：上一进程受理落盘后升级未完成（drain 中崩溃 / 带外人工升级）→ pending 文件滞留
+    new PendingUpgradeStore(join(h.confDir, 'pending-upgrade.json')).save({
+      version: '0.3.11+92580ba',
+      src: '/install/agent-src.tgz',
+      sha256: TgzSha,
+      accepted_at: '2026-12-25T00:00:00.000Z',
+    });
+    const h2 = mkHarnessWithStore(h.confDir); // 新进程：构造器加载残留 pending
+    expect(h2.channel.current()?.version).toBe('0.3.11+92580ba');
+    await h2.channel.onUpgradeFrame({ version: '0.3.12+7911c83', src: '/install/agent-src.tgz', sha256: TgzSha });
+    // 更新版本不再被忽略：受理 → done → 重启一次；pending 内存+盘全清
+    expect(frameTypes(h2.frames)).toEqual(['upgrade_accepted', 'upgrade_done']);
+    expect(h2.frames[0]).toMatchObject({ type: 'upgrade_accepted', version: '0.3.12+7911c83' });
+    expect(h2.restarts.count).toBe(1);
+    expect(h2.channel.current()).toBeNull();
+    expect(h2.channel.isDraining()).toBe(false);
+    expect(new PendingUpgradeStore(join(h2.confDir, 'pending-upgrade.json')).load().pending).toBeNull();
+  });
+
+  it('新版本帧接管旧 drain 等待：旧 run 检查点静默退出，仅新版本执行（done×1、重启×1）', async () => {
+    const h = mkHarness();
+    h.busy.value = true;
+    const first = h.channel.onUpgradeFrame({ version: '0.3.11', src: '/install/agent-src.tgz', sha256: TgzSha });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(frameTypes(h.frames)).toContain('upgrade_deferred'); // 旧 run 在 drain 等待
+    const second = h.channel.onUpgradeFrame({ version: '0.3.12', src: '/install/agent-src.tgz', sha256: TgzSha });
+    expect(h.channel.current()?.version).toBe('0.3.12'); // 替换立即生效（generation+1）
+    h.busy.value = false;
+    await Promise.all([first, second]);
+    const done = h.frames.filter((f) => f.type === 'upgrade_done');
+    expect(done).toHaveLength(1); // 旧 run 不二次执行（无双换包）
+    expect(h.restarts.count).toBe(1);
+    expect(h.frames.filter((f) => f.type === 'upgrade_accepted').at(-1)).toMatchObject({ version: '0.3.12' });
+    expect(h.channel.current()).toBeNull();
+  });
+
+  it('同版/更旧/不可解析版本帧 → 有 pending 时仍忽略（重复推送与迟帧不抖动）', async () => {
+    const h = mkHarness();
+    new PendingUpgradeStore(join(h.confDir, 'pending-upgrade.json')).save({
+      version: '0.4.0',
+      src: '/install/agent-src.tgz',
+      sha256: TgzSha,
+      accepted_at: '2026-12-25T00:00:00.000Z',
+    });
+    const h2 = mkHarnessWithStore(h.confDir);
+    await h2.channel.onUpgradeFrame({ version: '0.4.0', src: '/install/agent-src.tgz', sha256: TgzSha }); // 同版 → 忽略
+    await h2.channel.onUpgradeFrame({ version: '0.3.9', src: '/install/agent-src.tgz', sha256: TgzSha }); // 更旧 → 忽略
+    await h2.channel.onUpgradeFrame({ version: 'garbage', src: '/install/agent-src.tgz', sha256: TgzSha }); // 不可解析 → 不妄判
+    expect(frameTypes(h2.frames)).toEqual([]);
+    expect(h2.restarts.count).toBe(0);
+    expect(h2.channel.current()?.version).toBe('0.4.0'); // 残留 pending 保留（待 resumeOnStartup 或更新帧处置）
+  });
+
+  it('清盘失败（验收①兜底）→ 不翻已完成的升级：done 照发 + 重启照做；内存 pending 已清、日志留痕', async () => {
+    const h = mkHarness();
+    // 目录占据 pending 文件路径 → save 的 rename 与 clear 的 rmSync 均抛 EISDIR（持久化/清盘双失败注入）
+    mkdirSync(join(h.confDir, 'pending-upgrade.json'), { recursive: true });
+    const h2 = mkHarnessWithStore(h.confDir);
+    await h2.channel.onUpgradeFrame({ version: '0.4.0', src: '/install/agent-src.tgz', sha256: TgzSha });
+    expect(frameTypes(h2.frames)).toEqual(['upgrade_accepted', 'upgrade_done']); // 清盘失败不把完成翻成 failed
+    expect(h2.restarts.count).toBe(1);
+    expect(h2.channel.current()).toBeNull(); // 内存已清（本会话不再被残留拦帧）
+    expect(h2.logs.some((l) => l.includes('clear failed'))).toBe(true); // 失败留痕不静默
+    expect(h2.logs.some((l) => l.includes('persist failed'))).toBe(true);
   });
 });
 

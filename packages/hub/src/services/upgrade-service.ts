@@ -11,6 +11,7 @@ import { loadBaselineSha256, loadBaselineVersion } from '../install/version.js';
  * 状态机（§6，last-writer-wins，hello 对账自校准）：
  *   hello behind+caps → pushed（下发 upgrade 帧）→ accepted（受理）→ draining（deferred 等待）
  *   → done（完成待重连）→ hello 报 latest → 清空；任一阶段 upgrade_failed → failed。
+ *   pushed 无 agent 回执 + 重连仍落后 → 重推恢复（帧丢失/agent 忽略的死锁自校准出口）。
  * 派发排除：UPGRADE_INFLIGHT_STATES（pushed/accepted/draining）期间 dispatchForAgent 跳过该 agent。
  */
 
@@ -51,9 +52,15 @@ export function decideHelloUpgrade(input: HelloUpgradeInput): HelloUpgradeDecisi
   if (!(input.caps ?? []).includes('upgrade')) {
     return { reason: 'behind 但 agent 无 upgrade cap（旧版本 → 手动升级路径）' };
   }
-  if (input.upgradeState !== null && UPGRADE_INFLIGHT_STATES.includes(input.upgradeState as AgentUpgradeState)) {
-    // 推送进行中：不重推（agent 侧 pending-upgrade.json 持久化，重启续跑——§10 deferred 不丢）
-    return { reason: `push in flight (${input.upgradeState}); no re-push` };
+  // 重推对账（死锁修复，2026-12-26 事故）：'pushed' = hub 已下发 upgrade 帧但未收到任何 agent
+  // 回执（accepted/deferred/done/failed 皆 agent 上行帧）——帧可能传输中丢失或被 agent 侧
+  // 忽略（如 pending-upgrade.json 残留拦帧）。重连仍落后 → 重推恢复；agent 侧幂等（同版忽略且
+  // resumeOnStartup 自愈、新版接管替换——upgrade-push.ts）。这是「hub 等回执 ↔ agent 等推送」
+  // 互相等待死锁的自校准出口。accepted/draining 有 agent 回执 = 已受理处理中（pending 持久化、
+  // 重启续跑——§10 deferred 不丢）→ 不重推不打扰。
+  const rePush = input.upgradeState === 'pushed';
+  if (input.upgradeState !== null && UPGRADE_INFLIGHT_STATES.includes(input.upgradeState as AgentUpgradeState) && !rePush) {
+    return { reason: `push in flight (${input.upgradeState}); no re-push (agent confirmed)` };
   }
   const sha256 = loadBaselineSha256();
   if (!baseline || !sha256) {
@@ -62,7 +69,9 @@ export function decideHelloUpgrade(input: HelloUpgradeInput): HelloUpgradeDecisi
   return {
     push: { version: baseline, src: UPGRADE_TARBALL_SRC, sha256 },
     setState: 'pushed',
-    reason: 'behind + upgrade cap + 校验和可用 → 推送升级',
+    reason: rePush
+      ? 'behind + pushed without agent ack → re-push (hello reconciliation recovery; agent-side idempotent)'
+      : 'behind + upgrade cap + 校验和可用 → 推送升级',
   };
 }
 
