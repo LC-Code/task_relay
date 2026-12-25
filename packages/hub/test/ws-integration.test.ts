@@ -784,7 +784,7 @@ describe('task_live_diff 实时 diff 通道（T-79 乙）', () => {
       live_diff_at: string | null;
     };
 
-  it('上行帧 → 覆盖式存 tasks.live_diff + 属主收 task.live_diff 下行；REST 任务行同源（断线重连兜底）', async () => {
+  it('上行帧 → 覆盖式存 tasks.live_diff 全文 + 属主收 task.live_diff 清单下行（T-98 帧瘦身）；REST 任务行同源（断线重连兜底）', async () => {
     const { userId, jwt } = await seedUser('livediff-a@b.co');
     const { p, agent, token } = stack(userId);
     const userWs = await openUserWs(jwt);
@@ -793,28 +793,49 @@ describe('task_live_diff 实时 diff 通道（T-79 乙）', () => {
     await once(agentWs, (m) => m.type === 'hello_ok', 'hello_ok');
     const task = runningTask(userId, p.id, agent.id, 'livediff-task');
 
-    const frameP = once(userWs, (m) => m.type === 'task.live_diff' && m.diff === 'diff v1', 'live-diff-1');
-    agentWs.send(JSON.stringify({ type: 'task_live_diff', task_id: task.public_id, diff: 'diff v1', truncated: false }));
+    const diffV1 = 'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1,2 @@\n+one';
+    const frameP = once(userWs, (m) => m.type === 'task.live_diff' && Array.isArray(m.files), 'live-diff-1');
+    agentWs.send(JSON.stringify({ type: 'task_live_diff', task_id: task.public_id, diff: diffV1, truncated: false }));
     const frame = await frameP;
-    expect(frame).toMatchObject({ type: 'task.live_diff', task_id: task.public_id, diff: 'diff v1', truncated: false });
+    // 下行帧只带清单元数据（path/±行数），diff 全文不出 Hub（T-98）
+    expect(frame).toMatchObject({
+      type: 'task.live_diff',
+      task_id: task.public_id,
+      files: [{ path: 'src/a.ts', additions: 1, deletions: 0 }],
+      truncated: false,
+    });
     expect(typeof frame.updated_at).toBe('string');
+    expect(frame.diff).toBeUndefined();
     let row = liveDiffRow(task.id);
-    expect(row.live_diff).toBe('diff v1');
+    expect(row.live_diff).toBe(diffV1);
     expect(row.live_diff_truncated).toBe(0);
 
     // 「最新态」覆盖式更新（非事件流水）：第二次上行同列覆盖
-    const frame2P = once(userWs, (m) => m.type === 'task.live_diff' && m.diff === 'diff v2 truncated', 'live-diff-2');
-    agentWs.send(JSON.stringify({ type: 'task_live_diff', task_id: task.public_id, diff: 'diff v2 truncated', truncated: true }));
+    const diffV2 = `${diffV1}\ndiff --git a/src/b.ts b/src/b.ts\n--- a/src/b.ts\n+++ b/src/b.ts\n@@ -1 +1,2 @@\n+two`;
+    const frame2P = once(userWs, (m) => m.type === 'task.live_diff' && Array.isArray(m.files) && m.files.length === 2, 'live-diff-2');
+    agentWs.send(JSON.stringify({ type: 'task_live_diff', task_id: task.public_id, diff: diffV2, truncated: true }));
     await frame2P;
     row = liveDiffRow(task.id);
-    expect(row.live_diff).toBe('diff v2 truncated');
+    expect(row.live_diff).toBe(diffV2);
     expect(row.live_diff_truncated).toBe(1);
 
-    // REST 任务行兜底（断线重连 load() 校准同源）：live_diff 三列随 GET /api/tasks/:publicId 下发
+    // REST 任务行兜底（断线重连 load() 校准同源）：live_diff 全文剥离 → live_diff_files 清单下发（T-98）
     const rest = await app.inject({ method: 'GET', url: `/api/tasks/${task.public_id}`, headers: { authorization: `Bearer ${jwt}` } });
     const restTask = rest.json().task as Record<string, unknown>;
-    expect(restTask.live_diff).toBe('diff v2 truncated');
+    expect(restTask.live_diff).toBeNull();
     expect(restTask.live_diff_truncated).toBe(1);
+    expect(restTask.live_diff_files).toEqual([
+      { path: 'src/a.ts', additions: 1, deletions: 0 },
+      { path: 'src/b.ts', additions: 1, deletions: 0 },
+    ]);
+
+    // 按需 diff 详情接口（T-98）：执行中回 live_diff 快照全文；他用户归属外 404
+    const { jwt: jwtB } = await seedUser('livediff-b@b.co');
+    const detail = await app.inject({ method: 'GET', url: `/api/tasks/${task.public_id}/diff`, headers: { authorization: `Bearer ${jwt}` } });
+    expect(detail.statusCode).toBe(200);
+    expect(detail.json()).toEqual({ diff: diffV2, truncated: true, updated_at: expect.any(String) });
+    const forbidden = await app.inject({ method: 'GET', url: `/api/tasks/${task.public_id}/diff`, headers: { authorization: `Bearer ${jwtB}` } });
+    expect(forbidden.statusCode).toBe(404);
     userWs.close();
     agentWs.close();
   }, 15000);
@@ -841,6 +862,11 @@ describe('task_live_diff 实时 diff 通道（T-79 乙）', () => {
     agentWs.send(JSON.stringify({ type: 'task_live_diff', task_id: task.public_id, diff: 'late', truncated: false }));
     await expect(lateP).rejects.toThrow(/once timeout/);
     expect(liveDiffRow(task.id).live_diff).toBeNull();
+
+    // 按需 diff 详情接口（T-98）：终态回 diff_snapshot 权威成果（truncated 恒 false）
+    const detail = await app.inject({ method: 'GET', url: `/api/tasks/${task.public_id}/diff`, headers: { authorization: `Bearer ${jwt}` } });
+    expect(detail.statusCode).toBe(200);
+    expect(detail.json()).toEqual({ diff: 'final diff', truncated: false, updated_at: expect.any(String) });
     userWs.close();
     agentWs.close();
   }, 15000);

@@ -124,11 +124,12 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
             .catch(() => undefined);
           break;
         case 'task.live_diff':
-          // 执行中实时 diff（T-79 乙）：最新态覆盖式更新任务行 live_diff 列镜像
-          // （「最新态」语义：同任务同列 last-writer-wins；断线重连由 load() 从 REST 任务行校准）
+          // 执行中实时 diff（T-79 乙；T-98 帧瘦身）：最新态覆盖式更新任务行 live_diff_files
+          // 清单镜像（帧只带清单元数据，全文弹窗按需拉取；「最新态」语义：同任务同列
+          // last-writer-wins；断线重连由 load() 从 REST 任务行校准）
           setDetail((prev) =>
             prev && prev.task.public_id === f.task_id
-              ? { ...prev, task: { ...prev.task, live_diff: f.diff, live_diff_truncated: f.truncated ? 1 : 0, live_diff_at: f.updated_at } }
+              ? { ...prev, task: { ...prev.task, live_diff_files: f.files, live_diff_truncated: f.truncated ? 1 : 0, live_diff_at: f.updated_at } }
               : prev,
           );
           break;
@@ -421,15 +422,17 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
 
         <aside className="detail-aside" data-testid="detail-aside" aria-label="任务信息区">
           <StatusTimeline messages={detail.messages} task={task} />
-          {/* 变更卡（T-79 文件改动 / T-93 终态接力）：执行中实时展示改动文件——乙=live diff
-              PR 式（WS task.live_diff 帧实时更新 / REST 任务行断线重连兜底），甲=事件时间线；
-              终态后同槽位无缝切换为最终「变更」卡（diff_snapshot 文件列表 + 提交简表） */}
+          {/* 变更卡（T-79 文件改动 / T-93 终态接力；T-98 清单化）：执行中实时展示改动文件——
+              乙=文件清单（WS task.live_diff 帧实时更新 / REST 任务行断线重连兜底，无内联展开，
+              点条目开变更详情弹窗按需拉全文），甲=事件时间线；终态后同槽位无缝切换为最终
+              「变更」卡（diff_snapshot 文件列表 + 提交简表，T-93 行为本任务不动） */}
           <ChangesPanel
             task={task}
             events={events}
+            client={client}
             liveDiff={
-              task.live_diff
-                ? { diff: task.live_diff, truncated: task.live_diff_truncated === 1 || task.live_diff_truncated === true, updatedAt: task.live_diff_at ?? null }
+              task.live_diff_files && task.live_diff_files.length > 0
+                ? { files: task.live_diff_files, truncated: task.live_diff_truncated === 1 || task.live_diff_truncated === true, updatedAt: task.live_diff_at ?? null }
                 : null
             }
           />

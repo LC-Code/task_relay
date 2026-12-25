@@ -10,6 +10,7 @@ import {
   CHAT_SESSION_STATUSES,
   CHAT_TEXT_MAX,
   CHAT_TURN_STATUSES,
+  DIFF_MAX,
   NOTIFICATION_TYPES,
   PRIORITIES,
   PUBLIC_ID_RE,
@@ -334,7 +335,8 @@ export const ChatSessionsResponseSchema = z
 /**
  * 任务列表行 schema（T-90 列表瘦身，协议单一事实源）：GET /api/tasks 列表行返回的轻字段集合。
  * 排除 6 个重文本列（见 TASK_LIST_EXCLUDED_COLUMNS）——看板便签/归档页只读轻字段；
- * 重列仅详情接口 GET /api/tasks/:id 返回全行（live_diff 兜底与 diff 展示不受影响）。
+ * 重列仅详情接口 GET /api/tasks/:id 返回全行（T-98 起详情行 live_diff 全文同样剥离，
+ * 改携 live_diff_files 清单元数据；全文仅 GET /api/tasks/:id/diff 按需返回）。
  * description 保留（编辑对话框预填依赖，体量小）。
  * hub listTasks 的显式列选择 = TASK_LIST_ROW_COLUMNS（由本 schema shape 派生），列集与契约同源防漂移。
  */
@@ -388,3 +390,31 @@ export const TASK_LIST_EXCLUDED_COLUMNS = [
 
 /** SQL 显式列选择清单（hub repositories.listTasks）：由 schema shape 派生，列集与契约单一事实源 */
 export const TASK_LIST_ROW_COLUMNS: readonly string[] = Object.keys(TaskListRowSchema.shape);
+
+/* ---------- 实时 diff 清单元数据与按需 diff 详情（T-98：右栏清单化 + 弹窗按需加载） ---------- */
+
+/** 实时 diff 文件清单条目：path + 增删行数元数据（不含 diff 全文——下行帧与详情 REST 只传清单） */
+export const LiveDiffFileSchema = z
+  .object({
+    path: z.string().min(1).max(500),
+    additions: z.number().int().nonnegative(),
+    deletions: z.number().int().nonnegative(),
+  })
+  .strict();
+export type LiveDiffFile = z.infer<typeof LiveDiffFileSchema>;
+
+/**
+ * GET /api/tasks/:publicId/diff 响应（T-98 按需 diff 详情，一套接口两态通用）：
+ * 执行中回 tasks.live_diff 快照全文、终态回 diff_snapshot 权威成果；
+ * truncated = 执行中快照超 LIVE_DIFF_MAX_BYTES 被截断（终态权威成果恒 false）；
+ * updated_at = 快照/成果落库时刻（执行中=live_diff_at、终态=finished_at，无则 null）。
+ * 仅弹窗打开期间按需调用（WS 帧/详情 REST 均已瘦身，不再携带全文）。
+ */
+export const TaskDiffResponseSchema = z
+  .object({
+    diff: z.string().max(DIFF_MAX),
+    truncated: z.boolean(),
+    updated_at: z.string().nullable(),
+  })
+  .strict();
+export type TaskDiffResponse = z.infer<typeof TaskDiffResponseSchema>;

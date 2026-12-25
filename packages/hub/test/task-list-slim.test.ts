@@ -111,7 +111,11 @@ describe('T-90 列表瘦身：GET /api/tasks 列集契约', () => {
     const detailRes = await app.inject({ method: 'GET', url: `/api/tasks/${task.public_id}`, headers: auth(token) });
     expect(detailRes.statusCode).toBe(200);
     const detail = detailRes.json<{ task: Record<string, unknown> }>().task;
-    for (const col of TASK_LIST_EXCLUDED_COLUMNS) expect(detail[col]).toBe(HEAVY_BLOB);
+    // T-98 详情行瘦身：live_diff 全文剥离（改携 live_diff_files 清单；该 blob 无 diff --git 头 → 空清单），
+    // 其余 5 个重列仍随详情接口下发全行
+    expect(detail.live_diff).toBeNull();
+    expect(detail.live_diff_files).toEqual([]);
+    for (const col of TASK_LIST_EXCLUDED_COLUMNS.filter((c) => c !== 'live_diff')) expect(detail[col]).toBe(HEAVY_BLOB);
   });
 
   it('体积回归：种子 200 重任务列表 gzip 线载 <100KB，raw 作回涨护栏', async () => {

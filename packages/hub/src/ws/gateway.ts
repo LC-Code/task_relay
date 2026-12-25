@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import websocket from '@fastify/websocket';
 import type { WebSocket } from 'ws';
 import type Database from 'better-sqlite3';
-import { AGENT_UP_FRAME, CLOSE_CODES, HelloSchema, PERMISSION_MODES, type TaskStatus } from '@taskrelay/shared';
+import { AGENT_UP_FRAME, CLOSE_CODES, HelloSchema, parseDiffFileMeta, PERMISSION_MODES, type TaskStatus } from '@taskrelay/shared';
 import type { ChatMessageRow } from '../db/types.js';
 import {
   appendTaskEvent,
@@ -524,8 +524,9 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
         wsHub.pushUser(row.user_id, { type: 'task.status', task_id: taskId, status: 'waiting_confirm' });
         return;
       }
-      /* ---------- 执行中实时 diff（T-79 乙）：task_live_diff 帧最新态 → 覆盖式存 tasks.live_diff
-         *  → USER_PUSH task.live_diff 下行属主 web（右栏 Changes 卡 PR 式实时 diff）。
+      /* ---------- 执行中实时 diff（T-79 乙；T-98 帧瘦身）：task_live_diff 帧最新态 → 覆盖式存
+         *  tasks.live_diff 全文（供按需接口）→ USER_PUSH task.live_diff 下行属主 web——载荷只带
+         *  文件清单元数据（path/±行数，全文不出 Hub，web 弹窗按需拉取）。
          *  归属校验同 event_batch（ownsTask）；终态守卫在服务层（迟到帧拒绝，不半态） ---------- */
       case 'task_live_diff': {
         const taskId = String(frame.task_id);
@@ -543,7 +544,7 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
         wsHub.pushUser(row.user_id, {
           type: 'task.live_diff',
           task_id: taskId,
-          diff: String(frame.diff),
+          files: parseDiffFileMeta(String(frame.diff)),
           truncated: frame.truncated === true,
           updated_at: new Date().toISOString(),
         });

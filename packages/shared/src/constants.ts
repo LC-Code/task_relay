@@ -273,6 +273,9 @@ export const LIVE_DIFF_MAX_BYTES = 64 * 1024;
 /** 实时 diff 最小发送间隔（毫秒，节流下限）：agent 周期快照间隔 ≥ 该值，且内容有变化才发——
  *  语义为「最新态」非事件流水，Hub 只存最新快照（tasks.live_diff 列覆盖式更新） */
 export const LIVE_DIFF_MIN_INTERVAL_MS = 10_000;
+/** 实时 diff 文件清单元数据条目上限（T-98 帧瘦身）：64KB diff 全文按 `diff --git` 切分的文件数
+ *  理论上远低于该值（单文件至少含 4 行头/hunk），仅作帧形状防御性封顶 */
+export const LIVE_DIFF_FILES_MAX = 200;
 export const SPLITS_MAX = 8;
 export const OPTIONS_MIN = 2;
 export const OPTIONS_MAX = 8;

@@ -99,9 +99,9 @@ export interface Task {
   model_usage_json?: string | null;
   diff_snapshot?: string | null;
   commits_json?: string | null;
-  /** 执行中实时 diff 快照（T-79 乙）：agent 周期上行最新态，终态清空（以 diff_snapshot 为准）；
-   *  旧 hub 缺列容错 */
-  live_diff?: string | null;
+  /** 执行中实时 diff 文件清单元数据（T-98 帧瘦身）：path/±行数清单，全文按需走
+   *  GET /api/tasks/:id/diff；旧 hub 缺列容错 */
+  live_diff_files?: LiveDiffFile[] | null;
   live_diff_truncated?: number | boolean | null;
   live_diff_at?: string | null;
   archived_at: string | null;
@@ -188,6 +188,21 @@ export interface TaskDetail {
   artifacts: Artifact[];
   /** 接续谱系（祖先 → 当前 → 后代）；旧版 hub 响应可能缺失 → 消费侧需容错 */
   chain: TaskChainNode[];
+}
+
+/** 实时 diff 文件清单条目（shared LiveDiffFileSchema 镜像，T-98）：path + 增删行数，无 diff 全文 */
+export interface LiveDiffFile {
+  path: string;
+  additions: number;
+  deletions: number;
+}
+
+/** GET /api/tasks/:publicId/diff 响应（T-98 按需 diff 详情）：执行中回 live_diff 快照全文、
+ *  终态回 diff_snapshot 权威成果；仅「变更详情」弹窗打开期间调用 */
+export interface TaskDiff {
+  diff: string;
+  truncated: boolean;
+  updated_at: string | null;
 }
 
 export interface MessagesPage {
@@ -381,9 +396,9 @@ export type UserPushFrame =
     }
   | { type: 'task.event'; task_id: string; seq: number; event_type: string; payload: Record<string, unknown> }
   | { type: 'task.artifact'; task_id: string; artifact: { id: number; filename: string; kind: string; size: number } }
-  /** 执行中实时 diff 下行（T-79 乙）：载荷=最新态快照（覆盖式更新非事件流水）；
-   *  断线重连走 REST 任务行（live_diff 列）兜底 */
-  | { type: 'task.live_diff'; task_id: string; diff: string; truncated: boolean; updated_at: string }
+  /** 执行中实时 diff 下行（T-79 乙；T-98 帧瘦身）：载荷=文件清单元数据（全文按需走 REST
+   *  /diff）；断线重连走 REST 任务行（live_diff_files 清单）兜底 */
+  | { type: 'task.live_diff'; task_id: string; files: LiveDiffFile[]; truncated: boolean; updated_at: string }
   | { type: 'agent.status'; agent_id: string; status: 'online' | 'offline'; last_seen_at: string | null }
   | { type: 'schedule.fired'; schedule_id: number; task_id: string }
   /** 聊天消息实时下行（P1 第 8 帧）：载荷=落库消息行；REST 轮询保留作断线重连兜底 */

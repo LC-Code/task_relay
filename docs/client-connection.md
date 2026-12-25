@@ -310,23 +310,31 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
 - 升级重启窗口帧：既有断线缓冲/对账语义覆盖（hello 报 running_tasks，hub 对账）；upgrade_* 帧断线期
   经 ws-client outbox 补传（≤8 帧）
 
-### 1.10 执行中实时 diff（task_live_diff 上行 / task.live_diff 下行，T-79 乙）
-  web 右栏「文件改动」卡执行中 PR 式体验的数据链路（「最新态」语义，非事件流水）：
+### 1.10 执行中实时 diff（task_live_diff 上行 / task.live_diff 下行，T-79 乙；T-98 帧瘦身）
+  web 右栏「文件改动」卡执行中体验的数据链路（「最新态」语义，非事件流水）：
 - **上行**：Agent→Hub `task_live_diff {task_id, diff, truncated}`——执行期间基于执行前基线树的只读
   git diff（复用临时索引快照机制，不触碰真实 index/工作树/HEAD，执行器并发安全）；节流 ≥
   LIVE_DIFF_MIN_INTERVAL_MS(10s) 且内容有变化才发；diff 超 LIVE_DIFF_MAX_BYTES(64KB) 字节安全截断
   （truncateUtf8，不切半多字节字符）+ `truncated:true` 标注。断线期间帧不入缓冲（ws-client 只缓冲
   事件/终态/升级帧——「最新态」下发旧快照无意义），重连后下一周期发最新快照自然对账。
+  **T-98 起上行帧不变**（agent 仍发全文，节流/截断机制原样）。
 - **Hub 存储**：tasks.live_diff/live_diff_truncated/live_diff_at 三列覆盖式更新（last-writer-wins，
-  迟到/竞态安全）；归属校验同 event_batch（ownsTask，越权回 reconcile_reject）；终态守卫——complete/
-  fail/cancel 落 diff_snapshot 权威成果并清空 live_diff 三列（迟到帧 terminal_state 降级丢弃）；
-  requeue 重跑重置列。
-- **下行**：Hub→Web 属主 `task.live_diff {task_id, diff, truncated, updated_at}`（USER_PUSH 第 9 帧）
-  实时覆盖；**断线重连兜底 = 既有 REST 校准路径**：GET /api/tasks/:publicId 任务行随 live_diff 三列
-  下发，web load() 重拉即取最新快照（与 hello 重发机制解耦，无独立端点）。
-- **web 呈现**：右栏 ChangesPanel——live_diff 非空 → PR 式逐文件 +/− 行数与 diff 切片展开
-  （截断标注「完整变更以任务结果为准」）；无 live diff（旧 agent/旧 hub）→ 甲阶段事件时间线
-  （Edit/Write 事件聚合）；终态不渲染（结果卡「变更与提交」DiffCommitsPanel 承载，不重复）。
+  迟到/竞态安全；全文存列供按需接口）；归属校验同 event_batch（ownsTask，越权回 reconcile_reject）；
+  终态守卫——complete/fail/cancel 落 diff_snapshot 权威成果并清空 live_diff 三列（迟到帧
+  terminal_state 降级丢弃）；requeue 重跑重置列。
+- **下行（T-98 帧瘦身）**：Hub→Web 属主 `task.live_diff {task_id, files, truncated, updated_at}`
+  （USER_PUSH 第 9 帧）——载荷=文件清单元数据（`LiveDiffFile{path,additions,deletions}`，Hub 收
+  agent 全文帧时经 shared `parseDiffFileMeta` 解析），**diff 全文不再随帧下发**；断线重连兜底 =
+  既有 REST 校准路径：GET /api/tasks/:publicId 任务行 live_diff 全文同样剥离 → 改携
+  `live_diff_files` 清单（web load() 重拉即取最新清单，全文两条路都不传）。
+- **按需全文（T-98）**：`GET /api/tasks/:publicId/diff` 一套接口两态通用——执行中回 tasks.live_diff
+  快照全文、终态回 diff_snapshot 权威成果；响应 `{diff, truncated, updated_at}`（TaskDiffResponseSchema，
+  归属校验 404 同详情接口）。web 仅在「变更详情」弹窗打开期间调用（打开即拉 + 每 10s 轮询与 agent
+  节流对齐，关闭/卸载即停）。
+- **web 呈现**：右栏 ChangesPanel——live_diff_files 清单非空 → 文件条目（路径 + 增删统计，无内联
+  展开），点击条目打开「变更详情」弹窗（左文件锚点导航 + 右全量 diff；截断标注在卡片与弹窗均可见）；
+  无 live diff（旧 agent/旧 hub）→ 甲阶段事件时间线（Edit/Write 事件聚合）；终态不渲染（结果卡
+  「变更与提交」DiffCommitsPanel 承载，不重复）。
 
 ## 2. Web 接入
 - 登录→JWT（localStorage v1 取舍）；REST Bearer；WS 一次性 ticket（POST /api/ws/ticket→
@@ -390,8 +398,9 @@ Web: 「下达接续」→POST tasks{followup_of}→新任务注入前情→闭�
 - 轮询降级 DTO（12 端点含 reconcile/state/context）
 - 用户推送 union（9 事件名：task.created/task.status/task.message/task.event/task.artifact/
   agent.status/schedule.fired + P1 新增 chat.event{session_id,message}——聊天 reply/failed/summary
-  均以落库消息行为载荷 + T-79 乙新增 task.live_diff{task_id,diff,truncated,updated_at}——执行中实时
-  diff 最新态下行，仅 Hub→Web）
+  均以落库消息行为载荷 + T-79 乙新增 task.live_diff{task_id,files,truncated,updated_at}——执行中实时
+  diff 最新态下行（T-98 帧瘦身：files=清单元数据 LiveDiffFile[]，diff 全文仅
+  GET /api/tasks/:publicId/diff 按需返回），仅 Hub→Web）
 - 标记行解析 parseMarkers(text)→{ask?,options[],files[],splits[]}（三层共用+去重键+顺序保证）
 - fail 原因枚举：workdir_not_allowed/workdir_dirty/timeout/budget_exceeded/resume_not_found/split_failed/executor_error/internal_error（与 shared FAIL_REASONS 一致）
 - API DTO：CreateTask(来源任务/timeout/priority/auto_commit_push/max_budget_usd)、Followup、

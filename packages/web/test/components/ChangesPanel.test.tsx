@@ -1,14 +1,16 @@
 /**
- * ChangesPanel 单元面（T-79 右栏文件改动卡 / T-93 终态接力）：甲阶段事件时间线形态（Edit/Write 聚合、
- * Read/Bash 不留痕、点击展开改动时间线）/ 乙阶段 PR 式 live diff（+/− 行数、逐文件展开、
- * 截断标注）/ 终态最终「变更」卡（diff_snapshot 文件列表 + 提交简表、弹窗大视图、无产出不渲染）/
- * 执行中空态不渲染。
+ * ChangesPanel 单元面（T-79 右栏文件改动卡；T-98 清单化 / T-93 终态接力）：甲阶段事件时间线
+ * 形态（Edit/Write 聚合、Read/Bash 不留痕、点击展开改动时间线）/ 乙阶段 PR 式文件清单
+ * （路径 + 增删统计、无内联展开、截断标注、点击条目开变更详情弹窗按需拉全文）/
+ * 终态最终「变更」卡（diff_snapshot 文件列表 + 提交简表、弹窗大视图、无产出不渲染）/ 空态不渲染。
  */
 import { beforeEach, describe, expect, it } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ChangesPanel, type LiveDiffState } from '../../src/components/ChangesPanel';
 import { formatChatTime } from '../../src/format';
+import { ApiClient } from '../../src/api/client';
+import { fakeApi, routeTable } from '../helpers/fakeApi';
 import { task as taskFixture } from '../helpers/fixtures';
 import type { NormalizedTaskEvent } from '../../src/ws/useTaskEvents';
 import type { Task } from '../../src/api/types';
@@ -18,27 +20,38 @@ function ev(seq: number, type: string, payload: Record<string, unknown>, created
 }
 
 const LIVE: LiveDiffState = {
-  diff: [
-    'diff --git a/src/a.ts b/src/a.ts',
-    '--- a/src/a.ts',
-    '+++ b/src/a.ts',
-    '@@ -1,2 +1,3 @@',
-    ' old',
-    '+added',
-    '-removed',
-    'diff --git a/src/b.ts b/src/b.ts',
-    '--- a/src/b.ts',
-    '+++ b/src/b.ts',
-    '@@ -1 +1,2 @@',
-    '+new',
-  ].join('\n'),
+  files: [
+    { path: 'src/a.ts', additions: 1, deletions: 1 },
+    { path: 'src/b.ts', additions: 1, deletions: 0 },
+  ],
   truncated: false,
   updatedAt: '2026-12-18T08:01:00.000Z',
 };
 
-function renderPanel(over: { task?: Task; events?: NormalizedTaskEvent[]; liveDiff?: LiveDiffState | null } = {}) {
-  const { task = taskFixture({ status: 'running' }), events = [], liveDiff = null } = over;
-  return render(<ChangesPanel task={task} events={events} liveDiff={liveDiff} />);
+const DIFF_FULL = [
+  'diff --git a/src/a.ts b/src/a.ts',
+  '--- a/src/a.ts',
+  '+++ b/src/a.ts',
+  '@@ -1,2 +1,3 @@',
+  ' old',
+  '+added',
+  '-removed',
+  'diff --git a/src/b.ts b/src/b.ts',
+  '--- a/src/b.ts',
+  '+++ b/src/b.ts',
+  '@@ -1 +1,2 @@',
+  '+new',
+].join('\n');
+
+function renderPanel(over: { task?: Task; events?: NormalizedTaskEvent[]; liveDiff?: LiveDiffState | null; diffBody?: unknown } = {}) {
+  const { task = taskFixture({ status: 'running' }), events = [], liveDiff = null, diffBody = { diff: DIFF_FULL, truncated: false, updated_at: null } } = over;
+  const routes = routeTable({
+    'GET /api/tasks/T-1/diff': { body: diffBody },
+  });
+  const api = fakeApi(routes);
+  const client = new ApiClient();
+  const view = render(<ChangesPanel task={task} events={events} client={client} liveDiff={liveDiff} />);
+  return { ...view, calls: api.calls };
 }
 
 describe('ChangesPanel', () => {
@@ -92,8 +105,7 @@ describe('ChangesPanel', () => {
     expect(rows[1]).toHaveTextContent('MultiEdit');
   });
 
-  it('乙阶段：live diff → PR 式逐文件 +/− 行数与 diff 切片展开；截断带标注', async () => {
-    const user = userEvent.setup();
+  it('乙阶段：live diff 清单 → 文件条目（路径 + 增删统计），无内联展开（无 details/diff 切片）', () => {
     renderPanel({ events: [ev(1, 'tool_use', { name: 'Edit', input: { file_path: 'src/a.ts' } })], liveDiff: { ...LIVE, truncated: true } });
     const panel = screen.getByTestId('changes-panel');
     expect(within(panel).getByTestId('changes-truncated')).toHaveTextContent('截断');
@@ -102,19 +114,33 @@ describe('ChangesPanel', () => {
     expect(files[0]).toHaveTextContent('src/a.ts');
     expect(within(files[0]).getByText('+1')).toBeInTheDocument();
     expect(within(files[0]).getByText('-1')).toBeInTheDocument();
+    // 无内联展开：无 <details> 手风琴、无内联 diff 切片渲染
+    expect(files[0].querySelector('details')).toBeNull();
+    expect(document.querySelectorAll('[data-testid^="changes-diff-"]').length).toBe(0);
     // 事件时间线形态被 PR 式取代（无「次改动」计数）
     expect(within(panel).queryByText(/次改动/)).toBeNull();
-    await user.click(within(files[0]).getByTestId('changes-file-0-toggle'));
-    const diff = within(files[0]).getByTestId('changes-diff-0');
-    expect(diff.querySelector('.diff-row-add')).toHaveTextContent('added');
-    expect(diff.querySelector('.diff-row-del')).toHaveTextContent('removed');
-    expect(diff.querySelectorAll('.diff-row-hunk')).toHaveLength(1);
   });
 
-  it('乙阶段：live diff 为空串 → 回落甲阶段事件时间线', () => {
+  it('乙阶段：点击条目 → 打开变更详情弹窗并按需拉取 /diff 全文（关闭即卸载停轮询）', async () => {
+    const user = userEvent.setup();
+    const { calls } = renderPanel({ liveDiff: LIVE });
+    // 打开前：不请求 diff 全文（下行帧/REST 只带清单）
+    expect(calls.filter((c) => c.path === '/api/tasks/T-1/diff')).toHaveLength(0);
+    await user.click(screen.getByTestId('changes-file-0-open'));
+    // 弹窗出现（portal 渲染）+ 打开即拉全文
+    const modal = await screen.findByTestId('diff-detail-modal');
+    expect(within(modal).getByTestId('diff-detail-file-0')).toHaveTextContent('src/a.ts');
+    expect(within(modal).getByTestId('diff-detail-view-0').querySelector('.diff-row-add')).toHaveTextContent('added');
+    expect(calls.filter((c) => c.path === '/api/tasks/T-1/diff')).toHaveLength(1);
+    // Esc 关闭 → 弹窗卸载
+    await user.keyboard('{Escape}');
+    expect(screen.queryByTestId('diff-detail-modal')).toBeNull();
+  });
+
+  it('乙阶段：live diff 清单为空 → 回落甲阶段事件时间线', () => {
     renderPanel({
       events: [ev(1, 'tool_use', { name: 'Edit', input: { file_path: 'src/a.ts' } })],
-      liveDiff: { diff: '', truncated: false, updatedAt: null },
+      liveDiff: { files: [], truncated: false, updatedAt: null },
     });
     expect(screen.getByTestId('changes-file-0')).toHaveTextContent('1 次改动');
   });
@@ -124,7 +150,7 @@ describe('ChangesPanel', () => {
     renderPanel({
       task: taskFixture({
         status: 'done',
-        diff_snapshot: LIVE.diff,
+        diff_snapshot: DIFF_FULL,
         commits_json: JSON.stringify([{ sha: 'abc1234567890', message: 'feat: 完整提交信息' }]),
       }),
     });

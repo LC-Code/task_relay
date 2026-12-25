@@ -10,6 +10,7 @@ import {
   FAIL_REASONS,
   IGNORED_REASONS,
   LIMITS,
+  LIVE_DIFF_FILES_MAX,
   LIVE_DIFF_MAX_BYTES,
   PRIORITIES,
   PUBLIC_ID_RE,
@@ -20,7 +21,7 @@ import {
   PERMISSION_MODES,
   UPGRADE_FAILED_STAGES,
 } from './constants.js';
-import { ChatImageAttachmentSchema, ChatMessageSchema } from './dto.js';
+import { ChatImageAttachmentSchema, ChatMessageSchema, LiveDiffFileSchema } from './dto.js';
 
 /**
  * WS/轮询协议 schema（client-connection.md §1.3-1.7/§6 的单一事实源）。
@@ -420,9 +421,19 @@ export const USER_PUSH = z.discriminatedUnion('type', [
   z.object({ type: z.literal('task.message'), task_id: PublicId, message: MessageSummary }).strict(),
   z.object({ type: z.literal('task.event'), task_id: PublicId, seq: z.number().int().min(0), event_type: EventTypeEnum, payload: z.record(z.string(), z.unknown()) }).strict(),
   z.object({ type: z.literal('task.artifact'), task_id: PublicId, artifact: ArtifactSummary }).strict(),
-  /** 执行中实时 diff 下行（T-79 乙第 9 帧）：载荷=Hub 存储的最新快照（「最新态」覆盖式更新，
-   *  非事件流水）；断线重连走 REST 任务行（tasks.live_diff 列）取最新快照兜底；仅 Hub→Web */
-  z.object({ type: z.literal('task.live_diff'), task_id: PublicId, diff: z.string().max(LIVE_DIFF_MAX_BYTES), truncated: z.boolean(), updated_at: z.string().min(1).max(40) }).strict(),
+  /** 执行中实时 diff 下行（T-79 乙第 9 帧；T-98 帧瘦身）：载荷=文件清单元数据（path/±行数，
+   *  Hub 收 agent 全文帧时解析）——diff 全文不再随帧下发，仅弹窗打开时经
+   *  GET /api/tasks/:publicId/diff 按需拉取；断线重连走 REST 任务行（live_diff_files 清单）
+   *  兜底；仅 Hub→Web */
+  z
+    .object({
+      type: z.literal('task.live_diff'),
+      task_id: PublicId,
+      files: z.array(LiveDiffFileSchema).max(LIVE_DIFF_FILES_MAX),
+      truncated: z.boolean(),
+      updated_at: z.string().min(1).max(40),
+    })
+    .strict(),
   z.object({ type: z.literal('agent.status'), agent_id: z.string().min(1).max(64), status: z.enum(['online', 'offline']), last_seen_at: z.string().nullable() }).strict(),
   z.object({ type: z.literal('schedule.fired'), schedule_id: z.number().int(), task_id: PublicId }).strict(),
   /** 聊天消息实时下行（P1 第 8 帧）：reply/failed/summary 均以落库消息行为载荷；仅 Hub→Web */

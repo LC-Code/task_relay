@@ -14,6 +14,7 @@ import {
   HelloOkSchema,
   HelloSchema,
   IgnoredSchema,
+  LIVE_DIFF_FILES_MAX,
   LIVE_DIFF_MAX_BYTES,
   LIVE_DIFF_MIN_INTERVAL_MS,
   MessagePostSchema,
@@ -172,19 +173,27 @@ describe('用户推送判别联合', () => {
     expect(USER_PUSH.safeParse({ type: 'task.status', task_id: 'T-1', status: 'bogus' }).success).toBe(false);
   });
 
-  it('task.live_diff（T-79 乙下行帧）：最新态快照载荷、封顶与 updated_at、多余键拒绝', () => {
-    const base = { type: 'task.live_diff', task_id: 'T-1', diff: 'diff --git a/a.ts b/a.ts\n+line', truncated: false, updated_at: '2026-12-25T08:00:00.000Z' };
+  it('task.live_diff（T-79 乙下行帧；T-98 帧瘦身）：载荷=文件清单元数据（无 diff 全文）、清单封顶与 updated_at、多余键拒绝', () => {
+    const file = { path: 'src/a.ts', additions: 2, deletions: 1 };
+    const base = { type: 'task.live_diff', task_id: 'T-1', files: [file], truncated: false, updated_at: '2026-12-25T08:00:00.000Z' };
     expect(USER_PUSH.safeParse(base).success).toBe(true);
     expect(USER_PUSH.safeParse({ ...base, truncated: true }).success).toBe(true);
-    expect(USER_PUSH.safeParse({ ...base, diff: 'x'.repeat(LIVE_DIFF_MAX_BYTES + 1) }).success).toBe(false);
+    // T-98 帧瘦身：diff 全文不再是合法载荷（全文仅按需接口下发）
+    expect(USER_PUSH.safeParse({ ...base, diff: 'diff --git a/a.ts b/a.ts' }).success).toBe(false);
+    // 清单条目形状防御：非对象条目/负数统计/空路径/条目数封顶 LIVE_DIFF_FILES_MAX
+    expect(USER_PUSH.safeParse({ ...base, files: ['src/a.ts'] }).success).toBe(false);
+    expect(USER_PUSH.safeParse({ ...base, files: [{ path: 'a.ts', additions: -1, deletions: 0 }] }).success).toBe(false);
+    expect(USER_PUSH.safeParse({ ...base, files: [{ path: '', additions: 0, deletions: 0 }] }).success).toBe(false);
+    expect(USER_PUSH.safeParse({ ...base, files: Array.from({ length: LIVE_DIFF_FILES_MAX + 1 }, () => file) }).success).toBe(false);
     expect(USER_PUSH.safeParse({ ...base, updated_at: '' }).success).toBe(false);
     expect(USER_PUSH.safeParse({ ...base, junk: 1 }).success).toBe(false);
-    expect(USER_PUSH.safeParse({ type: 'task.live_diff', task_id: 'T-1', diff: '', truncated: false }).success).toBe(false);
+    expect(USER_PUSH.safeParse({ type: 'task.live_diff', task_id: 'T-1', truncated: false, updated_at: 'x' }).success).toBe(false);
   });
 
-  it('LIVE_DIFF 常量（T-79 乙）：封顶 64KB、节流下限 ≥10s（shared 单一事实源）', () => {
+  it('LIVE_DIFF 常量（T-79 乙/T-98）：封顶 64KB、节流下限 ≥10s、清单条目上限（shared 单一事实源）', () => {
     expect(LIVE_DIFF_MAX_BYTES).toBe(64 * 1024);
     expect(LIVE_DIFF_MIN_INTERVAL_MS).toBeGreaterThanOrEqual(10_000);
+    expect(LIVE_DIFF_FILES_MAX).toBe(200);
   });
 
   it('chat.event：落库消息行载荷可解析；缺消息/非法 role/多余键拒绝（P1 第 8 帧）', () => {

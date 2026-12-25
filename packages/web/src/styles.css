@@ -5261,3 +5261,128 @@ a.notification-main:hover {
     font: inherit;
   }
 }
+
+/* ---------- T-98 右栏文件改动卡清单化 + 「变更详情」弹窗（执行中乙形态；终态 T-93 卡不动） ---------- */
+
+/* T-98 清单化条目（PR 式）：整行按钮（路径 + ±统计），无内联展开——点击开「变更详情」弹窗 */
+.changes-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.changes-file-row:hover {
+  border-color: var(--accent);
+}
+.changes-file-row code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+  font-size: 11px;
+}
+.changes-file-row .ic {
+  flex: none;
+  color: var(--muted);
+}
+.changes-file-row .diff-stat {
+  flex: none;
+}
+
+/* T-98 「变更详情」弹窗：左文件锚点导航（点击定位）+ 右 diff 全文（按需拉取 + 10s 轮询实时） */
+.diff-detail {
+  display: flex;
+  gap: 10px;
+  margin-top: 8px;
+  min-height: 0;
+}
+.diff-detail-nav {
+  flex: none;
+  width: 210px;
+  max-height: calc(100vh - 220px);
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.diff-detail-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+.diff-detail-nav-item:hover {
+  background: var(--panel-2);
+}
+.diff-detail-nav-item.is-active {
+  border-color: var(--accent);
+  background: var(--panel-2);
+}
+.diff-detail-nav-item code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+}
+.diff-detail-nav-item .diff-stat {
+  flex: none;
+  font-size: 11px;
+}
+.diff-detail-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-height: calc(100vh - 220px);
+  overflow: auto;
+}
+.diff-detail-file {
+  margin: 0 0 12px;
+}
+.diff-detail-file-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 2px;
+  font-size: 12px;
+}
+.diff-detail-file-head code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+  font-size: 11px;
+}
+/* 弹窗内逐文件 diff 不再各自封顶：正文区整体滚动（锚点 scrollIntoView 连续定位） */
+.diff-detail-file .diff-view {
+  margin: 0;
+  max-height: none;
+}
+/* 窄屏（<720px）：导航折叠到正文上方横排，避免挤占 diff 区宽度 */
+@media (max-width: 719px) {
+  .diff-detail {
+    flex-direction: column;
+  }
+  .diff-detail-nav {
+    width: auto;
+    max-height: 120px;
+  }
+}

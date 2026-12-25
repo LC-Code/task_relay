@@ -24,7 +24,7 @@ import { EXEC_REST_DEFAULT, EXEC_REST_MAX, listProjectExecutions } from '../serv
 import { detectMime, downloadMeta, sanitizeFilename, uploadArtifact, applySvgDownloadGuard } from '../services/artifact-service.js';
 import { materializeChatSvgUploads } from '../services/chat-svg.js';
 import { getChatSessionRow, toChatMessageDTO } from '../services/chat-service.js';
-import { isTerminal, agentUpgradeStatus } from '@taskrelay/shared';
+import { isTerminal, agentUpgradeStatus, parseDiffFileMeta } from '@taskrelay/shared';
 import type { TaskStatus } from '@taskrelay/shared';
 import { wsHub } from '../ws/gateway.js';
 import { cronMinIntervalOk, cronValid } from '../scheduler/index.js';
@@ -437,13 +437,30 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     const tail = req.server.db
       .prepare('SELECT * FROM messages WHERE task_id = ? ORDER BY id DESC LIMIT 50')
       .all(task.id) as unknown[];
+    // T-98 详情行瘦身：live_diff 全文不出详情接口（WS 帧同样只带清单）——改携 live_diff_files
+    // 清单元数据（断线重连兜底同源）；全文仅 GET /api/tasks/:publicId/diff 按需返回
+    const { live_diff, ...taskRow } = task;
+    const taskDto = { ...taskRow, live_diff: null, live_diff_files: live_diff ? parseDiffFileMeta(live_diff) : [] };
     // chain = followup_of 谱系（前置任务追溯）：祖先 → 当前 → 后代，节点为最小导航 DTO
     return {
-      task,
+      task: taskDto,
       messages: tail.reverse(),
       artifacts: repo.listArtifacts(req.server.db, task.id),
       chain: repo.getTaskChain(req.server.db, task),
     };
+  });
+
+  /** 按需 diff 详情（T-98，一套接口两态通用）：执行中回 tasks.live_diff 快照全文、
+   *  终态回 diff_snapshot 权威成果；web 仅在「变更详情」弹窗打开期间轮询本接口
+   *  （与 agent 10s 上行节流对齐，关闭即停）。IDOR：非属主一律 404（not_found 语义）。 */
+  app.get<{ Params: { publicId: string } }>('/api/tasks/:publicId/diff', { preHandler: pre }, (req, reply) => {
+    const task = repo.getTaskByPublicId(req.server.db, req.params.publicId);
+    if (!task || task.user_id !== req.user!.id) return notFound(reply);
+    const terminal = isTerminal(task.status as TaskStatus);
+    const diff = terminal ? (task.diff_snapshot ?? '') : (task.live_diff ?? '');
+    const truncated = terminal ? false : task.live_diff_truncated === 1;
+    const updatedAt = terminal ? task.finished_at : task.live_diff_at;
+    return { diff, truncated, updated_at: updatedAt ?? null };
   });
 
   /** 任务编辑：仅待领取（pending）任务可编辑；409 not_editable / 404 not_found·project_not_found */

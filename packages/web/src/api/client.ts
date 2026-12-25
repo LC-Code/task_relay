@@ -22,6 +22,7 @@ import type {
   ScheduleInput,
   Task,
   TaskDetail,
+  TaskDiff,
   TaskEvent,
   UpdateTaskInput,
   UploadedImage,
@@ -290,6 +291,12 @@ export class ApiClient {
 
   async getTask(publicId: string): Promise<TaskDetail> {
     return this.request<TaskDetail>('GET', `/api/tasks/${encodeURIComponent(publicId)}`);
+  }
+
+  /** 按需 diff 详情（T-98）：执行中回 live_diff 快照全文、终态回 diff_snapshot；
+   *  仅「变更详情」弹窗打开期间调用（10s 轮询与 agent 上行节流对齐，关闭即停） */
+  async getTaskDiff(publicId: string): Promise<TaskDiff> {
+    return this.request<TaskDiff>('GET', `/api/tasks/${encodeURIComponent(publicId)}/diff`);
   }
 
   /** 取消任务；rollback=true →「取消并回滚」（docs/agent-upgrade.md §9：工作区恢复执行前基线，

@@ -1,17 +1,20 @@
 import { isTerminal } from '@taskrelay/shared';
-import { type ReactElement } from 'react';
+import { useState, type ReactElement } from 'react';
 import { formatChatTime, parseJsonSafe } from '../format';
 import { parseDiffFiles } from './DiffCommitsPanel';
 import { DiffFileAccordion } from './DiffView';
+import type { ApiClient } from '../api/client';
+import type { LiveDiffFile, Task } from '../api/types';
+import { DiffDetailModal } from './DiffDetailModal';
 import { changedFilesOf } from './progress';
-import type { Task } from '../api/types';
+import { Icon } from './Icon';
 import type { NormalizedTaskEvent } from '../ws/useTaskEvents';
 
-/** 执行中实时 diff（乙阶段全链路）：Agent 周期上行 → Hub 存储最新快照 → WS/REST 下发 */
+/** 执行中实时 diff 清单元数据（乙阶段数据源；T-98 帧瘦身：只带清单，diff 全文弹窗按需拉取） */
 export interface LiveDiffState {
-  /** 最新 unified diff 全文（超出单帧上限被 agent 截断时带标注） */
-  diff: string;
-  /** true = 内容超单帧上限被截断（展示截断标注，完整变更以任务结果 diff_snapshot 为准） */
+  /** 文件清单（path + 增删行数，Hub 解析 agent 快照所得） */
+  files: LiveDiffFile[];
+  /** true = 全文超单帧上限被 agent 截断（展示截断标注，完整变更以任务结果 diff_snapshot 为准） */
   truncated: boolean;
   /** 快照更新时间（Hub 落库时刻；ISO/DB 串） */
   updatedAt: string | null;
@@ -21,26 +24,28 @@ export interface ChangesPanelProps {
   task: Task;
   /** 实时事件流（甲阶段数据源：Edit/Write 类 tool_use 聚合改动文件清单） */
   events: NormalizedTaskEvent[];
-  /** 执行中实时 diff（乙阶段：WS task.live_diff + REST 兜底）；null/undefined = 甲阶段事件时间线形态 */
+  /** API 客户端（变更详情弹窗按需拉取 diff 全文用） */
+  client: ApiClient;
+  /** 执行中实时 diff 清单（乙阶段：WS task.live_diff 帧 + REST 兜底）；null/undefined = 甲阶段事件时间线形态 */
   liveDiff?: LiveDiffState | null;
 }
 
 /**
- * 右栏「文件改动」卡（T-79）：执行中实时展示 Agent 改了哪些文件（GitHub PR 式文件级变更），
- * 点击条目展开明细。两种形态：
- * - PR 式（乙）：liveDiff 有内容 → parseDiffFiles 逐文件 +/− 行数与真实 diff 切片展开；
- * - 事件时间线（甲）：无 liveDiff 时从 Edit/Write 事件聚合文件名 + 改动次数，展开为
+ * 右栏「文件改动」卡（T-79；T-98 清单化 / T-93 终态接力）。三种形态：
+ * - 终态：最终「变更」卡（diff_snapshot 文件列表 + 提交简表，T-93 同槽位无缝接力，本任务不动）；
+ * - PR 式（乙，执行中）：liveDiff 清单非空 → 文件条目（路径 + 增删统计），无内联展开——点击
+ *   条目打开「变更详情」弹窗，此刻才按需拉取 diff 全文（下行帧/REST 均只传清单，省传输体积）；
+ * - 事件时间线（甲，执行中）：无 liveDiff 时从 Edit/Write 事件聚合文件名 + 改动次数，展开为
  *   各次改动的时间线（工具 + 时刻）；Read/Bash/Grep 等过程工具不留痕。
- * T-93 终态接力：终态后不再返回 null，改为渲染最终「变更」卡（diff_snapshot 文件列表 +
- * 提交简表）——与执行中卡片同槽位无缝接力（位置不动、样式连续），点文件开弹窗高亮大视图；
- * 终态但无 diff_snapshot/commits（如取消且无产出）→ 不渲染。
  * 执行中无任何文件改动时同样不渲染（卡随首个改动条目实时出现）。
  */
-export function ChangesPanel({ task, events, liveDiff = null }: ChangesPanelProps): ReactElement | null {
-  // 终态：最终「变更」卡（diff_snapshot 权威 + 提交简表；无产出数据不渲染空卡）
+export function ChangesPanel({ task, events, client, liveDiff = null }: ChangesPanelProps): ReactElement | null {
+  // 弹窗开态（hooks 须先于终态早退调用——规则要求）
+  const [detailOpen, setDetailOpen] = useState(false);
+  // 终态：最终「变更」卡（T-93 接力：diff_snapshot 权威 + 提交简表；无产出数据不渲染空卡）
   if (isTerminal(task.status)) return <FinalChangesCard task={task} />;
-  // PR 式优先（乙数据源到齐即升级）：live diff 非空 → 逐文件真 diff；否则回落甲阶段事件时间线
-  const prFiles = liveDiff && liveDiff.diff ? parseDiffFiles(liveDiff.diff) : [];
+  // PR 式优先（乙数据源到齐即升级）：live diff 清单非空 → 文件条目；否则回落甲阶段事件时间线
+  const prFiles = liveDiff?.files ?? [];
   const changed = changedFilesOf(events);
   if (prFiles.length === 0 && changed.length === 0) return null;
   return (
@@ -60,9 +65,25 @@ export function ChangesPanel({ task, events, liveDiff = null }: ChangesPanelProp
           ) : null}
           <ul className="changes-files" data-testid="changes-files">
             {prFiles.map((f, i) => (
-              <DiffFileAccordion key={`${f.path}-${i}`} file={f} ids={{ item: `changes-file-${i}`, diff: `changes-diff-${i}` }} />
+              <li key={`${f.path}-${i}`} data-testid={`changes-file-${i}`}>
+                <button
+                  type="button"
+                  className="changes-file-row"
+                  data-testid={`changes-file-${i}-open`}
+                  title={`查看 ${f.path} 的 diff 详情`}
+                  onClick={() => setDetailOpen(true)}
+                >
+                  <Icon name="expand" size={12} />
+                  <code title={f.path}>{f.path}</code>
+                  <span className="diff-stat diff-add">+{f.additions}</span>
+                  <span className="diff-stat diff-del">-{f.deletions}</span>
+                </button>
+              </li>
             ))}
           </ul>
+          {detailOpen ? (
+            <DiffDetailModal publicId={task.public_id} client={client} onClose={() => setDetailOpen(false)} />
+          ) : null}
         </>
       ) : (
         <ul className="changes-files" data-testid="changes-files">
