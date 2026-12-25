@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement } from 'react';
-import { CHAT_TEXT_MAX, isTerminal } from '@taskrelay/shared';
+import { CHAT_IMAGE_MAX_PER_MSG, CHAT_TEXT_MAX, isTerminal } from '@taskrelay/shared';
 import { AgentChatPanel } from '../components/AgentChatPanel';
 import { ChatSessionChain } from '../components/ChatSessionChain';
 import { Icon } from '../components/Icon';
@@ -9,6 +9,7 @@ import { Select } from '../components/Select';
 import { ApiError } from '../api/client';
 import { CHAT_STATUS_LABELS, chatErrorText } from '../constants';
 import { formatDateTime, formatRelativeTime } from '../format';
+import { useChatImages } from '../hooks/useChatImages';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useAuth } from '../state/auth';
 import { navigate } from '../router';
@@ -188,23 +189,28 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
     }
   };
 
-  /* ---------- 新建会话（主题作为第一条消息） ---------- */
+  /* ---------- 新建会话（主题 + 图片作为第一条消息，原子建会话） ---------- */
 
   const [newOpen, setNewOpen] = useState(false);
   const [newProjectId, setNewProjectId] = useState('');
   const [newTopic, setNewTopic] = useState('');
   const [creating, setCreating] = useState(false);
   const [newError, setNewError] = useState<string | null>(null);
-  /** 已建但首句未发出（如 Agent 离线被拒）的会话：重试只补发首句，不重复建会话；
-   *  换项目 / 关闭对话框 / 成功后清空——遗留 active 会话可在列表找回（同 T-63 生命周期语义） */
-  const createdRef = useRef<ChatSession | null>(null);
+  /** 图文首条消息（T-84）：选图/Ctrl+V 粘贴上传管线复用 useChatImages（与聊天面板同源防漂移）；
+   *  错误码转人话汇入 newError 单一错误条；提交/粘贴期间不可再收图 */
+  const newImages = useChatImages({
+    client,
+    onError: (code) => setNewError(code === null ? null : chatErrorText(code)),
+    blocked: () => creating,
+  });
+  const newImageInputRef = useRef<HTMLInputElement>(null);
 
-  /** 打开新建表单：项目预选当前过滤（缺省首个项目），主题清空 */
+  /** 打开新建表单：项目预选当前过滤（缺省首个项目），主题与图片队列清空 */
   const openNewForm = (): void => {
     setNewProjectId(selectedProjectId !== null ? String(selectedProjectId) : projects.length > 0 ? String(projects[0].id) : '');
     setNewTopic('');
     setNewError(null);
-    createdRef.current = null;
+    newImages.clearAll();
     setNewOpen(true);
   };
 
@@ -221,20 +227,23 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
     setNewProjectId(known ? String(newSessionProjectId) : selectedProjectId !== null ? String(selectedProjectId) : String(projects[0].id));
     setNewTopic('');
     setNewError(null);
-    createdRef.current = null;
+    newImages.clearAll();
     setNewOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [newSessionProjectId, projects, selectedProjectId]);
 
   const closeNewForm = (): void => {
-    createdRef.current = null;
+    newImages.clearAll();
     setNewOpen(false);
   };
 
-  /** 提交：建会话（createdRef 幂等一次）→ 主题作为第一条用户消息发出 → 刷新列表并打开新会话。
-   *  首句被拒（409 no_agent_online 等）→ 表单保留主题与错误指引，重试只补发消息 */
+  /** 提交：图文首条消息原子建会话（createChatSessionWithMessage——建会话+落首条+派发
+   *  单事务完成，任一步失败零孤儿）→ 刷新列表并打开新会话。失败（409 no_agent_online 等）
+   *  → 表单保留主题与图片队列、错误指引可重试（重试原样重发，无遗留会话可重复利用）。 */
   const submitNew = async (): Promise<void> => {
-    if (creating) return;
+    if (creating || newImages.uploading) return;
     const topic = newTopic.trim();
+    const imageIds = newImages.pendingIds();
     if (!newProjectId || Number.isNaN(Number(newProjectId))) {
       setNewError('请选择项目（沟通在项目仓库内进行）');
       return;
@@ -246,16 +255,11 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
     setCreating(true);
     setNewError(null);
     try {
-      let s = createdRef.current;
-      if (s === null) {
-        s = await client.createChatSession(Number(newProjectId));
-        createdRef.current = s;
-      }
-      await client.postChatMessage(s.id, topic);
-      createdRef.current = null;
+      const res = await client.createChatSessionWithMessage(Number(newProjectId), topic, imageIds.length > 0 ? { imageIds } : undefined);
+      newImages.clearAll();
       setNewOpen(false);
       load();
-      openSession(s.id);
+      openSession(res.session.id);
     } catch (err) {
       setNewError(err instanceof ApiError ? chatErrorText(err.code) : '创建失败，请重试');
     } finally {
@@ -276,10 +280,8 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
     }
   };
 
-  /** 换项目 = 丢弃已建的会话归属（重试将另建新会话；旧会话保留 active 可在列表找回） */
   const onNewProjectChange = (value: string): void => {
     setNewProjectId(value);
-    createdRef.current = null;
   };
 
   const visible = (sessions ?? []).filter((s) => selectedProjectId === null || s.project_id === selectedProjectId);
@@ -437,7 +439,7 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
       {/* 页面级模块说明（T-63；T-69 移动端不再展示） */}
       {isMobile ? null : (
         <p className="page-desc" data-testid="chats-page-desc">
-          需求沟通会话中心：点「新建会话」选项目、填主题（主题作为第一条消息开启沟通）；进行中的会话可随时回来继续聊（关闭新建任务对话框不会丢失），也可直接「转为任务」——转出后成为该任务的伴随频道，任务存续期间可继续沟通补充需求；随任务完成归档的会话（已转化）只读留档、可接续新任务；已结束的会话只读留档。
+          需求沟通会话中心：点「新建会话」选项目、填主题（主题作为第一条消息开启沟通，可附截图）、开始沟通；进行中的会话可随时回来继续聊（关闭新建任务对话框不会丢失），也可直接「转为任务」——转出后成为该任务的伴随频道，任务存续期间可继续沟通补充需求；随任务完成归档的会话（已转化）只读留档、可接续新任务；已结束的会话只读留档。
         </p>
       )}
       {error ? (
@@ -657,19 +659,63 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
             />
             <span className="field-hint">沟通在该项目的仓库内进行，Agent 就地澄清需求</span>
 
-            <label htmlFor="chats-new-topic">会话主题</label>
+            <label htmlFor="chats-new-topic">会话主题（= 第一条消息）</label>
             <textarea
               id="chats-new-topic"
               data-testid="chats-new-topic"
               rows={3}
               maxLength={CHAT_TEXT_MAX}
               value={newTopic}
-              placeholder="想沟通的需求或问题，例如「我想给报表页加导出功能，不确定 CSV 还是 Excel」"
+              placeholder="描述需求…（支持 Ctrl+V 粘贴截图）"
               disabled={creating}
               onChange={(e) => setNewTopic(e.target.value)}
               onKeyDown={onNewTopicKeyDown}
+              onPaste={newImages.onPaste}
             />
             <span className="field-hint">主题将作为第一条消息发给 Agent，开启沟通（Enter 提交，Shift+Enter 换行）</span>
+
+            {/* 图文首条消息（T-84）：缩略图格 + 添加格同排（复用聊天面板 .img-tiles 形态），
+                预上传后随首条消息原子提交；上传中禁提交防漏图 */}
+            <div className="img-tiles" data-testid="chats-new-pending-images">
+              {newImages.pendingImages.map((im, i) => (
+                <span key={im.id} className="img-tile">
+                  {im.previewUrl ? <img src={im.previewUrl} alt={im.filename} /> : <span className="img-fallback">{im.filename}</span>}
+                  <button
+                    type="button"
+                    aria-label={`移除 ${im.filename}`}
+                    data-testid={`chats-new-pending-remove-${i}`}
+                    onClick={() => newImages.removePendingImage(i)}
+                  >
+                    <Icon name="x" size={12} />
+                  </button>
+                </span>
+              ))}
+              <button
+                type="button"
+                className="img-add-tile"
+                data-testid="chats-new-image-pick"
+                disabled={creating || newImages.uploading || newImages.pendingImages.length >= CHAT_IMAGE_MAX_PER_MSG}
+                aria-label="添加图片"
+                title={`添加图片或 Ctrl+V 粘贴截图（≤${CHAT_IMAGE_MAX_PER_MSG} 张、单张 ≤5MB）`}
+                onClick={() => newImageInputRef.current?.click()}
+              >
+                <Icon name={newImages.uploading ? 'clock' : 'image-plus'} size={20} />
+                <span>{newImages.uploading ? '上传中…' : '添加图片'}</span>
+                <span className="img-add-hint">点击或 Ctrl+V</span>
+              </button>
+              <input
+                ref={newImageInputRef}
+                data-testid="chats-new-image-input"
+                type="file"
+                accept="image/*"
+                multiple
+                hidden
+                onChange={newImages.onFilePicked}
+              />
+            </div>
+            <span className="field-hint" data-testid="chats-new-image-hint">
+              图片 ≤{CHAT_IMAGE_MAX_PER_MSG} 张/条 · 单张 ≤5MB · 仅图片类型 · 预上传后随首条消息提交
+            </span>
 
             {newError ? (
               <p role="alert" className="form-error" data-testid="chats-new-error">
@@ -681,8 +727,8 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
               <button type="button" onClick={closeNewForm} disabled={creating}>
                 取消
               </button>
-              <button type="submit" data-testid="chats-new-submit" disabled={creating || !newProjectId}>
-                {creating ? '创建中…' : '开始沟通'}
+              <button type="submit" data-testid="chats-new-submit" disabled={creating || newImages.uploading || !newProjectId}>
+                {newImages.uploading ? '图片上传中…' : creating ? '创建中…' : '开始沟通'}
               </button>
             </div>
           </form>

@@ -63,6 +63,7 @@ export const CHAT_ERROR_LABELS: Record<string, string> = {
   image_too_large: '单张聊天图片不能超过 5MB，请压缩后重试',
   image_cap: '每条消息最多 3 张图片',
   not_image: '仅支持图片文件（png/jpeg/webp/gif）',
+  upload_busy: '图片还在上传中，请稍候再添加',
   upload_failed: '图片上传失败，请重试',
   size_exceeded: '图片超过大小上限，请压缩后重试',
   // T-δ 执行中指令注入（判定卡片确认动作的守卫错误）

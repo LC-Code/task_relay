@@ -705,3 +705,119 @@ describe('AgentChatPanel × 总结展示（T-83 summaryView）', () => {
     expect(screen.queryByTestId('chat-summary-retry')).toBeNull();
   });
 });
+
+/* ---------- 发送在途图片队列精准清队（T-84 共用 hook useChatImages 行为回归） ---------- */
+
+describe('AgentChatPanel 发送在途与图片队列（useChatImages）', () => {
+  it('发送在途时粘贴新图 → 实发图精准出队、新图保留队列不吞；再发送携带新图', async () => {
+    const user = userEvent.setup();
+    const messages: ChatMessage[] = [];
+    const sentBodies: Array<{ content?: string; image_ids?: number[] }> = [];
+    let releaseSend!: () => void;
+    const sendGate = new Promise<void>((resolve) => {
+      releaseSend = resolve;
+    });
+    let nextUploadId = 200;
+    fakeApi((call) => {
+      if (call.method === 'GET' && call.path === '/api/chat/sessions/1') {
+        return { status: 200, body: { session: session(), messages, last_id: messages.at(-1)?.id ?? null } };
+      }
+      if (call.method === 'POST' && call.path === '/api/uploads') {
+        nextUploadId += 1;
+        return { status: 201, body: { upload: { id: nextUploadId, filename: 'shot.png', mime_type: 'image/png', size: 12 }, duplicate: false } };
+      }
+      if (call.method === 'POST' && call.path === '/api/chat/sessions/1/messages') {
+        // 门闩：第一发送 hold 在途，模拟慢网络
+        return (async () => {
+          await sendGate;
+          const body = call.body as { content?: string; image_ids?: number[] };
+          sentBodies.push(body);
+          const m = msg({
+            id: messages.length + 100,
+            role: 'user',
+            content: String(body.content ?? ''),
+            status: 'replied',
+            attachments: (body.image_ids ?? []).map((id) => ({ id, filename: `img${id}.png`, mime_type: 'image/png', size: 12 })),
+          });
+          messages.push(m);
+          return { status: 201, body: { message: m } };
+        })();
+      }
+      return { status: 404, body: { error: 'not_found' } };
+    });
+    render(<AgentChatPanel session={session()} pollIntervalMs={10} />);
+
+    await user.upload(screen.getByTestId('chat-image-input'), pngFile('a.png'));
+    await waitFor(() => expect(screen.getByTestId('chat-pending-remove-0')).toBeInTheDocument());
+    await user.type(screen.getByTestId('chat-input'), '第一条');
+    await user.click(screen.getByTestId('chat-send'));
+
+    // 发送在途（gate 未放行）→ 粘贴新图照常入队
+    pasteData(screen.getByTestId('chat-input'), [{ kind: 'file', type: 'image/png', file: pngFile('late.png', 6) }]);
+    await waitFor(() => expect(screen.getByTestId('chat-pending-remove-1')).toBeInTheDocument());
+
+    releaseSend();
+    // 第一条完成：仅实发图 201 出队（缩略图上屏），粘贴图 202 保留队列（不吞不丢）
+    await waitFor(() => expect(screen.getByTestId('chat-thumb-201')).toBeInTheDocument());
+    expect(sentBodies[0]).toEqual({ content: '第一条', image_ids: [201] });
+    await waitFor(() => expect(screen.getByTestId('chat-pending-images').querySelectorAll('.img-tile')).toHaveLength(1));
+    expect(screen.getByTestId('chat-pending-remove-0')).toBeInTheDocument(); // 202 仍在队首
+
+    // 再发送：第二条携带粘贴图 202
+    await user.type(screen.getByTestId('chat-input'), '第二条');
+    await user.click(screen.getByTestId('chat-send'));
+    await waitFor(() => expect(sentBodies[1]).toEqual({ content: '第二条', image_ids: [202] }));
+    await waitFor(() => expect(screen.getByTestId('chat-pending-images').querySelectorAll('.img-tile')).toHaveLength(0));
+  });
+
+  it('复活态首条发送成功 → 实发图出队（同实例转绑定态，防下一条重复携带）；失败保留可重试', async () => {
+    const user = userEvent.setup();
+    const converted = session({ status: 'converted' });
+    let nextUploadId = 300;
+    fakeApi((call) => {
+      if (call.method === 'GET' && call.path === '/api/chat/sessions/1') {
+        return { status: 200, body: { session: converted, messages: [], last_id: null } };
+      }
+      if (call.method === 'POST' && call.path === '/api/uploads') {
+        nextUploadId += 1;
+        return { status: 201, body: { upload: { id: nextUploadId, filename: 'shot.png', mime_type: 'image/png', size: 12 }, duplicate: false } };
+      }
+      return { status: 404, body: { error: 'not_found' } };
+    });
+    const onFirstSend = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('boom'));
+    const { unmount } = render(
+      <AgentChatPanel session={converted} reviveOnFirstSend onFirstSend={onFirstSend} pollIntervalMs={10} />,
+    );
+
+    await user.upload(screen.getByTestId('chat-image-input'), pngFile('r.png'));
+    await waitFor(() => expect(screen.getByTestId('chat-pending-remove-0')).toBeInTheDocument());
+    await user.type(screen.getByTestId('chat-input'), '复活首条');
+    await user.click(screen.getByTestId('chat-send'));
+    await waitFor(() => expect(onFirstSend).toHaveBeenCalledWith('复活首条', [301]));
+    // 成功 → 实发图出队（缩略图格归零），下一条回复不会重复携带同批图
+    await waitFor(() => expect(screen.getByTestId('chat-pending-images').querySelectorAll('.img-tile')).toHaveLength(0));
+
+    // 失败 → 输入回填 + 错误指引；新选图可重试（队列未误清）
+    unmount();
+    const onFirstSend2 = vi.fn().mockRejectedValueOnce(new Error('boom'));
+    let nextUploadId2 = 400;
+    fakeApi((call) => {
+      if (call.method === 'GET' && call.path === '/api/chat/sessions/1') {
+        return { status: 200, body: { session: converted, messages: [], last_id: null } };
+      }
+      if (call.method === 'POST' && call.path === '/api/uploads') {
+        nextUploadId2 += 1;
+        return { status: 201, body: { upload: { id: nextUploadId2, filename: 'shot.png', mime_type: 'image/png', size: 12 }, duplicate: false } };
+      }
+      return { status: 404, body: { error: 'not_found' } };
+    });
+    render(<AgentChatPanel session={converted} reviveOnFirstSend onFirstSend={onFirstSend2} pollIntervalMs={10} />);
+    await user.upload(screen.getByTestId('chat-image-input'), pngFile('r2.png'));
+    await waitFor(() => expect(screen.getByTestId('chat-pending-remove-0')).toBeInTheDocument());
+    await user.type(screen.getByTestId('chat-input'), '重试首条');
+    await user.click(screen.getByTestId('chat-send'));
+    await waitFor(() => expect(screen.getByTestId('chat-send-error')).toBeInTheDocument());
+    expect(screen.getByTestId('chat-pending-images').querySelectorAll('.img-tile')).toHaveLength(1); // 队列保留
+    expect(screen.getByTestId('chat-input')).toHaveValue('重试首条');
+  });
+});

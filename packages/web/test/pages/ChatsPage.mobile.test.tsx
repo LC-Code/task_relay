@@ -90,8 +90,12 @@ function harness(opts: HarnessOpts = {}): { calls: FakeCall[]; state: HarnessSta
       };
     }
     if (call.method === 'POST' && call.path === '/api/chat/sessions') {
-      state.createdProjects.push(Number((call.body as { project_id?: number }).project_id));
-      return { status: 201, body: { session: sess({ id: 50 }) } };
+      // 原子建会话（T-84）：first_message 随建会话一次下发
+      const body = call.body as { project_id?: number; first_message?: { content?: string } };
+      const sessionId = 50;
+      state.createdProjects.push(Number(body.project_id));
+      state.sentFirst.push({ sessionId, content: String(body.first_message?.content ?? '') });
+      return { status: 201, body: { session: sess({ id: sessionId }), message: msg({ id: 60, role: 'user', status: 'pending' }) } };
     }
     if (call.method === 'POST' && /^\/api\/chat\/sessions\/\d+\/messages$/.test(call.path)) {
       state.sentFirst.push({ sessionId: Number(call.path.split('/')[4]), content: String((call.body as { content?: string }).content ?? '') });
