@@ -279,7 +279,7 @@ describe('TaskDetailPage 进度流/时间线/diff', () => {
     expect(timeline).toHaveTextContent('pending → assigned');
   });
 
-  it('diff/commits 查看区', async () => {
+  it('终态变更查看区（T-93）：右侧边栏最终变更卡 = diff_snapshot 文件列表 + 提交简表', async () => {
     renderDetail(
       detailRoutes({
         task: {
@@ -289,9 +289,13 @@ describe('TaskDetailPage 进度流/时间线/diff', () => {
         },
       }),
     );
-    const diff = await screen.findByTestId('diff-content');
-    expect(diff).toHaveTextContent('diff --git');
-    const commits = screen.getByTestId('commits-list');
-    expect(within(commits).getByTestId('commit-abc1234')).toHaveTextContent('fix bug');
+    const aside = await screen.findByTestId('detail-aside');
+    const finalCard = await within(aside).findByTestId('changes-panel');
+    expect(finalCard.getAttribute('data-final')).toBe('1');
+    const file = within(finalCard).getByTestId('final-file-0');
+    expect(file).toHaveTextContent('x');
+    expect(within(file).getByText('+1')).toBeInTheDocument();
+    const commits = within(finalCard).getByTestId('changes-commits');
+    expect(within(commits).getByTestId('final-commit-abc1234')).toHaveTextContent('fix bug');
   });
 });

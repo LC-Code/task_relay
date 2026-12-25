@@ -1,6 +1,7 @@
 /**
  * T-79 乙 执行中实时 diff（web 接线）：WS task.live_diff 帧实时更新右栏 Changes 卡（PR 式）/
- * REST 任务行 live_diff 列兜底（初始加载与断线重连 load() 校准同源）/ 终态不渲染。
+ * REST 任务行 live_diff 列兜底（初始加载与断线重连 load() 校准同源）/
+ * 终态以 diff_snapshot 为权威（T-93：无快照不渲染最终变更卡，live_diff 终态清列语义）。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
@@ -94,7 +95,7 @@ describe('TaskDetailPage 实时 diff（T-79 乙）', () => {
     store.disconnect();
   });
 
-  it('终态（done）→ Changes 卡不渲染（结果卡「变更与提交」承载，防重复）', async () => {
+  it('终态（done）但无 diff_snapshot（live_diff 终态清列语义）→ 变更卡不渲染（最终卡以 diff_snapshot 为权威）', async () => {
     renderDetail(detailRoutes({ task: { status: 'done', live_diff: LIVE_DIFF, live_diff_truncated: 1, live_diff_at: '2026-12-25 08:00:00' } }));
     await screen.findByTestId('message-thread');
     await waitFor(() => expect(screen.queryByTestId('changes-panel')).toBeNull());

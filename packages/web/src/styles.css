@@ -3286,6 +3286,49 @@ input[type='radio'] {
   margin: 4px 0 0;
 }
 
+/* ---------- T-93 终态最终「变更」卡（ChangesPanel 终态分支：与原执行中文件改动卡同槽位接力） ---------- */
+.changes-final-count {
+  color: var(--muted);
+  font-weight: 400;
+  font-size: 12px;
+}
+/* 提交简表（侧栏窄简化：短 sha + message 省略截断，hover title 全文） */
+.changes-commits {
+  margin-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+.changes-commits h4 {
+  margin: 6px 0 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.changes-commits ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.changes-commits li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11px;
+}
+.changes-commit-sha {
+  flex: none;
+  font-family: var(--mono);
+  color: var(--muted);
+}
+.changes-commit-msg {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ---------- T-89 GitHub 式 diff 视图（DiffView：两面板共用 + 弹窗大视图） ---------- */
 
 /* 文件头行：折叠 caret + 路径 + 增删统计（左、可点折叠）+ 弹窗展开按钮（右） */
@@ -3538,10 +3581,87 @@ input[type='radio'] {
   margin-top: 0;
 }
 
-/* 全对话化：末条结果消息（Agent 气泡收尾）——失败错误红色块 + 摘要折叠 + 变更/提交折叠卡 */
-.msg-result-error {
+/* ---------- T-93 任务完成总结卡（对话流收尾报告卡：结果去气泡化，完成/失败/取消三态同构） ---------- */
+.task-summary-card {
+  margin-top: 10px;
+  background: var(--panel);
+  border: 1.5px solid var(--ok);
+  border-radius: var(--radius);
+  padding: 10px 14px 12px;
+}
+.task-summary-card.summary-fail {
   border-color: var(--danger);
 }
+.task-summary-card.summary-cancel {
+  border-color: var(--border);
+}
+.summary-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+/* 状态徽章：实色圆底 + 深色字形（暗色主题下亮徽章面对比度高） */
+.summary-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--ok);
+  color: #052e16;
+}
+.summary-badge.badge-fail {
+  background: var(--danger);
+  color: #450a0a;
+}
+.summary-badge.badge-cancel {
+  background: var(--muted);
+  color: #0f172a;
+}
+.summary-title {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--ok);
+}
+.summary-fail .summary-title {
+  color: var(--danger);
+}
+.summary-cancel .summary-title {
+  color: var(--muted);
+}
+/* 头部右侧元信息：耗时 · 费用 · 轮次（缺项不显示） */
+.summary-meta {
+  margin-left: auto;
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+}
+.task-summary-card .msg-error {
+  margin-top: 8px;
+}
+.task-summary-card .result-summary {
+  margin-top: 8px;
+}
+.task-summary-card .result-summary summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+}
+.task-summary-card .result-summary-md {
+  margin-top: 6px;
+}
+/* 底部统计行：变更指引合并进卡底（不悬空），accent 色指向右栏终态变更卡 */
+.summary-stats {
+  margin: 10px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  color: var(--accent);
+  font-size: 12px;
+}
+
 .msg-error {
   margin-top: 4px;
   padding: 6px 10px;
@@ -3562,37 +3682,6 @@ input[type='radio'] {
   margin-top: 3px;
   color: var(--muted);
   font-size: 12px;
-}
-.kind-result .result-summary {
-  margin-top: 6px;
-}
-.kind-result .result-summary summary {
-  cursor: pointer;
-  color: var(--muted);
-  font-size: 13px;
-}
-.kind-result .result-summary-md {
-  margin-top: 6px;
-}
-.result-diff-card {
-  margin-top: 8px;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 6px 10px;
-}
-.result-diff-card > summary {
-  cursor: pointer;
-  color: var(--muted);
-  font-size: 13px;
-}
-.result-diff-card[open] > summary {
-  margin-bottom: 4px;
-}
-/* 折叠卡内的变更面板去外层盒（卡片本身已是盒） */
-.result-diff-card .diff-commits {
-  padding: 0;
-  margin: 0;
 }
 /* 对话容器：随页面自然铺开（阅读动线，T-58：不再 52vh 小窗内部滚动） */
 .tool-call {

@@ -1,10 +1,10 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Icon } from './Icon';
 import { isInlineArtifact } from './ArtifactsGallery';
-import { DiffCommitsPanel, parseDiffFiles } from './DiffCommitsPanel';
+import { parseDiffFiles } from './DiffCommitsPanel';
 import { ImageLightbox, type LightboxImage } from './ImageLightbox';
 import { Markdown } from './Markdown';
-import { formatChatTime, formatDateTime, parseDbTimestamp, parseJsonSafe } from '../format';
+import { formatChatTime, formatDateTime, formatDuration, parseDbTimestamp, parseJsonSafe } from '../format';
 import { errorDisplay } from '../errorDisplay';
 import { summarizeProgress, type ProgressGroup } from './progress';
 import { MessageBubble } from './MessageThread';
@@ -242,30 +242,57 @@ function TaskPromptBubble({
   );
 }
 
-/** 末条结果消息（Agent 气泡收尾）：失败任务 error 红色错误块 + 结果摘要（Markdown，
- *  超 RESULT_COLLAPSE_LEN 字折叠）+ 变更/提交记录折叠卡（点开查看 DiffCommitsPanel）。 */
-function TaskResultBubble({ task }: { task: Task }): ReactElement {
+/**
+ * 任务完成总结卡（T-93 对话流收尾）：结果去气泡化为独立正式报告卡——读完过程落在报告上。
+ * 三态同构：
+ * - 完成（done 无 error）：绿框卡，头部「✓ 任务完成总结」+ 右侧 耗时/费用/轮次 元信息；
+ * - 失败（error 非空）：红框卡「执行失败」，错误标题 + 详情（errorDisplay 口径），不再是一行红字；
+ * - 取消（cancelled 无 error 但有产出残数据）：灰框卡「任务已取消」，防误标完成。
+ * 主体 = 结果摘要 Markdown（超 RESULT_COLLAPSE_LEN 折叠保留）；底部统计行
+ * 「N 文件 · M 提交 → 见右侧「变更」卡」（变更明细已移右栏终态变更卡，指引合并进卡底）。
+ * 数据全部来自现有任务行（result_summary/error/cost_usd/num_turns/started_at/finished_at/
+ * diff_snapshot/commits_json），纯渲染层。
+ */
+function TaskSummaryCard({ task }: { task: Task }): ReactElement {
+  const failed = Boolean(task.error);
+  const cancelled = !failed && task.status === 'cancelled';
+  const err = errorDisplay(task.error);
   const commits = parseJsonSafe<Array<{ sha: string; message: string }>>(task.commits_json, []);
   const commitList = Array.isArray(commits) ? commits : [];
   const fileCount = task.diff_snapshot ? parseDiffFiles(task.diff_snapshot).length : 0;
-  const err = errorDisplay(task.error);
-  const hasDiff = Boolean(task.diff_snapshot);
-  const hasCommits = commitList.length > 0;
-  const counts = [
-    ...(fileCount > 0 ? [`${fileCount} 文件`] : []),
-    ...(hasCommits ? [`${commitList.length} 提交`] : []),
+  // 执行耗时：started_at → finished_at（缺 started_at 回落 created_at；任一缺失不显示）
+  const startMs = parseDbTimestamp(task.started_at ?? task.created_at);
+  const endMs = parseDbTimestamp(task.finished_at);
+  const duration = !Number.isNaN(startMs) && !Number.isNaN(endMs) && endMs >= startMs ? formatDuration(endMs - startMs) : null;
+  const meta = [
+    ...(duration ? [`耗时 ${duration}`] : []),
+    ...(task.cost_usd !== null ? [`$${task.cost_usd.toFixed(2)}`] : []),
+    ...(task.num_turns !== null ? [`${task.num_turns} 轮`] : []),
   ].join(' · ');
+  const stats = [
+    ...(fileCount > 0 ? [`${fileCount} 文件`] : []),
+    ...(commitList.length > 0 ? [`${commitList.length} 提交`] : []),
+  ].join(' · ');
+  const title = failed ? '执行失败' : cancelled ? '任务已取消' : '任务完成总结';
+  const badge = failed ? 'circle-x' : cancelled ? 'ban' : 'circle-check';
   return (
-    <div
-      className={`msg msg-agent kind-result${task.error ? ' msg-result-error' : ''}`}
+    <section
+      className={`task-summary-card${failed ? ' summary-fail' : cancelled ? ' summary-cancel' : ''}`}
       data-testid="msg-result"
-      data-author="agent"
+      aria-label={title}
     >
-      <div className="msg-head">
-        <span className="msg-author">Agent</span>
-        {task.finished_at ? <span className="msg-time">{formatChatTime(task.finished_at)}</span> : null}
+      <div className="summary-head">
+        <span className={`summary-badge${failed ? ' badge-fail' : cancelled ? ' badge-cancel' : ''}`}>
+          <Icon name={badge} size={13} />
+        </span>
+        <span className="summary-title">{title}</span>
+        {meta ? (
+          <span className="summary-meta" data-testid="summary-meta" title="执行耗时 / 费用 / 对话轮次">
+            {meta}
+          </span>
+        ) : null}
       </div>
-      {err ? (
+      {failed && err ? (
         <div className="msg-error" data-testid="result-error">
           <div className="msg-error-title">{err.title}</div>
           {err.body ? <div className="msg-error-body">{err.body}</div> : null}
@@ -282,13 +309,12 @@ function TaskResultBubble({ task }: { task: Task }): ReactElement {
           <Markdown content={task.result_summary} className="result-summary-md" testId="result-summary" />
         )
       ) : null}
-      {hasDiff || hasCommits ? (
-        <details className="result-diff-card" data-testid="result-diff-card">
-          <summary>变更与提交{counts ? `（${counts}）` : ''}</summary>
-          <DiffCommitsPanel task={task} />
-        </details>
+      {stats ? (
+        <p className="summary-stats" data-testid="summary-stats" title="变更明细见右侧边栏「变更」卡（终态接力）">
+          本次变更 {stats} → 见右侧「变更」卡
+        </p>
       ) : null}
-    </div>
+    </section>
   );
 }
 
@@ -339,7 +365,8 @@ function ToolActivityBar({ rows }: { rows: ToolActivityRow[] }): ReactElement | 
 /**
  * 任务对话流（T-45 起进度并入对话；详情页全对话化后为页面主体唯一动线）——
  * 两个对话角色（我=右侧 / Agent=左侧 / 系统注记=居中），一场完整对话：
- * 首条任务消息（我，描述+参考图）→ 实时进度/消息/效果图 → 末条结果消息（Agent，摘要+错误+变更卡）。
+ * 首条任务消息（我，描述+参考图）→ 实时进度/消息/效果图 → 收尾完成总结卡（T-93：
+ * 独立报告卡，变更明细移右侧边栏终态变更卡）。
  * T-78 紧凑化：相邻同角色气泡合并为对话组（组头只显示一次角色+中文短时间，组内紧贴同宽、
  * 逐条完整时间 hover）；T-79 降噪：Agent 进度 text/tools 合并为执行组（组头一次、工具气泡与
  * 逐条明细隐藏——文件改动见右栏 Changes 卡），note 注记保留居中、结果卡独立；
@@ -403,7 +430,7 @@ export function TaskConversation({
       );
     }
     if (it.kind === 'result') {
-      return <TaskResultBubble key="task-result" task={task} />;
+      return <TaskSummaryCard key="task-result" task={task} />;
     }
     if (it.kind === 'image') {
       const a = it.artifact;
@@ -518,7 +545,7 @@ export function TaskConversation({
           className="conv-info"
           data-testid="conv-info"
           aria-label="对话区说明"
-          title="这场对话即任务全程：任务内容为首条消息，执行进度与效果图按时间序跟进，结果与变更为末条 Agent 消息；执行期间可发消息向 Agent 补充指令；Agent 提问时点选选项或在下方输入框答复"
+          title="这场对话即任务全程：任务内容为首条消息，执行进度与效果图按时间序跟进，收尾为完成总结卡（变更明细见右侧「变更」卡）；执行期间可发消息向 Agent 补充指令；Agent 提问时点选选项或在下方输入框答复"
         >
           i
         </span>

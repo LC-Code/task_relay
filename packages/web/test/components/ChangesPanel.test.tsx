@@ -1,7 +1,8 @@
 /**
- * ChangesPanel 单元面（T-79 右栏文件改动卡）：甲阶段事件时间线形态（Edit/Write 聚合、
+ * ChangesPanel 单元面（T-79 右栏文件改动卡 / T-93 终态接力）：甲阶段事件时间线形态（Edit/Write 聚合、
  * Read/Bash 不留痕、点击展开改动时间线）/ 乙阶段 PR 式 live diff（+/− 行数、逐文件展开、
- * 截断标注）/ 终态后不渲染（结果卡「变更与提交」不重复）/ 空态不渲染。
+ * 截断标注）/ 终态最终「变更」卡（diff_snapshot 文件列表 + 提交简表、弹窗大视图、无产出不渲染）/
+ * 执行中空态不渲染。
  */
 import { beforeEach, describe, expect, it } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
@@ -118,15 +119,60 @@ describe('ChangesPanel', () => {
     expect(screen.getByTestId('changes-file-0')).toHaveTextContent('1 次改动');
   });
 
-  it('终态后不渲染：执行中文件卡收进结果卡「变更与提交」，不重复展示', () => {
+  it('终态：最终「变更」卡同槽位接力——文件列表（+/− 统计）+ 提交简表（短 sha + message）', async () => {
+    const user = userEvent.setup();
+    renderPanel({
+      task: taskFixture({
+        status: 'done',
+        diff_snapshot: LIVE.diff,
+        commits_json: JSON.stringify([{ sha: 'abc1234567890', message: 'feat: 完整提交信息' }]),
+      }),
+    });
+    const panel = screen.getByTestId('changes-panel');
+    expect(panel.getAttribute('data-final')).toBe('1');
+    expect(panel.classList.contains('changes-final')).toBe(true);
+    // 头部计数：文件 + 提交
+    expect(within(panel).getByTestId('changes-final-count')).toHaveTextContent('（2 文件 · 1 提交）');
+    // 执行中「实时」徽标不出现（终态语义）
+    expect(within(panel).queryByTestId('changes-live')).toBeNull();
+    // 文件列表：逐文件 +/− 统计（复用 DiffFileAccordion）
+    const files = within(panel).getAllByTestId(/^final-file-\d+$/);
+    expect(files).toHaveLength(2);
+    expect(files[0]).toHaveTextContent('src/a.ts');
+    expect(within(files[0]).getByText('+1')).toBeInTheDocument();
+    expect(within(files[0]).getByText('-1')).toBeInTheDocument();
+    // 路径 hover 提示全路径（侧栏截断适配）
+    expect(files[0].querySelector('code')).toHaveAttribute('title', 'src/a.ts');
+    // 提交简表：短 sha（7 位）+ message，title 带全 sha
+    const commits = within(panel).getByTestId('changes-commits');
+    const sha = within(commits).getByText('abc1234');
+    expect(sha).toHaveAttribute('title', 'abc1234567890');
+    expect(within(commits).getByText('feat: 完整提交信息')).toBeInTheDocument();
+    // 点文件展开内联高亮 diff；⛶ 打开弹窗大视图
+    await user.click(within(files[0]).getByTestId('final-file-0-toggle'));
+    const diff = within(files[0]).getByTestId('final-diff-0');
+    expect(diff.querySelector('.diff-row-add')).toHaveTextContent('added');
+    await user.click(within(files[0]).getByTestId('final-file-0-expand'));
+    expect(screen.getByTestId('diff-modal')).toBeInTheDocument();
+  });
+
+  it('终态但无 diff_snapshot/commits（如取消且无产出）→ 不渲染空卡', () => {
     for (const status of ['done', 'failed', 'cancelled'] as const) {
       const { unmount } = renderPanel({
-        task: taskFixture({ status, diff_snapshot: LIVE.diff }),
+        task: taskFixture({ status, diff_snapshot: null, commits_json: null }),
         events: [ev(1, 'tool_use', { name: 'Edit', input: { file_path: 'a.ts' } })],
         liveDiff: LIVE,
       });
       expect(screen.queryByTestId('changes-panel')).toBeNull();
       unmount();
     }
+  });
+
+  it('终态仅提交（无 diff_snapshot）→ 卡片只含提交简表，计数不显示 0 文件', () => {
+    renderPanel({ task: taskFixture({ status: 'done', commits_json: JSON.stringify([{ sha: 'deadbeef123', message: 'fix: y' }]) }) });
+    const panel = screen.getByTestId('changes-panel');
+    expect(within(panel).getByTestId('changes-final-count')).toHaveTextContent('（1 提交）');
+    expect(within(panel).queryByTestId('changes-files')).toBeNull();
+    expect(within(panel).getByTestId('changes-commits')).toHaveTextContent('fix: y');
   });
 });

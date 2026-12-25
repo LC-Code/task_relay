@@ -412,20 +412,18 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
 
         <aside className="detail-aside" data-testid="detail-aside" aria-label="任务信息区">
           <StatusTimeline messages={detail.messages} task={task} />
-          {/* 文件改动卡（T-79）：执行中实时展示改动文件——乙=live diff PR 式（WS task.live_diff
-              帧实时更新 / REST 任务行断线重连兜底），甲=事件时间线；终态后不渲染——
-              结果卡「变更与提交」已含完整 diff，不重复展示 */}
-          {!terminal ? (
-            <ChangesPanel
-              task={task}
-              events={events}
-              liveDiff={
-                task.live_diff
-                  ? { diff: task.live_diff, truncated: task.live_diff_truncated === 1 || task.live_diff_truncated === true, updatedAt: task.live_diff_at ?? null }
-                  : null
-              }
-            />
-          ) : null}
+          {/* 变更卡（T-79 文件改动 / T-93 终态接力）：执行中实时展示改动文件——乙=live diff
+              PR 式（WS task.live_diff 帧实时更新 / REST 任务行断线重连兜底），甲=事件时间线；
+              终态后同槽位无缝切换为最终「变更」卡（diff_snapshot 文件列表 + 提交简表） */}
+          <ChangesPanel
+            task={task}
+            events={events}
+            liveDiff={
+              task.live_diff
+                ? { diff: task.live_diff, truncated: task.live_diff_truncated === 1 || task.live_diff_truncated === true, updatedAt: task.live_diff_at ?? null }
+                : null
+            }
+          />
           <TaskInfoCard task={task} />
           <ArtifactsGallery artifacts={otherArtifacts} client={client} hint="任务执行产物与上传文件：点击缩略图预览、名称下载" />
         </aside>

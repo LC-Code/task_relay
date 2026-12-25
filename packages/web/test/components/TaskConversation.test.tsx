@@ -1,6 +1,6 @@
 /**
  * TaskConversation 单元面：加载态 / 终止态写入框移除 / 空态 / 首条任务消息（描述+参考图附图，
- * 超长折叠）/ 末条结果消息（摘要 Markdown + 失败错误 + 变更折叠卡）/ 效果图气泡角色 /
+ * 超长折叠）/ 收尾完成总结卡（T-93：完成/失败/取消三态 + 摘要折叠 + 变更统计指引）/ 效果图气泡角色 /
  * 对话图灯箱 / agent 消息 Markdown。集成面（与消息交错排序等）见 pages/TaskDetail.conversation.test.tsx。
  */
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -112,8 +112,8 @@ describe('TaskConversation', () => {
     });
   });
 
-  describe('末条结果消息（Agent 气泡收尾）', () => {
-    it('结果摘要以 Agent 气泡收尾：Markdown 渲染 + 变更折叠卡（文件/提交）', async () => {
+  describe('收尾完成总结卡（T-93 对话流报告卡）', () => {
+    it('完成态：✓ 徽章 + 耗时/费用/轮次元信息 + Markdown 摘要 + 底部变更统计指引（无变更折叠卡）', async () => {
       renderConversation({
         task: taskFixture({
           status: 'done',
@@ -121,26 +121,75 @@ describe('TaskConversation', () => {
           result_summary: '## 完成\n- 项A',
           diff_snapshot: 'diff --git a/x.ts b/x.ts\n+line',
           commits_json: JSON.stringify([{ sha: 'abc1234', message: 'feat: x' }]),
+          started_at: '2026-12-18T07:05:00.000Z',
+          finished_at: '2026-12-18T07:21:09.000Z',
+          cost_usd: 6.04,
+          num_turns: 101,
           created_at: '2026-12-18T07:00:00.000Z',
-          finished_at: '2026-12-18T10:00:00.000Z',
         }),
-        messages: [message({ id: 500, author_type: 'agent', content: '叙述', created_at: '2026-12-18T08:00:00.000Z' })],
+        messages: [message({ id: 500, author_type: 'agent', content: '叙述', created_at: '2026-12-18T07:10:00.000Z' })],
       });
-      const result = await screen.findByTestId('msg-result');
-      expect(result).toHaveAttribute('data-author', 'agent');
-      expect(result.classList.contains('msg-agent')).toBe(true);
-      // 摘要 Markdown（标题成块级节点；li 范围限定摘要容器——变更卡内也有 li）
-      expect(result.querySelector('h2')?.textContent).toBe('完成');
-      expect(within(within(result).getByTestId('result-summary')).getAllByText('项A')).toHaveLength(1);
-      // 变更折叠卡：默认收起，含 DiffCommitsPanel（文件/提交数据在 DOM）
-      const card = within(result).getByTestId('result-diff-card');
-      expect(card.tagName).toBe('DETAILS');
-      expect(card).toHaveTextContent('变更与提交（1 文件 · 1 提交）');
-      expect(within(card).getByTestId('changed-files')).toHaveTextContent('x.ts');
-      expect(within(card).getByTestId('commits-list')).toHaveTextContent('abc1234');
-      // 收尾位置：结果消息在普通消息之后（对话流最后一条）
+      const card = await screen.findByTestId('msg-result');
+      // 去气泡化：独立报告卡（非 .msg 气泡、无 Agent 组头）
+      expect(card.classList.contains('task-summary-card')).toBe(true);
+      expect(card.classList.contains('msg')).toBe(false);
+      expect(card.closest('.msg-group')).toBeNull();
+      expect(card.getAttribute('aria-label')).toBe('任务完成总结');
+      // 头部：标题 + 元信息（耗时 started→finished / 费用 / 轮次）
+      expect(within(card).getByText('任务完成总结')).toBeInTheDocument();
+      expect(within(card).getByTestId('summary-meta')).toHaveTextContent('耗时 16m 9s');
+      expect(within(card).getByTestId('summary-meta')).toHaveTextContent('$6.04');
+      expect(within(card).getByTestId('summary-meta')).toHaveTextContent('101 轮');
+      // 主体：摘要 Markdown（标题成块级节点）
+      expect(card.querySelector('h2')?.textContent).toBe('完成');
+      expect(within(within(card).getByTestId('result-summary')).getAllByText('项A')).toHaveLength(1);
+      // 底部统计行：指引合并进卡底（变更明细在右侧边栏，卡内不再有折叠卡）
+      const stats = within(card).getByTestId('summary-stats');
+      expect(stats).toHaveTextContent('本次变更 1 文件 · 1 提交 → 见右侧「变更」卡');
+      expect(within(card).queryByTestId('result-diff-card')).toBeNull();
+      // 收尾位置：总结卡在普通消息之后（对话流最后）
       const msg = screen.getByTestId('msg-500');
-      expect(msg.compareDocumentPosition(result) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(msg.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it('失败态：红色「执行失败」卡（错误标题 + 详情），不再是一行红字气泡', () => {
+      renderConversation({
+        task: taskFixture({
+          status: 'failed',
+          result_summary: null,
+          error: 'executor crashed',
+          started_at: '2026-12-18T08:00:00.000Z',
+          finished_at: '2026-12-18T09:00:00.000Z',
+        }),
+      });
+      const card = screen.getByTestId('msg-result');
+      expect(card.classList.contains('summary-fail')).toBe(true);
+      expect(card.getAttribute('aria-label')).toBe('执行失败');
+      expect(within(card).getByText('执行失败')).toBeInTheDocument();
+      const err = within(card).getByTestId('result-error');
+      expect(err).toHaveTextContent('executor crashed');
+      expect(within(card).queryByTestId('result-summary')).toBeNull();
+      // 元信息仍显示（耗时）
+      expect(within(card).getByTestId('summary-meta')).toHaveTextContent('耗时 1h 0m');
+    });
+
+    it('失败任务含摘要：错误块与摘要同卡呈现', () => {
+      renderConversation({
+        task: taskFixture({ status: 'failed', result_summary: '部分进展', error: 'timeout', finished_at: '2026-12-18T09:00:00.000Z' }),
+      });
+      const card = screen.getByTestId('msg-result');
+      expect(within(card).getByTestId('result-error')).toHaveTextContent('执行超时');
+      expect(within(card).getByTestId('result-summary')).toHaveTextContent('部分进展');
+    });
+
+    it('取消态（无 error 有产出残数据）：灰色「任务已取消」卡，不误标完成', () => {
+      renderConversation({
+        task: taskFixture({ status: 'cancelled', diff_snapshot: 'diff --git a/z.ts b/z.ts\n+line', finished_at: '2026-12-18T09:00:00.000Z' }),
+      });
+      const card = screen.getByTestId('msg-result');
+      expect(card.classList.contains('summary-cancel')).toBe(true);
+      expect(card.getAttribute('aria-label')).toBe('任务已取消');
+      expect(within(card).queryByText('任务完成总结')).toBeNull();
     });
 
     it('超长结果摘要折叠为可展开块；短摘要直接展示', async () => {
@@ -160,29 +209,12 @@ describe('TaskConversation', () => {
       expect(plain).toHaveTextContent('简短结果');
     });
 
-    it('失败任务：error 作红色错误块收尾（含摘要时摘要仍渲染）', () => {
-      renderConversation({
-        task: taskFixture({
-          status: 'failed',
-          result_summary: null,
-          error: 'executor crashed',
-          finished_at: '2026-12-18T09:00:00.000Z',
-        }),
-      });
-      const result = screen.getByTestId('msg-result');
-      expect(result.classList.contains('msg-result-error')).toBe(true);
-      const err = within(result).getByTestId('result-error');
-      expect(err).toHaveTextContent('executor crashed');
-      expect(within(result).queryByTestId('result-summary')).toBeNull();
-      expect(within(result).queryByTestId('result-diff-card')).toBeNull();
-    });
-
-    it('无摘要/错误/变更 → 不渲染末条结果消息', () => {
+    it('无摘要/错误/变更 → 不渲染总结卡', () => {
       renderConversation({ task: taskFixture({ status: 'pending' }) });
       expect(screen.queryByTestId('msg-result')).toBeNull();
     });
 
-    it('仅 diff/提交（无摘要）→ 结果消息只含变更折叠卡', () => {
+    it('仅 diff/提交（无摘要）→ 卡片只含统计指引行（无摘要块）', () => {
       renderConversation({
         task: taskFixture({
           status: 'done',
@@ -190,9 +222,17 @@ describe('TaskConversation', () => {
           finished_at: '2026-12-18T10:00:00.000Z',
         }),
       });
-      const result = screen.getByTestId('msg-result');
-      expect(within(result).queryByTestId('result-summary')).toBeNull();
-      expect(within(result).getByTestId('result-diff-card')).toBeInTheDocument();
+      const card = screen.getByTestId('msg-result');
+      expect(within(card).queryByTestId('result-summary')).toBeNull();
+      expect(within(card).getByTestId('summary-stats')).toHaveTextContent('1 文件');
+    });
+
+    it('无变更数据 → 卡底统计指引行不显示（不悬空指路）', () => {
+      renderConversation({
+        task: taskFixture({ status: 'done', result_summary: '完成', finished_at: '2026-12-18T10:00:00.000Z' }),
+      });
+      const card = screen.getByTestId('msg-result');
+      expect(within(card).queryByTestId('summary-stats')).toBeNull();
     });
   });
 

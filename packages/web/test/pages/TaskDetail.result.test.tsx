@@ -26,7 +26,7 @@ function renderDetail(taskOver: Partial<ReturnType<typeof task>>, messages: Retu
   );
 }
 
-describe('TaskDetailPage 全对话化（首条任务消息 / 末条结果消息）', () => {
+describe('TaskDetailPage 全对话化（首条任务消息 / 收尾完成总结卡 · T-93）', () => {
   it('页面主体收敛为单一对话流：原「任务内容」「成果」独立区块不再渲染', async () => {
     renderDetail({ description: '把表单改一致', result_summary: '表单已对齐' });
     await screen.findByTestId('msg-task-prompt');
@@ -73,21 +73,35 @@ describe('TaskDetailPage 全对话化（首条任务消息 / 末条结果消息�
     expect(screen.queryByText('未填写任务描述')).toBeNull();
   });
 
-  it('末条结果消息：结果摘要（Markdown）+ 变更折叠卡（修改文件/提交记录）', async () => {
+  it('终态信息架构（T-93）：对话流收尾总结卡（摘要 Markdown + 统计指引）+ 右侧边栏最终变更卡原位接力', async () => {
+    const user = userEvent.setup();
     renderDetail({
       description: '任务描述',
       result_summary: '## 完成\n表单已对齐',
       diff_snapshot: 'diff --git a/x.ts b/x.ts\n+line',
-      commits_json: JSON.stringify([{ sha: 'abc1234', message: 'feat: x' }]),
+      commits_json: JSON.stringify([{ sha: 'abc1234dead', message: 'feat: x' }]),
+      started_at: '2026-12-18T09:00:00.000Z',
       finished_at: '2026-12-18T10:00:00.000Z',
+      cost_usd: 1.5,
+      num_turns: 12,
     });
+    // 对话流：完成总结卡（独立报告卡，无变更折叠卡）
     const result = await screen.findByTestId('msg-result');
-    expect(result).toHaveAttribute('data-author', 'agent');
+    expect(result.classList.contains('task-summary-card')).toBe(true);
     expect(result.querySelector('h2')?.textContent).toBe('完成');
-    const card = within(result).getByTestId('result-diff-card');
-    expect(card).toHaveTextContent('变更与提交（1 文件 · 1 提交）');
-    expect(within(card).getByTestId('changed-files')).toHaveTextContent('x.ts');
-    expect(within(card).getByTestId('commits-list')).toHaveTextContent('abc1234');
+    expect(within(result).getByTestId('summary-stats')).toHaveTextContent('本次变更 1 文件 · 1 提交 → 见右侧「变更」卡');
+    expect(within(result).getByTestId('summary-meta')).toHaveTextContent('耗时 1h 0m');
+    expect(screen.queryByTestId('result-diff-card')).toBeNull();
+    // 右侧边栏：最终变更卡（文件列表 + 提交简表），点文件开弹窗高亮大视图
+    const aside = screen.getByTestId('detail-aside');
+    const finalCard = within(aside).getByTestId('changes-panel');
+    expect(finalCard.getAttribute('data-final')).toBe('1');
+    expect(within(finalCard).getByTestId('changes-final-count')).toHaveTextContent('（1 文件 · 1 提交）');
+    const file = within(finalCard).getByTestId('final-file-0');
+    expect(file).toHaveTextContent('x.ts');
+    expect(within(finalCard).getByTestId('changes-commits')).toHaveTextContent('abc1234');
+    await user.click(within(file).getByTestId('final-file-0-expand'));
+    expect(screen.getByTestId('diff-modal')).toBeInTheDocument();
   });
 
   it('超长结果摘要折叠为可展开块；短摘要直接展示', async () => {
@@ -114,10 +128,12 @@ describe('TaskDetailPage 全对话化（首条任务消息 / 末条结果消息�
     expect((window as unknown as Record<string, unknown>).__mdResultXss).toBeUndefined();
   });
 
-  it('失败任务：error 作红色错误气泡收尾', async () => {
+  it('失败任务：红色「执行失败」总结卡收尾（错误标题 + 详情）', async () => {
     renderDetail({ status: 'failed', result_summary: null, error: 'executor crashed', finished_at: '2026-12-18T09:00:00.000Z' });
     const result = await screen.findByTestId('msg-result');
-    expect(result.classList.contains('msg-result-error')).toBe(true);
+    expect(result.classList.contains('task-summary-card')).toBe(true);
+    expect(result.classList.contains('summary-fail')).toBe(true);
+    expect(within(result).getByText('执行失败')).toBeInTheDocument();
     expect(within(result).getByTestId('result-error')).toHaveTextContent('executor crashed');
     // 页面顶部不再重复渲染错误横幅
     expect(screen.queryByText('executor crashed', { selector: 'p' })).toBeNull();

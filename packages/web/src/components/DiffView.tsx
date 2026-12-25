@@ -93,7 +93,8 @@ export function DiffFileAccordion({ file, ids }: DiffFileAccordionProps): ReactE
           onClick={() => setOpen(!open)}
         >
           <Icon name="chevron-down" size={12} />
-          <code>{file.path}</code>
+          {/* 侧栏窄：长路径省略号截断（CSS），hover 提示全路径（T-93） */}
+          <code title={file.path}>{file.path}</code>
           <span className="diff-stat diff-add">+{file.additions}</span>
           <span className="diff-stat diff-del">-{file.deletions}</span>
         </button>
