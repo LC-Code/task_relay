@@ -159,6 +159,36 @@ Windows schtasks end+start）→ 重连上报新版本。
   stderr 合并**尾部 ≤2KB** 拼入 error → `upgrade_failed` 帧透传 hub（`upgrade_state_json`，
   shared TEXT_MAX=64KB 充裕）→ UI tooltip 可见真实报错；agent 本地日志同步记录尾部。
 
+**deps 阶段根治（2026-12-26 事故复盘 · 三管齐下，agent 0.3.14）**：
+
+事故：本机 0.3.11→0.3.12 强制升级换包成功但 deps 阶段失败——运行中 0.3.11 旧代码在受限 PATH 下
+裸 spawn npm ENOENT（正是 T-96 修复的 bug），重试仍走内存中同一份旧代码永远无法自愈（鸡生蛋自锁，
+须人工 `npm ci --ignore-scripts` + 重启解除）；Raisethink 实例同版成功因 lockfile 无变跳过 deps。
+根治三件套：
+
+1. **tarball 清单裁剪**（`deploy/trim-agent-lockfile.mjs`，镜像 builder 阶段运行，allinone/hub
+   双形态同构）：tarball 清单从「仓库根完整四 workspace lockfile（496 条目）」收敛为
+   **agent+shared 生产依赖闭包**（118 条目：root package.json 仅两 workspace + 闭包 lockfile +
+   workspace 清单剥 devDeps——npm ci sync 检查是结构性的，三者缺一不可，npm 11.17 实测；平台可选
+   二进制全保留、npm ci 按目标机选取）。效果：lockfile 只在 agent/shared 自身依赖变化时才变 →
+   **deps 阶段默认跳过**；首次升级到裁剪版跑一次 npm ci（旧标记=完整 lock 哈希 ≠ 新 lock 哈希，
+   T-96 标记语义天然收敛），此后全跳过。不可解析的非可选依赖边 → 抛错中断构建（绝不下发坏 tarball）。
+2. **deps 失败 `--ignore-scripts` 降级**：installDeps 三级阶梯 = 主命令 → 裸 ci → `ci --ignore-scripts`。
+   安全论证（lockfile 核验 + 实测）：闭包 118 条目**零 hasInstallScript**——降级不改变 agent 运行时
+   所需产物；better-sqlite3 等原生模块是 hub 专属依赖、不在闭包内，agent 机不运行 hub；降级树经
+   完整模块图导入实测（ws/zod/shared/sdk/runner.js 全部可加载）。降级成功记 NOTE 日志 + 标记照常写。
+3. **resumeOnStartup 幂等守卫细化（重试收敛）**：旧守卫「installed ≥ pending → 清」会把「换包成功但
+   deps 失败」误判为已完成（dist/version.json 已报新版）。现同版本**且 deps 标记一致**才清；同版但
+   标记缺失/不匹配 → 以盘上已换入的新 dist 重跑升级（重启后由新代码收敛 deps）；ahead（本地开发版）
+   → 防降级照清。组合效果：**任何一次重启即可收敛 deps 失败的升级**，无需人工干预；force 帧接管
+   仍是管理员侧兜底。
+
+失败可见性不变：三级阶梯输出全部采集拼入 `upgrade_failed.error`（尾部 ≤2KB）→ `upgrade_state_json`
+→ AgentsPage tooltip（T-96 语义保持）；帧结构不变（shared/hub/web 零改动）。
+实测记录（2026-12-26，npm 11.17）：旧树→裁剪版首升（真实 npm ci 4s，闭包落位 + 标记写入）→
+二次升级跳过 deps → 运行时导入通过；`ci --ignore-scripts` 降级树导入通过；未裁剪 root + 裁剪
+lockfile / 清单留 devDeps + 裁剪 lockfile 均 EUSAGE（三项裁剪必要性的负向对照）。
+
 confDir（config.json / .env / settings.json）**升级不触碰**——配置零迁移。
 
 ## 11. 失败与回滚语义
@@ -167,6 +197,9 @@ confDir（config.json / .env / settings.json）**升级不触碰**——配置�
   deps 阶段 error 携带 npm 输出尾部（≤2KB，T-96）——UI tooltip 直接可见真实报错，不再只报
   "npm ci failed" 空壳。
 - 人工恢复：重跑手动升级指令（幂等）或 dist.old 恢复。
+- deps 失败收敛路径（2026-12-26 根治）：pending 保留 → **任何一次重启**由 resumeOnStartup 以盘上已
+  换入的新 dist 重跑（守卫要求同版且 deps 标记一致才判「已应用」，「换包成功但 deps 失败」不再误判）
+  → 三级阶梯 `--ignore-scripts` 降级兜底；hub 侧强制升级帧为管理员兜底。stage/error 可见性保持。
 - 自回滚（新 dist 启动崩溃循环 → 自动换回 dist.old）→ 三期；签名分发 → 衔接 Phase 5 既有规划
   「Agent 签名自更新」（README 威胁模型「自更新未签名」注记在此之前不变）。
 

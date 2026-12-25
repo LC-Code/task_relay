@@ -239,13 +239,40 @@ describe('installDeps（定位链解析 npm；失败输出截尾拼入 error）'
     expect(calls[0]!.cmd).toBe(join(bin, 'npm'));
   });
 
-  it('主命令失败 → 回落裸 npm ci；两者皆败 → ok=false + error', () => {
+  it('主命令失败 → 回落裸 npm ci；三级皆败 → ok=false + error', () => {
     const a = recordingSpawn([1, 0]);
     expect(installDeps('/tmp/x', { spawnImpl: a.spawn, execPath: '/no-such-dir/node' })).toEqual({ ok: true });
     expect(a.calls[1]).toMatchObject({ args: ['ci'] });
+    expect(a.calls).toHaveLength(2); // 第 2 级成功即止（降级不触发）
     const b = recordingSpawn([1, 1]);
     const r = installDeps('/tmp/x', { spawnImpl: b.spawn, execPath: '/no-such-dir/node' });
     expect(r).toEqual({ ok: false, error: 'npm ci failed' });
+    expect(b.calls).toHaveLength(3); // 三级阶梯全走（含 --ignore-scripts 降级）
+  });
+
+  it('主+回落皆败 → --ignore-scripts 降级成功：第 3 级参数正确 + NOTE 留痕 + ok=true（根治②）', () => {
+    const logs: string[] = [];
+    const { spawn, calls } = recordingSpawn([1, 1, 0]);
+    const r = installDeps('/tmp/x', { spawnImpl: spawn, execPath: '/no-such-dir/node', log: (l) => logs.push(l) });
+    expect(r).toEqual({ ok: true });
+    expect(calls.map((c) => c.args)).toEqual([
+      ['ci', '--workspace', '@taskrelay/agent', '--omit=dev'],
+      ['ci'],
+      ['ci', '--ignore-scripts'],
+    ]);
+    // 降级成功必须留痕（安全论证见 installDeps 注释：闭包零 lifecycle 脚本、原生模块 hub 专属）
+    expect(logs.join('\n')).toContain('--ignore-scripts');
+    expect(logs.join('\n')).not.toContain('npm ci output tail'); // 成功路径不记失败尾部
+  });
+
+  it('三级皆败 → error 尾部含各级输出（stage/error 可见性保持：透传 upgrade_failed → hub/UI）', () => {
+    const spawn: SpawnLike = (_cmd, args) => ({ status: 1, stderr: `FAIL[${args.join(' ')}]` });
+    const r = installDeps('/tmp/x', { spawnImpl: spawn, execPath: '/no-such-dir/node' });
+    expect(r.ok).toBe(false);
+    expect(r.error).toMatch(/^npm ci failed: /);
+    expect(r.error).toContain('FAIL[ci --workspace @taskrelay/agent --omit=dev]');
+    expect(r.error).toContain('FAIL[ci]');
+    expect(r.error).toContain('FAIL[ci --ignore-scripts]'); // 末级输出必在尾部
   });
 
   it('失败输出采集：尾部 ≤2KB 拼入 error（透传 upgrade_failed → hub/UI）', () => {
@@ -424,7 +451,22 @@ describe('performUpgrade（编排：换包 → lockfile 有变或 deps 标记不
     expect(depsLockHash(npmRoot)).toBe(createHash('sha256').update('lock-new').digest('hex'));
   });
 
-  it('npm ci 两连败 → ok=false stage=deps（换包已发生，dist.old 可回滚；标记不写）', () => {
+  it('deps 降级路径（--ignore-scripts）成功 → ok + 标记照常写入（core 对降级透明，幂等语义不变）', () => {
+    const root = tmp();
+    const npmRoot = join(root, 'install');
+    const staged = join(root, 'staged');
+    mkdirSync(npmRoot, { recursive: true });
+    mkdirSync(staged, { recursive: true });
+    mkInstallRoot(npmRoot, 'lock-old', 'old');
+    mkStagedRoot(staged, 'lock-new', '0.2.0');
+    const spawn = recordingSpawn([1, 1, 0]); // 主+回落失败 → 降级成功
+    const r = performUpgrade(staged, npmRoot, { platform: 'linux', spawnImpl: spawn.spawn });
+    expect(r.ok).toBe(true);
+    expect(spawn.calls.some((c) => c.args.includes('--ignore-scripts'))).toBe(true);
+    expect(depsUpToDate(npmRoot)).toBe(true); // 降级成功 = node_modules 按 lockfile 落位 → 标记写入
+  });
+
+  it('npm ci 三级皆败（含降级）→ ok=false stage=deps（换包已发生，dist.old 可回滚；标记不写）', () => {
     const root = tmp();
     const npmRoot = join(root, 'install');
     const staged = join(root, 'staged');

@@ -10,6 +10,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, ex
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PendingUpgradeStore, UpgradeChannel, type InterruptedRollbackResult, type PushUpgradeDeps } from '../src/upgrade-push.js';
+import type { SpawnLike } from '../src/upgrade.js';
 
 let rootDir: string;
 const TgzBytes = Buffer.from('fake-tarball-bytes');
@@ -300,6 +301,44 @@ describe('启动重载（§10 deferred 持久化）', () => {
     expect(h2.restarts.count).toBe(0);
     expect(new PendingUpgradeStore(join(h.confDir, 'pending-upgrade.json')).load().pending).toBeNull();
   });
+
+  it('幂等守卫细化（根治③）：同版但 deps 标记缺失（换包成功、deps 失败）→ 不清盘，以盘上新代码重跑（重试收敛）', async () => {
+    const h = mkHarness();
+    // 2026-12-26 事故现场：dist 已换入（version.json 报 0.4.0）但 deps 阶段失败（标记缺失），pending 保留
+    writeFileSync(join(h.npmRoot, 'packages', 'agent', 'dist', 'version.json'), '{"version":"0.4.0","sha":"deadbeef"}\n');
+    rmSync(join(h.npmRoot, 'node_modules', '.taskrelay-deps-lock'), { force: true });
+    new PendingUpgradeStore(join(h.confDir, 'pending-upgrade.json')).save({
+      version: '0.4.0',
+      src: '/install/agent-src.tgz',
+      sha256: TgzSha,
+      accepted_at: '2026-12-26T00:00:00.000Z',
+    });
+    // 旧守卫会误判「已应用」清盘；细化后：标记不一致 → 重跑（新代码执行 deps，含 --ignore-scripts 降级）
+    const failingSpawn: SpawnLike = () => ({ status: 1, stderr: 'npm error（模拟 deps 阶段失败）' });
+    const h2 = mkHarnessWithNpmRoot(h.npmRoot, h.confDir, { spawnImpl: failingSpawn });
+    await h2.channel.resumeOnStartup();
+    expect(frameTypes(h2.frames)).toEqual(['upgrade_accepted', 'upgrade_failed']);
+    expect(h2.frames[1]).toMatchObject({ type: 'upgrade_failed', stage: 'deps' });
+    expect(h2.restarts.count).toBe(0); // deps 未成不重启（旧代码/新代码都不带病上线）
+    // pending 保留：重启自愈（下次启动再重跑）或 force 帧接管——收敛路径不断
+    expect(new PendingUpgradeStore(join(h.confDir, 'pending-upgrade.json')).load().pending?.version).toBe('0.4.0');
+  });
+
+  it('幂等守卫：已装版本 > 目标（本地开发 ahead 构建）→ 防降级清盘即毕（原语义不变）', async () => {
+    const h = mkHarness();
+    writeFileSync(join(h.npmRoot, 'packages', 'agent', 'dist', 'version.json'), '{"version":"0.5.0","sha":"local01"}\n');
+    new PendingUpgradeStore(join(h.confDir, 'pending-upgrade.json')).save({
+      version: '0.4.0',
+      src: '/install/agent-src.tgz',
+      sha256: TgzSha,
+      accepted_at: '2026-12-26T00:00:00.000Z',
+    });
+    const h2 = mkHarnessWithNpmRoot(h.npmRoot, h.confDir);
+    await h2.channel.resumeOnStartup();
+    expect(frameTypes(h2.frames)).toEqual([]); // ahead 不降级重跑
+    expect(h2.restarts.count).toBe(0);
+    expect(new PendingUpgradeStore(join(h.confDir, 'pending-upgrade.json')).load().pending).toBeNull();
+  });
 });
 
 describe('pending 残留死锁修复（2026-12-26 事故：残留 pending 拦下新版推送 ↔ hub pushed 短路互等）', () => {
@@ -377,11 +416,11 @@ function mkHarnessWithStore(confDir: string): Harness {
   const { npmRoot, stagedRoot } = mkTrees();
   return mkHarnessIn(npmRoot, stagedRoot, confDir);
 }
-function mkHarnessWithNpmRoot(npmRoot: string, confDir: string): Harness {
+function mkHarnessWithNpmRoot(npmRoot: string, confDir: string, opts: { spawnImpl?: SpawnLike } = {}): Harness {
   const { stagedRoot } = mkTrees();
-  return mkHarnessIn(npmRoot, stagedRoot, confDir);
+  return mkHarnessIn(npmRoot, stagedRoot, confDir, opts);
 }
-function mkHarnessIn(npmRoot: string, stagedRoot: string, confDir: string): Harness {
+function mkHarnessIn(npmRoot: string, stagedRoot: string, confDir: string, opts: { spawnImpl?: SpawnLike } = {}): Harness {
   const frames: FrameRec[] = [];
   const logs: string[] = [];
   let restartCount = 0;
@@ -404,6 +443,7 @@ function mkHarnessIn(npmRoot: string, stagedRoot: string, confDir: string): Harn
       cpSync(join(stagedRoot, 'package-lock.json'), join(stagingDir, 'package-lock.json'));
       return true;
     },
+    spawnImpl: opts.spawnImpl,
     restartImpl: () => {
       restartCount += 1;
       return { restarted: true };

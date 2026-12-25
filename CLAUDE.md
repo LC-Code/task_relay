@@ -123,8 +123,9 @@ cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web
   `upgrade`（下行）/`upgrade_accepted/deferred/done/failed`（上行）+ `cancel.rollback?`/`hello.caps?`
   可选字段；hub 基线 = 下发 tarball 的 VERSION，推送状态机 pushed→accepted→draining→done/failed，
   进行中派发排除；agent 回滚核心 `packages/agent/src/rollback.ts`（基线树恢复 + 已推送提交 revert 绝不改写
-  历史）+ 推送通道 `upgrade-push.ts`（drain 门禁 + pending-upgrade.json 持久化）。机制详解见
-  `docs/agent-upgrade.md` 与 `docs/client-connection.md` §1.9。
+  历史）+ 推送通道 `upgrade-push.ts`（drain 门禁 + pending-upgrade.json 持久化）+ tarball 清单 =
+  agent+shared 闭包裁剪（构建期 `trim-agent-lockfile.mjs`，deps 阶段默认跳过；ci 失败三级阶梯
+  `--ignore-scripts` 降级兜底）。机制详解见 `docs/agent-upgrade.md` 与 `docs/client-connection.md` §1.9。
 
 ## 测试约定
 

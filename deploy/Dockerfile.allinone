@@ -17,6 +17,11 @@ COPY packages/shared/package.json packages/shared/
 COPY packages/hub/package.json packages/hub/
 COPY packages/agent/package.json packages/agent/
 COPY packages/web/package.json packages/web/
+# tarball 清单裁剪（升级 deps 自锁根治①，docs/agent-upgrade.md §10）：agent+shared 生产依赖闭包
+# lockfile + 剥离 devDeps 的 workspace 清单 → /tmp/agent-trim（runtime 阶段 COPY 进 tarball staging）。
+# 只需仓库清单（零依赖纯 node 脚本，不联网），置于 npm ci 之前——裁剪失败构建即断，绝不下发坏 tarball。
+COPY deploy/trim-agent-lockfile.mjs deploy/
+RUN node deploy/trim-agent-lockfile.mjs --repo-root /app --out /tmp/agent-trim
 RUN npm ci --workspace @taskrelay/shared --workspace @taskrelay/hub --workspace @taskrelay/agent --workspace @taskrelay/web --include-workspace-root
 COPY tsconfig.base.json ./
 COPY packages/shared packages/shared
@@ -60,15 +65,17 @@ COPY --from=builder /app/packages/hub/package.json ./packages/hub/
 COPY --from=builder /app/packages/agent/dist/version.json /tmp/version.json
 
 # ---- 安装产物分发（Agent 接入下发链路）：/install.mjs 与 /install/agent-src.tgz，agent token 鉴权 ----
-# tarball 含四 workspace package.json（npm ci 一致性）+ agent/shared 构建产物（目标机免编译）+ systemd 模板
-COPY package.json package-lock.json /tmp/stage/
-COPY packages/web/package.json /tmp/stage/packages/web/
+# tarball 含 agent+shared 闭包裁剪清单（builder 阶段 trim-agent-lockfile.mjs 生成：root package.json
+# 仅两 workspace + 闭包 lockfile + 剥 devDeps 的 workspace 清单——npm ci sync 检查是结构性的，
+# 三者缺一不可，详见脚本头注）+ agent/shared 构建产物（目标机免编译）+ systemd 模板。
+# hub/web 清单不再下发（root workspaces 裁剪后不参与 npm ci 一致性；存量安装树残留为惰性文件）。
+COPY --from=builder /tmp/agent-trim/package.json /tmp/stage/package.json
+COPY --from=builder /tmp/agent-trim/package-lock.json /tmp/stage/package-lock.json
+COPY --from=builder /tmp/agent-trim/packages/agent/package.json /tmp/stage/packages/agent/
+COPY --from=builder /tmp/agent-trim/packages/shared/package.json /tmp/stage/packages/shared/
 COPY deploy/systemd /tmp/stage/deploy/systemd/
 COPY deploy/agent-install.mjs /opt/installer/agent-install.mjs
-COPY --from=builder /app/packages/agent/package.json /tmp/stage/packages/agent/
 COPY --from=builder /app/packages/agent/dist /tmp/stage/packages/agent/dist/
-COPY --from=builder /app/packages/hub/package.json /tmp/stage/packages/hub/
-COPY --from=builder /app/packages/shared/package.json /tmp/stage/packages/shared/
 COPY --from=builder /app/packages/shared/dist /tmp/stage/packages/shared/dist/
 # VERSION 文件（= agent 包版本 [+BUILD_SHA]）：tarball 内置（目标机可读）+ /opt/installer/VERSION（hub 升级基线，
 # docs/agent-upgrade.md §3「hub 基线 = 自己下发 tarball 的 VERSION」）；sha256 供安装器 --upgrade 校验（§10）

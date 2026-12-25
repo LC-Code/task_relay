@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { compareVersionCores } from '@taskrelay/shared';
-import { performUpgradeCore, readInstalledVersion, restartAgent, verifySha256, type UpgradeDeps } from './upgrade.js';
+import { depsUpToDate, performUpgradeCore, readInstalledVersion, restartAgent, verifySha256, type SpawnLike } from './upgrade.js';
 
 /**
  * 推送升级通道（docs/agent-upgrade.md §6/§8/§10 入口 B）：hub upgrade 帧 → 受理（持久化）→
@@ -126,6 +126,8 @@ export interface PushUpgradeDeps {
   fetchImpl?: typeof fetch;
   /** tar 解压注入（缺省 spawnSync tar -xzf，与安装器同构） */
   extractImpl?: (tgzPath: string, stagingDir: string) => boolean;
+  /** 升级核心 spawn 注入（测试替身；缺省真实 spawnSync——deps 阶段正常被标记跳过，不触发） */
+  spawnImpl?: SpawnLike;
   /** 监督器重启注入（缺省 upgrade.ts restartAgent 三平台实现） */
   restartImpl?: () => { restarted: boolean; hint?: string };
   /** drain 轮询间隔 ms（缺省 1000；测试注入小值） */
@@ -211,19 +213,34 @@ export class UpgradeChannel {
   }
 
   /** 启动重载（cli.ts 首连 onConnected 调用一次）：deferred 不丢——重启后继续升级。
-   *  幂等守卫：已换入版本 >= 目标（升级成功后崩溃残留）→ 清盘即毕（hello 已报最新，hub 状态自校准）。 */
+   *  幂等守卫（根治③细化，2026-12-26 事故）：同版本**且 deps 标记一致**才视为「已完成」清盘
+   *  （done 与重启之间的崩溃残留；hello 已报最新，hub 状态自校准）；同版但标记缺失/不匹配
+   *  （换包成功但 deps 阶段失败）→ 以盘上已换入的新 dist 重跑升级——重启后由新代码收敛 deps，
+   *  旧代码 deps 阶段 bug 不再永久自锁；版本 ahead（本地开发版高于目标）→ 防降级照清；
+   *  落后/不可解析 → 继续升级（原语义）。 */
   async resumeOnStartup(): Promise<void> {
     const p = this.pending;
     if (!p || this.executeActive) return;
     const installed = readInstalledVersion(this.deps.npmRoot);
     const cmp = installed ? compareVersionCores(installed, p.version) : null;
-    if (cmp !== null && cmp >= 0) {
-      this.deps.log(`pending upgrade ${p.version} already applied (installed ${installed}); clearing`);
+    if (cmp !== null && cmp > 0) {
+      this.deps.log(`pending upgrade ${p.version} below installed ${installed} (ahead/dev build); clearing to avoid downgrade`);
       this.pending = null;
       this.draining = false;
       this.clearPendingFile();
       return;
     }
+    if (cmp === 0 && depsUpToDate(this.deps.npmRoot)) {
+      this.deps.log(`pending upgrade ${p.version} already applied (installed ${installed}, deps fresh); clearing`);
+      this.pending = null;
+      this.draining = false;
+      this.clearPendingFile();
+      return;
+    }
+    // cmp===0 但 deps 标记缺失/不匹配（换包成功但 deps 失败/旧树无标记）或版本落后/不可解析 → 继续升级。
+    // 重试收敛（根治③）：盘上新 dist 重跑——重启后由新代码执行 deps 阶段（含 --ignore-scripts 降级），
+    // 「旧代码 deps bug 重试永远走同一路径」的鸡生蛋自锁由此打破（2026-12-26 事故当时须人工
+    // npm ci + 重启解除；此后任何一次重启即可收敛，无需人工干预）。
     this.generation += 1;
     const gen = this.generation;
     this.draining = true;
@@ -303,7 +320,7 @@ export class UpgradeChannel {
         this.sendFailed('download', 'tarball extract failed', true);
         return;
       }
-      const core = performUpgradeCore(staging, this.deps.npmRoot, { log: (l) => this.deps.log(l) });
+      const core = performUpgradeCore(staging, this.deps.npmRoot, { log: (l) => this.deps.log(l), spawnImpl: this.deps.spawnImpl });
       if (!core.ok) {
         this.sendFailed(core.stage === 'swap' ? 'swap' : 'deps', core.error ?? 'upgrade core failed', true);
         return;

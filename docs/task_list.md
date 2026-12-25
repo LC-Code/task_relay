@@ -131,6 +131,16 @@
       标记哈希」，失败重试 lock 已同步但标记缺失/不匹配必重装，旧树无标记一次性补装）；
       agent 包 0.3.10 → 0.3.12（0.3.11 已被 raisethink 实例占用，跳号防歧义）；帧结构不变
       （shared/hub/web 零改动）；存量卡住的 Task_Relay agent 发版后重推升级即收敛
+- [x] 推送升级 deps 阶段根治（2026-12-26）：本机 0.3.11→0.3.12 force 升级换包成功但 deps 阶段
+      ENOENT（旧代码 bug），重试走内存同一份旧代码无法自愈（鸡生蛋自锁，人工 npm ci + 重启解除）→
+      三管齐下：① tarball 清单裁剪（`deploy/trim-agent-lockfile.mjs` 镜像构建期运行：agent+shared
+      闭包 lockfile 496→118 条目 + root 仅两 workspace + 剥 devDeps——npm ci sync 检查结构性、三者
+      缺一不可，npm 11.17 实测含负向对照；deps 阶段默认跳过，首升裁剪版跑一次 ci 后收敛）
+      ② installDeps 三级阶梯（主命令→裸 ci→`--ignore-scripts` 降级；安全论证=闭包零 lifecycle
+      脚本/原生模块 hub 专属，降级树模块图导入实测通过）③ resumeOnStartup 守卫细化（同版须标记
+      一致才清盘，deps 失败重启后以盘上新代码重跑——重试收敛，任何一次重启即解自锁）；
+      agent 包 0.3.13 → 0.3.14；帧结构不变（shared/hub/web 零改动）；E2E 实测：旧树首升（真实
+      npm ci 4s 闭包落位）→ 稳态跳过 deps → 运行时导入全链路通过；allinone 镜像构建验证 tarball 裁剪
 - [ ] 实操验收：Agent #1 经一期手动路径升级（解锁需求沟通聊天）；二期看板取消回滚实测在跑任务
       （工作区干净恢复 + 已推送提交 revert）；带 agent 改动的发版 → 在线 agent 自动升级重连上报
 

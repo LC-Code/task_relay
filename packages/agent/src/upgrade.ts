@@ -17,6 +17,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
  * → lockfile 有变或 deps 标记不一致才 npm ci（T-96：成功后写 node_modules/.taskrelay-deps-lock
  * 标记 = lock sha256，随 node_modules 同生共死——失败重试 lock 已同步但标记缺失/不匹配必重装，
  * 堵住「带旧 node_modules 重启」的幂等隐患；旧树无标记一次性补装）→ 三平台监督器重启。
+ * deps 阶段三级阶梯（主命令 → 裸 ci → `--ignore-scripts` 降级，2026-12-26 事故根治②）+ tarball
+ * 清单裁剪为 agent+shared 闭包（deploy/trim-agent-lockfile.mjs，方向①——lockfile 大概率不再变化，
+ * deps 阶段默认跳过）详见 installDeps 与 docs/agent-upgrade.md §10。
  * confDir（config.json/.env/settings.json）升级全程不触碰——配置零迁移。
  */
 
@@ -184,9 +187,21 @@ export function writeDepsMarker(npmRoot: string): void {
 }
 
 /**
- * npm ci（--workspace @taskrelay/agent --omit=dev；失败回落裸 ci——与安装器同构）。
+ * npm ci 三级阶梯（docs/agent-upgrade.md §10「deps 阶段根治」方向②，2026-12-26 事故）：
+ * 1. `ci --workspace @taskrelay/agent --omit=dev` —— 主命令（最小闭包；tarball 清单已裁剪为
+ *    agent+shared 闭包，见 deploy/trim-agent-lockfile.mjs 方向①）；
+ * 2. `ci` —— 裸命令回落（与安装器同构；覆盖 workspace 解析异常）；
+ * 3. `ci --ignore-scripts` —— **降级**：跳过全部 lifecycle 脚本。
+ *    安全论证（lockfile 核验 + 实测，2026-12-26）：agent+shared 生产闭包（claude-agent-sdk 及
+ *    其 8 个平台可选二进制、ws、zod、@anthropic-ai/sdk、@modelcontextprotocol/sdk 及传递树，
+ *    共 118 lock 条目）**零 hasInstallScript 条目**——降级不改变 agent 运行时所需产物；
+ *    better-sqlite3 等原生模块是 hub 专属依赖、不在闭包内，agent 机不运行 hub（整树降级即使
+ *    原生构件未构建也无影响）；事故当日人工 `npm ci --ignore-scripts` + 重启即实际生效的恢复路径，
+ *    且降级树经完整模块图导入实测（ws/zod/shared/sdk 全部可加载）。降级成功记 NOTE 日志，
+ *    标记照常写入（node_modules 已按 lockfile 落位，幂等语义不变）。
  * T-96：命令经定位链解析（受限 PATH 可用）；stdio 由 inherit 改 pipe 采集输出，
- * 失败时截尾拼入 error（upgrade_failed 帧透传 hub/UI）并记 agent 本地日志。
+ * 失败时三级输出合并截尾拼入 error（upgrade_failed 帧透传 hub/UI，stage/error 可见性保持）
+ * 并记 agent 本地日志。
  */
 export function installDeps(
   npmRoot: string,
@@ -197,11 +212,26 @@ export function installDeps(
   const npm = resolveNpmCommand(opts.execPath ?? process.execPath, platform);
   const log = opts.log ?? (() => undefined);
   const spawnOpts = { cwd: npmRoot, stdio: 'pipe', shell: platform === 'win32' };
-  const primary = spawnImpl(npm, ['ci', '--workspace', '@taskrelay/agent', '--omit=dev'], spawnOpts);
-  if (primary.status === 0) return { ok: true };
-  const fallback = spawnImpl(npm, ['ci'], spawnOpts);
-  if (fallback.status === 0) return { ok: true };
-  const tail = collectOutputTail([primary, fallback]);
+  const attempts: Array<{ args: string[]; degraded?: boolean }> = [
+    { args: ['ci', '--workspace', '@taskrelay/agent', '--omit=dev'] },
+    { args: ['ci'] },
+    { args: ['ci', '--ignore-scripts'], degraded: true },
+  ];
+  const results: SpawnResultLike[] = [];
+  for (const attempt of attempts) {
+    const r = spawnImpl(npm, attempt.args, spawnOpts);
+    results.push(r);
+    if (r.status === 0) {
+      if (attempt.degraded) {
+        log(
+          'NOTE: deps installed via --ignore-scripts degrade — lifecycle scripts skipped ' +
+            '(agent+shared closure carries no script-bearing deps; native modules like better-sqlite3 are hub-only, irrelevant on agent machines)',
+        );
+      }
+      return { ok: true };
+    }
+  }
+  const tail = collectOutputTail(results);
   if (tail) log(`npm ci output tail:\n${tail}`);
   return { ok: false, error: tail ? `npm ci failed: ${tail}` : 'npm ci failed' };
 }
