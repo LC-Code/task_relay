@@ -14,7 +14,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
  * 且换包前必须能独立运行（新代码先自证可加载，旧树不动，失败零副作用）。
  *
  * 步骤：原子 dist 换（agent+shared；旧 dist → dist.old 保留回滚）→ root/workspace 清单同步
- * → package-lock 有变才 npm ci（无变跳过，T-30「deps identical 免装」先例）→ 三平台监督器重启。
+ * → lockfile 有变或 deps 标记不一致才 npm ci（T-96：成功后写 node_modules/.taskrelay-deps-lock
+ * 标记 = lock sha256，随 node_modules 同生共死——失败重试 lock 已同步但标记缺失/不匹配必重装，
+ * 堵住「带旧 node_modules 重启」的幂等隐患；旧树无标记一次性补装）→ 三平台监督器重启。
  * confDir（config.json/.env/settings.json）升级全程不触碰——配置零迁移。
  */
 
@@ -32,11 +34,22 @@ export interface UpgradeResult {
   restartHint?: string;
 }
 
-export type SpawnLike = (cmd: string, args: string[], opts?: Record<string, unknown>) => { status: number | null };
+/** spawnSync 结果 agent 侧视图（stdio pipe 时含输出/错误；测试替身可只给 status） */
+export interface SpawnResultLike {
+  status: number | null;
+  stdout?: string | Buffer;
+  stderr?: string | Buffer;
+  /** spawn 失败（如 ENOENT：受限 PATH 下找不到命令） */
+  error?: Error;
+}
+
+export type SpawnLike = (cmd: string, args: string[], opts?: Record<string, unknown>) => SpawnResultLike;
 
 export interface UpgradeDeps {
   /** 测试注入平台（缺省 process.platform） */
   platform?: NodeJS.Platform;
+  /** 测试注入 node 可执行路径（npm 定位链基准；缺省 process.execPath） */
+  execPath?: string;
   /** 测试注入 spawn（缺省真实 spawnSync） */
   spawnImpl?: SpawnLike;
   log?: (line: string) => void;
@@ -54,7 +67,7 @@ export function resolveNpmRoot(moduleDir?: string): string {
   return resolve(dir, '..', '..', '..');
 }
 
-const defaultSpawn: SpawnLike = (cmd, args, opts) => spawnSync(cmd, args, opts as never) as { status: number | null };
+const defaultSpawn: SpawnLike = (cmd, args, opts) => spawnSync(cmd, args, opts as never) as SpawnResultLike;
 
 const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
@@ -102,13 +115,95 @@ export function syncManifests(npmRoot: string, stagedRoot: string): { lockChange
   return { lockChanged };
 }
 
-/** npm ci（--workspace @taskrelay/agent --omit=dev；失败回落裸 ci——与安装器同构）；Windows npm.cmd+shell */
-export function installDeps(npmRoot: string, spawnImpl: SpawnLike = defaultSpawn): boolean {
-  const isWin = process.platform === 'win32';
-  const npm = isWin ? 'npm.cmd' : 'npm';
-  const opts = { cwd: npmRoot, stdio: 'inherit', shell: isWin };
-  if (spawnImpl(npm, ['ci', '--workspace', '@taskrelay/agent', '--omit=dev'], opts).status === 0) return true;
-  return spawnImpl(npm, ['ci'], opts).status === 0;
+/** deps 幂等标记（T-96）：node_modules 内、内容 = package-lock.json sha256（hex）。
+ *  放 node_modules 里随 npm ci 同生共死（npm ci 先清空 node_modules），不碰 confDir。 */
+export const DEPS_LOCK_MARKER_REL = join('node_modules', '.taskrelay-deps-lock');
+/** 失败诊断输出尾部上限（字节；upgrade_failed.error 拼入，hub TEXT_MAX=64KB 充裕） */
+export const DEPS_ERROR_TAIL_BYTES = 2048;
+
+/**
+ * npm 定位链（T-96 根因修复）：systemd --user 单元 PATH 精简（不含 nvm bin），裸 `spawnSync('npm')`
+ * ENOENT——但 ExecStart 钉了 node 绝对路径，故 **优先与 node 同目录找 npm**（Windows 为 npm.cmd；
+ * nvm/官方安装均成立），存在才用之，否则回落 PATH 裸命令。Windows 路径可能含空格（Program Files），
+ * 走 shell 时需整体加引号。
+ */
+export function resolveNpmCommand(execPath: string = process.execPath, platform: NodeJS.Platform = process.platform): string {
+  const isWin = platform === 'win32';
+  const sibling = join(dirname(execPath), isWin ? 'npm.cmd' : 'npm');
+  if (existsSync(sibling)) return isWin ? `"${sibling}"` : sibling;
+  return isWin ? 'npm.cmd' : 'npm';
+}
+
+const outputText = (v: string | Buffer | undefined): string => (v === undefined ? '' : typeof v === 'string' ? v : v.toString('utf8'));
+
+/**
+ * 失败诊断输出采集：合并各失败尝试的 spawn 错误（如 spawn npm ENOENT）+ stdout + stderr，
+ * 截取**尾部** ≤maxBytes 字节（npm 报错在尾部；UTF-8 边界可能截出替换符，无害）。
+ */
+export function collectOutputTail(results: SpawnResultLike[], maxBytes: number = DEPS_ERROR_TAIL_BYTES): string {
+  const parts: string[] = [];
+  for (const r of results) {
+    const seg = [r.error?.message ?? '', outputText(r.stdout), outputText(r.stderr)]
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0)
+      .join('\n');
+    if (seg) parts.push(seg);
+  }
+  if (parts.length === 0) return '';
+  const buf = Buffer.from(parts.join('\n'), 'utf8');
+  return (buf.length > maxBytes ? buf.subarray(buf.length - maxBytes) : buf).toString('utf8');
+}
+
+/** lockfile sha256（hex）；缺失/不可读 → null */
+export function depsLockHash(npmRoot: string): string | null {
+  try {
+    return createHash('sha256').update(readFileSync(join(npmRoot, 'package-lock.json'))).digest('hex');
+  } catch {
+    return null;
+  }
+}
+
+/** deps 是否免装（T-96）：lock 哈希 == 标记哈希 → 免装；lock/标记缺失或不匹配 → 必装
+ *  （失败重试 lock 已同步但标记缺失必重装；旧安装树无标记一次性补装）。 */
+export function depsUpToDate(npmRoot: string): boolean {
+  const hash = depsLockHash(npmRoot);
+  if (!hash) return false;
+  try {
+    return readFileSync(join(npmRoot, DEPS_LOCK_MARKER_REL), 'utf8').trim().toLowerCase() === hash;
+  } catch {
+    return false;
+  }
+}
+
+/** npm ci 成功后写 deps 标记（node_modules 由 npm ci 重建，必存在；测试替身场景 mkdir 兜底） */
+export function writeDepsMarker(npmRoot: string): void {
+  const hash = depsLockHash(npmRoot);
+  if (!hash) throw new Error('package-lock.json missing; cannot write deps marker');
+  mkdirSync(join(npmRoot, 'node_modules'), { recursive: true });
+  writeFileSync(join(npmRoot, DEPS_LOCK_MARKER_REL), `${hash}\n`, 'utf8');
+}
+
+/**
+ * npm ci（--workspace @taskrelay/agent --omit=dev；失败回落裸 ci——与安装器同构）。
+ * T-96：命令经定位链解析（受限 PATH 可用）；stdio 由 inherit 改 pipe 采集输出，
+ * 失败时截尾拼入 error（upgrade_failed 帧透传 hub/UI）并记 agent 本地日志。
+ */
+export function installDeps(
+  npmRoot: string,
+  opts: { spawnImpl?: SpawnLike; execPath?: string; platform?: NodeJS.Platform; log?: (line: string) => void } = {},
+): { ok: boolean; error?: string } {
+  const spawnImpl = opts.spawnImpl ?? defaultSpawn;
+  const platform = opts.platform ?? process.platform;
+  const npm = resolveNpmCommand(opts.execPath ?? process.execPath, platform);
+  const log = opts.log ?? (() => undefined);
+  const spawnOpts = { cwd: npmRoot, stdio: 'pipe', shell: platform === 'win32' };
+  const primary = spawnImpl(npm, ['ci', '--workspace', '@taskrelay/agent', '--omit=dev'], spawnOpts);
+  if (primary.status === 0) return { ok: true };
+  const fallback = spawnImpl(npm, ['ci'], spawnOpts);
+  if (fallback.status === 0) return { ok: true };
+  const tail = collectOutputTail([primary, fallback]);
+  if (tail) log(`npm ci output tail:\n${tail}`);
+  return { ok: false, error: tail ? `npm ci failed: ${tail}` : 'npm ci failed' };
 }
 
 /**
@@ -166,8 +261,8 @@ export interface UpgradeCoreResult {
   version?: string;
 }
 
-/** 升级核心步骤（§10）：原子 dist 换（agent+shared）→ 清单同步 → lockfile 有变才 npm ci。
- *  失败语义（§11）：ok=false + stage（dist.old 保留，重跑幂等或人工恢复）。 */
+/** 升级核心步骤（§10）：原子 dist 换（agent+shared）→ 清单同步 → lockfile 有变或 deps 标记
+ *  不一致才 npm ci（T-96；成功后写标记）。失败语义（§11）：ok=false + stage（dist.old 保留，重跑幂等或人工恢复）。 */
 export function performUpgradeCore(stagedRoot: string, npmRoot: string, deps: UpgradeDeps = {}): UpgradeCoreResult {
   const log = deps.log ?? (() => undefined);
   try {
@@ -184,11 +279,24 @@ export function performUpgradeCore(stagedRoot: string, npmRoot: string, deps: Up
   } catch (err) {
     return { ok: false, stage: 'deps', error: `manifest sync failed: ${errText(err)}` };
   }
-  if (lockChanged) {
-    log('package-lock 有变 → npm ci');
-    if (!installDeps(npmRoot, deps.spawnImpl)) return { ok: false, stage: 'deps', error: 'npm ci failed' };
+  const depsFresh = !lockChanged && depsUpToDate(npmRoot);
+  if (depsFresh) {
+    log('package-lock 与 deps 标记一致 → 跳过依赖安装');
   } else {
-    log('package-lock 无变 → 跳过依赖安装');
+    log(lockChanged ? 'package-lock 有变 → npm ci' : 'deps 标记缺失/不匹配 → npm ci（失败重试/旧树补装）');
+    const depsResult = installDeps(npmRoot, {
+      spawnImpl: deps.spawnImpl,
+      execPath: deps.execPath,
+      platform: deps.platform ?? process.platform,
+      log,
+    });
+    if (!depsResult.ok) return { ok: false, stage: 'deps', error: depsResult.error ?? 'npm ci failed' };
+    try {
+      writeDepsMarker(npmRoot);
+    } catch (err) {
+      // 标记写失败 → 视为 deps 未就位（重试必重装）；pending 保留走重启自愈
+      return { ok: false, stage: 'deps', error: `deps marker write failed: ${errText(err)}` };
+    }
   }
   return { ok: true, version: readInstalledVersion(npmRoot) };
 }

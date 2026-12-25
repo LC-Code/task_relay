@@ -133,15 +133,31 @@ agent 受理（`pending-upgrade.json` 持久化）→ drain（§10）→ 执行�
 
 步骤：下载 tarball（token 鉴权，同安装通道）→ sha256 校验 → 解压 staging →
 **原子 dist 换**（dist → dist.new → rename；旧 dist → `dist.old` 保留）→
-package-lock.json 有变才 `npm ci`（无变跳过，T-30「deps identical 免装」先例）→
+**lockfile 有变或 deps 标记不一致才 `npm ci`**（T-96）→
 平台重启（Linux `systemctl --user restart taskrelay-agent` / macOS `launchctl kickstart -k` /
 Windows schtasks end+start）→ 重连上报新版本。
+
+**deps 阶段细节（T-96，2026-12-26）**：
+
+- **npm 定位链**：systemd --user 单元 PATH 精简（不含 nvm bin），裸 `spawnSync('npm')` 同秒 ENOENT
+  （2026-12-26 Task_Relay agent 实例：帧里只剩 "npm ci failed"，此前升级成功全靠「lock 无变跳过」蒙混）。
+  修复 = **优先与 node 同目录找 npm**（`join(dirname(process.execPath), 'npm')`，Windows 为 `npm.cmd`；
+  nvm/官方安装均成立），存在才用之，否则回落 PATH 裸命令（Windows shell 路径引号包裹）。
+- **deps 标记幂等**：npm ci 成功后写 `node_modules/.taskrelay-deps-lock`（内容 = package-lock.json
+  sha256，随 node_modules 同生共死，不碰 confDir）；免装判定从「lock 字节相等」改为「lock 哈希 ==
+  标记哈希」——**失败重试（lock 已同步但标记缺失/不匹配）必重装**，堵住「带旧 node_modules 重启」
+  的幂等隐患；旧安装树无标记视为需装（一次性补装，可接受）。
+- **失败输出采集**：npm ci stdio 由 inherit 改 pipe，失败时截取 spawn 错误（如 ENOENT）+ stdout+
+  stderr 合并**尾部 ≤2KB** 拼入 error → `upgrade_failed` 帧透传 hub（`upgrade_state_json`，
+  shared TEXT_MAX=64KB 充裕）→ UI tooltip 可见真实报错；agent 本地日志同步记录尾部。
 
 confDir（config.json / .env / settings.json）**升级不触碰**——配置零迁移。
 
 ## 11. 失败与回滚语义
 
 - 任一步失败 → `upgrade_failed{stage}` UI 浮出 + 审计日志；旧代码继续运行（dist.old 不删）。
+  deps 阶段 error 携带 npm 输出尾部（≤2KB，T-96）——UI tooltip 直接可见真实报错，不再只报
+  "npm ci failed" 空壳。
 - 人工恢复：重跑手动升级指令（幂等）或 dist.old 恢复。
 - 自回滚（新 dist 启动崩溃循环 → 自动换回 dist.old）→ 三期；签名分发 → 衔接 Phase 5 既有规划
   「Agent 签名自更新」（README 威胁模型「自更新未签名」注记在此之前不变）。

@@ -31,6 +31,13 @@ function mkTrees(): { npmRoot: string; stagedRoot: string } {
   mkdirSync(join(npmRoot, 'packages', 'agent', 'dist'), { recursive: true });
   writeFileSync(join(npmRoot, 'packages', 'agent', 'dist', 'old-code.js'), '// old\n');
   writeFileSync(join(npmRoot, 'packages', 'agent', 'version.json'), '{"version":"0.3.0"}\n');
+  // T-96 deps 标记：lockfile 相同 + 标记一致 → 核心跳过 npm ci（否则 fixture 树会触发真实 npm ci）
+  const markerDir = join(npmRoot, 'node_modules');
+  mkdirSync(markerDir, { recursive: true });
+  writeFileSync(
+    join(markerDir, '.taskrelay-deps-lock'),
+    `${createHash('sha256').update('{"lockfileVersion":3,"same":true}\n').digest('hex')}\n`,
+  );
   mkdirSync(join(stagedRoot, 'packages', 'agent', 'dist'), { recursive: true });
   writeFileSync(join(stagedRoot, 'packages', 'agent', 'dist', 'new-code.js'), '// new\n');
   writeFileSync(join(stagedRoot, 'packages', 'agent', 'dist', 'version.json'), '{"version":"0.4.0","sha":"deadbeef"}\n');

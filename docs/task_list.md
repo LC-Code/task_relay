@@ -122,6 +122,15 @@
       （受影响任务清单）+ 升级进行中 5s 轮询（USER_PUSH 钉死 7 帧不新增）；agent 包 0.2.0 → 0.3.0
 - [ ] 三期 — 打磨：新 dist 崩溃循环自回滚 + 升级历史 UI + 自动推送开关 + rollback_preview 变更预览 +
       终止态任务回滚（开放问题）
+- [x] 推送升级 deps 阶段修复（T-96，2026-12-26）：受限 PATH（systemd --user 不含 nvm bin）下裸
+      `spawnSync('npm')` ENOENT 同秒零输出失败（帧只剩 "npm ci failed"，此前成功全靠「lock 无变
+      跳过」蒙混）→ upgrade.ts npm 定位链（node 同目录兄弟 npm/npm.cmd 优先，回落 PATH，Windows
+      shell 引号包裹）+ stdio inherit→pipe 失败采集 spawn 错误/stdout/stderr 合并尾部 ≤2KB 拼入
+      `upgrade_failed.error`（hub TEXT_MAX=64KB 充裕，UI tooltip 可见真实报错）+ deps 标记幂等
+      （npm ci 成功写 node_modules/.taskrelay-deps-lock = lock sha256；免装判定改「lock 哈希 ==
+      标记哈希」，失败重试 lock 已同步但标记缺失/不匹配必重装，旧树无标记一次性补装）；
+      agent 包 0.3.10 → 0.3.12（0.3.11 已被 raisethink 实例占用，跳号防歧义）；帧结构不变
+      （shared/hub/web 零改动）；存量卡住的 Task_Relay agent 发版后重推升级即收敛
 - [ ] 实操验收：Agent #1 经一期手动路径升级（解锁需求沟通聊天）；二期看板取消回滚实测在跑任务
       （工作区干净恢复 + 已推送提交 revert）；带 agent 改动的发版 → 在线 agent 自动升级重连上报
 
