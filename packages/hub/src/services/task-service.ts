@@ -136,18 +136,30 @@ export function createTaskForUser(
   const chatSvgs = input.chat_svg ?? [];
   const finalSvgIds = chatSvgs.filter((s) => s.final).map((s) => s.id);
   const draftSvgIds = chatSvgs.filter((s) => !s.final).map((s) => s.id);
-  // 预上传 image_ids 先全量校验归属（不存在/他人 → 404 语义），避免任务已建而图片半途失败；
-  // 合并去重 + 总额 ≤20：显式 image_ids → 定稿 svg（验收基线优先保）→ 聊天图片 → 草稿 svg
-  const imageIds = [...new Set([...(input.image_ids ?? []), ...finalSvgIds, ...chatImageIds, ...draftSvgIds])].slice(
-    0,
-    TASK_IMAGE_TOTAL_MAX,
-  );
-  const uploads: UploadRow[] = [];
-  for (const uid of imageIds) {
-    const up = db.prepare('SELECT * FROM uploads WHERE id = ? AND user_id = ?').get(uid, userId) as UploadRow | undefined;
+  // 图片引用校验分档（T-91）：显式 image_ids（客户端预上传）维持严格归属校验（不存在/他人 →
+  // 404 语义，防用户明示选择的图片被静默丢弃、避免任务已建而图片半途失败）；服务端派生引用
+  // （会话图片、会话 svg 转存）在源任务建任务转写删除 uploads 行后残留悬空 id——行缺失即跳过
+  // 该引用不报错（否则已转化会话永远无法再建接续任务）
+  const lookupUpload = (uid: number): UploadRow | undefined =>
+    db.prepare('SELECT * FROM uploads WHERE id = ? AND user_id = ?').get(uid, userId) as UploadRow | undefined;
+  const explicitIds = [...new Set(input.image_ids ?? [])];
+  const explicitUploads: UploadRow[] = [];
+  for (const uid of explicitIds) {
+    const up = lookupUpload(uid);
     if (!up) return { ok: false, code: 'upload_not_found' };
-    uploads.push(up);
+    explicitUploads.push(up);
   }
+  // 合并去重 + 总额 ≤20：显式 image_ids → 定稿 svg（验收基线优先保）→ 聊天图片 → 草稿 svg；
+  // 派生引用先解析（缺失行跳过、不占总额配额）再合并截断
+  const derivedIds = [...new Set([...finalSvgIds, ...chatImageIds, ...draftSvgIds])].filter(
+    (uid) => !explicitIds.includes(uid),
+  );
+  const derivedUploads: UploadRow[] = [];
+  for (const uid of derivedIds) {
+    const up = lookupUpload(uid);
+    if (up) derivedUploads.push(up);
+  }
+  const uploads = [...explicitUploads, ...derivedUploads].slice(0, TASK_IMAGE_TOTAL_MAX);
   // 建任务 + 会话绑定/复活 + followup 谱系 + 附件转写单事务提交（复活与绑定原子生效，T-80；
   // createTask 内嵌事务由 better-sqlite3 以 savepoint 展开不冲突）。revive 须在引用清除前：
   // 复活守卫只看会话自身 status，清除副作用不影响，仅保证半途失败时全部回滚不留半态

@@ -464,6 +464,50 @@ describe('POST /api/tasks × chat_session_id', () => {
     expect(cross.statusCode).toBe(404);
     expect(cross.json()).toEqual({ error: 'chat_session_not_found' });
   });
+
+  it('带图会话接续建任务：源任务转存删 uploads 行后派生引用悬空 → 跳过不拦 → 201（T-91）', async () => {
+    const sid = await mkSession(tokA);
+    const up = mkUploadRow(idA, 'ref.png', 'image/png', 2048);
+    const msg = await app.inject({
+      method: 'POST',
+      url: `/api/chat/sessions/${sid}/messages`,
+      headers: auth(tokA),
+      payload: { content: '照这个布局做', image_ids: [up] },
+    });
+    expect(msg.statusCode).toBe(201);
+    // 回合消解（测试替身不回传 chat_reply）：否则转化校验 turn_in_progress 拦截
+    hub.db.prepare("UPDATE chat_messages SET status = 'replied' WHERE chat_session_id = ?").run(sid);
+    // 源任务①：会话图片完整转存为任务附件，uploads 行随即删除（释放配额，既有钉死行为）
+    const t1 = await app.inject({
+      method: 'POST',
+      url: '/api/tasks',
+      headers: auth(tokA),
+      payload: { project_id: projA.id, title: '带图任务①', chat_session_id: sid },
+    });
+    expect(t1.statusCode).toBe(201);
+    const t1Public = (t1.json().task as Record<string, unknown>).public_id as string;
+    expect(hub.db.prepare('SELECT COUNT(*) AS n FROM uploads WHERE id = ?').get(up)).toEqual({ n: 0 });
+    expect(
+      hub.db.prepare('SELECT COUNT(*) AS n FROM artifacts WHERE task_id = (SELECT id FROM tasks WHERE public_id = ?)').get(t1Public),
+    ).toEqual({ n: 1 });
+    // 源任务①终态 → 会话归档 converted（接续入口可用）
+    hub.db.prepare("UPDATE tasks SET status = 'done' WHERE public_id = ?").run(t1Public);
+    chatService.convertChatSession(hub.db, sid);
+    // 同会话接续建任务②：会话消息残留的悬空图片 id 跳过（不 404 upload_not_found），创建成功
+    const t2 = await app.inject({
+      method: 'POST',
+      url: '/api/tasks',
+      headers: auth(tokA),
+      payload: { project_id: projA.id, title: '接续任务②', followup_of: t1Public, chat_session_id: sid },
+    });
+    expect(t2.statusCode).toBe(201);
+    const t2Task = t2.json().task as Record<string, unknown>;
+    expect(t2Task.chat_session_id).toBe(sid);
+    // 悬空派生引用被跳过：任务②无截图附件（残留引用不复活）
+    expect(hub.db.prepare('SELECT COUNT(*) AS n FROM artifacts WHERE task_id = ?').get(t2Task.id)).toEqual({ n: 0 });
+    // 接续复活（T-80）：converted 会话回 active 并绑定接续任务
+    expect(chatService.getChatSessionRow(hub.db, sid, idA)?.status).toBe('active');
+  });
 });
 
 describe('POST /api/chat/sessions × followup_of（接续源任务）', () => {
