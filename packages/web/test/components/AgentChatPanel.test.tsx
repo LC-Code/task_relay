@@ -47,8 +47,8 @@ function renderPanel(props: Partial<ComponentProps<typeof AgentChatPanel>> = {},
     }
     return { status: 404, body: { error: 'not_found' } };
   });
-  render(<AgentChatPanel session={state.sess ?? session()} pollIntervalMs={10} onClose={() => undefined} {...props} />);
-  return { calls };
+  const view = render(<AgentChatPanel session={state.sess ?? session()} pollIntervalMs={10} onClose={() => undefined} {...props} />);
+  return { calls, unmount: view.unmount };
 }
 
 describe('AgentChatPanel 渲染与轮询', () => {
@@ -455,5 +455,176 @@ describe('AgentChatPanel Ctrl+V 粘贴图片', () => {
     pasteData(screen.getByTestId('chat-input'), [{ kind: 'file', type: 'image/png', file: big }]);
     await waitFor(() => expect(screen.getByTestId('chat-send-error')).toHaveTextContent('不能超过 5MB'));
     expect(calls.filter((c) => c.path === '/api/uploads')).toHaveLength(0);
+  });
+});
+
+/* ---------- 任务进度卡片（T-γ kind=task_progress：时间线交织 + 里程碑徽章 + 任务链接） ---------- */
+
+describe('AgentChatPanel 任务进度卡片（T-γ）', () => {
+  it('渲染进度卡片：里程碑徽章 + 一句话进展；与对话消息按时间交织', async () => {
+    const state = {
+      messages: [
+        msg({ id: 1, role: 'user', content: '需求沟通消息' }),
+        msg({ id: 2, kind: 'task_progress', role: 'system', content: '开始执行任务', milestone: 'started' }),
+        msg({ id: 3, kind: 'task_progress', role: 'system', content: '探索完成：已定位相关文件', milestone: null }),
+        msg({ id: 4, kind: 'task_progress', role: 'system', content: '全部测试通过', milestone: 'complete' }),
+        msg({ id: 5, role: 'agent', content: 'Agent 回复在最后' }),
+      ],
+    };
+    renderPanel({}, state);
+    // 徽章标签（shared CHAT_MILESTONES 对齐的中文标签）
+    expect(await screen.findByTestId('chat-progress-2')).toHaveTextContent('开始执行');
+    expect(screen.getByTestId('chat-progress-3')).toHaveTextContent('探索完成：已定位相关文件');
+    expect(screen.getByTestId('chat-progress-3')).toHaveTextContent('进度'); // 无里程碑 → 通用徽章
+    expect(screen.getByTestId('chat-progress-4')).toHaveTextContent('完成');
+    // data-milestone 供测试定位
+    expect(screen.getByTestId('chat-progress-2')).toHaveAttribute('data-milestone', 'started');
+    // 与对话气泡交织（DOM 顺序 = 消息 id 顺序：进度卡夹在用户与 Agent 气泡之间）
+    const seq = Array.from(screen.getByTestId('chat-messages').children).map((el) => el.getAttribute('data-testid') ?? '');
+    expect(seq).toEqual(['chat-msg-user', 'chat-progress-2', 'chat-progress-3', 'chat-progress-4', 'chat-msg-agent']);
+    expect(screen.getByTestId('chat-msg-agent')).toHaveTextContent('Agent 回复在最后');
+  });
+
+  it('绑定任务（伴随频道）→ 卡片带来源任务链接；未绑定无链接', async () => {
+    const bound = {
+      messages: [msg({ id: 2, kind: 'task_progress', role: 'system', content: '测试通过：全绿', milestone: null })],
+      sess: session({ task: { public_id: 'T-75', status: 'running' } }),
+    };
+    const bound1 = renderPanel({}, bound);
+    const link = await screen.findByTitle('查看伴随任务 T-75');
+    expect(link).toHaveAttribute('href', '#/task/T-75');
+    bound1.unmount();
+
+    // 未绑定会话：进度卡无任务链接（防御场景——正常不会出现无绑定的进度行）
+    const unbound = {
+      messages: [msg({ id: 3, kind: 'task_progress', role: 'system', content: '无任务引用的进度行', milestone: null })],
+    };
+    renderPanel({}, unbound);
+    await screen.findByTestId('chat-progress-3');
+    expect(screen.queryByTitle(/查看伴随任务/)).toBeNull();
+  });
+
+  it('进度行不构成 pending 回合：不出现思考态、发送不禁用（纯下行不占 busy）', async () => {
+    const state = {
+      messages: [
+        msg({ id: 1, role: 'user', content: 'q' }),
+        msg({ id: 2, kind: 'task_progress', role: 'system', content: '实现完成：改动落盘', milestone: null }),
+      ],
+    };
+    renderPanel({}, state);
+    await screen.findByTestId('chat-progress-2');
+    expect(screen.queryByTestId('chat-pending')).toBeNull(); // 进度不是回合
+    const user = userEvent.setup();
+    await user.type(screen.getByTestId('chat-input'), '补充');
+    expect(screen.getByTestId('chat-send')).toBeEnabled(); // busy 判定不受影响
+  });
+});
+
+/* ---------- 执行中指令注入（T-δ：判定卡片人工确认 + 生命周期徽章） ---------- */
+
+describe('AgentChatPanel 指令注入（T-δ）', () => {
+  /** 注入确认路由：POST /api/chat/sessions/1/messages/:id/inject → 前进 state 中对应行
+   *  （inject → queued / ignore → ignored），返回更新后行（面板本地先行替换） */
+  const renderInjectPanel = (state: { messages: ChatMessage[]; sess?: ChatSession }) => {
+    const { calls } = fakeApi((call) => {
+      if (call.method === 'GET' && call.path === '/api/chat/sessions/1') {
+        return { status: 200, body: { session: state.sess ?? session(), messages: state.messages, last_id: state.messages.at(-1)?.id ?? null } };
+      }
+      const inject = /^\/api\/chat\/sessions\/1\/messages\/(\d+)\/inject$/.exec(call.path);
+      if (call.method === 'POST' && inject) {
+        const id = Number(inject[1]);
+        const next = String((call.body as { action?: string }).action) === 'ignore' ? 'ignored' : 'queued';
+        const updated = { ...(state.messages.find((m) => m.id === id) ?? {}), inject_state: next } as ChatMessage;
+        state.messages = state.messages.map((m) => (m.id === id ? updated : m));
+        return { status: 200, body: { message: updated } };
+      }
+      return { status: 404, body: { error: 'not_found' } };
+    });
+    const view = render(<AgentChatPanel session={state.sess ?? session()} pollIntervalMs={10} onClose={() => undefined} />);
+    return { calls, unmount: view.unmount };
+  };
+
+  /** confirm 态用户行（T-δ 判定产物：意图分类 + 依据 + 建议） */
+  const verdictMsg = (id: number, over: Partial<ChatMessage> = {}): ChatMessage =>
+    msg({
+      id,
+      role: 'user',
+      content: '补充：报表加 CSV 导出',
+      inject_state: 'confirm',
+      verdict: { verdict: 'task_instruction', reason: '与任务的导出功能直接相关', suggestion: '建议注入任务线程（执行中生效）' },
+      ...over,
+    });
+
+  it('confirm 态 → 判定卡片：意图分类标签 + 依据 + 建议 + 注入/忽略按钮', async () => {
+    renderInjectPanel({ messages: [verdictMsg(5)] });
+    const card = await screen.findByTestId('chat-inject-card-5');
+    expect(card).toHaveTextContent('任务相关指令');
+    expect(card).toHaveTextContent('与任务的导出功能直接相关');
+    expect(card).toHaveTextContent('建议注入任务线程');
+    expect(screen.getByTestId('chat-inject-confirm-5')).toHaveTextContent('注入任务');
+    expect(screen.getByTestId('chat-inject-ignore-5')).toHaveTextContent('忽略');
+  });
+
+  it('点「注入任务」→ POST inject（action=inject）→ 徽章收敛「待注入」（卡片随状态前进消失）', async () => {
+    const user = userEvent.setup();
+    const state = { messages: [verdictMsg(5)] };
+    const { calls } = renderInjectPanel(state);
+    await user.click(await screen.findByTestId('chat-inject-confirm-5'));
+    const post = calls.find((c) => c.method === 'POST' && c.path === '/api/chat/sessions/1/messages/5/inject');
+    expect(post?.body).toEqual({ action: 'inject' });
+    await waitFor(() => expect(screen.getByTestId('chat-inject-status-5')).toHaveTextContent('待注入'));
+    expect(screen.queryByTestId('chat-inject-card-5')).toBeNull();
+  });
+
+  it('点「忽略」→ action=ignore → 「已忽略」（消息仅留会话，不进任务）', async () => {
+    const user = userEvent.setup();
+    const state = { messages: [verdictMsg(6)] };
+    const { calls } = renderInjectPanel(state);
+    await user.click(await screen.findByTestId('chat-inject-ignore-6'));
+    const post = calls.find((c) => c.method === 'POST' && c.path === '/api/chat/sessions/1/messages/6/inject');
+    expect(post?.body).toEqual({ action: 'ignore' });
+    await waitFor(() => expect(screen.getByTestId('chat-inject-status-6')).toHaveTextContent('已忽略'));
+  });
+
+  it('judging/queued/injected/dropped → 状态徽章行（无确认按钮）', async () => {
+    renderInjectPanel({
+      messages: [
+        msg({ id: 1, role: 'user', content: '判定中的消息', inject_state: 'judging' }),
+        msg({ id: 2, role: 'user', content: '排队中的消息', inject_state: 'queued' }),
+        msg({ id: 3, role: 'user', content: '已注入的消息', inject_state: 'injected' }),
+        msg({ id: 4, role: 'user', content: '已作废的消息', inject_state: 'dropped' }),
+      ],
+    });
+    await screen.findByTestId('chat-inject-status-1');
+    expect(screen.getByTestId('chat-inject-status-1')).toHaveTextContent('判定中');
+    expect(screen.getByTestId('chat-inject-status-2')).toHaveTextContent('待注入');
+    expect(screen.getByTestId('chat-inject-status-3')).toHaveTextContent('已注入');
+    expect(screen.getByTestId('chat-inject-status-4')).toHaveTextContent('已作废');
+    expect(screen.queryByTestId('chat-inject-confirm-2')).toBeNull(); // 非 confirm 态无按钮
+  });
+
+  it('确认失败（429 inject_cap）→ 卡内错误行人话文案；卡片保留（生效后可重试或忽略）', async () => {
+    const user = userEvent.setup();
+    const state = { messages: [verdictMsg(7)] };
+    fakeApi((call) => {
+      if (call.method === 'GET' && call.path === '/api/chat/sessions/1') {
+        return { status: 200, body: { session: session(), messages: state.messages, last_id: null } };
+      }
+      if (call.method === 'POST' && call.path === '/api/chat/sessions/1/messages/7/inject') {
+        return { status: 429, body: { error: 'inject_cap' } };
+      }
+      return { status: 404, body: { error: 'not_found' } };
+    });
+    render(<AgentChatPanel session={session()} pollIntervalMs={10} onClose={() => undefined} />);
+    await user.click(await screen.findByTestId('chat-inject-confirm-7'));
+    await waitFor(() => expect(screen.getByTestId('chat-inject-error-7')).toHaveTextContent('待注入指令已达上限'));
+    expect(screen.getByTestId('chat-inject-card-7')).toBeInTheDocument(); // 未离开 confirm 态
+  });
+
+  it('旧 hub 无 inject_state 字段 → 无卡片无徽章（前向兼容零影响）', async () => {
+    renderInjectPanel({ messages: [msg({ id: 9, role: 'user', content: '普通消息行' })] });
+    await screen.findByTestId('chat-msg-user');
+    expect(screen.queryByTestId('chat-inject-card-9')).toBeNull();
+    expect(screen.queryByTestId('chat-inject-status-9')).toBeNull();
   });
 });

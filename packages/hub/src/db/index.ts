@@ -47,9 +47,16 @@ export function openDatabase(path: string): HubDb {
     if (!chatCols.some((c) => c.name === name)) db.prepare(`ALTER TABLE chat_sessions ADD COLUMN ${ddl}`).run();
   }
   // 存量 chat_messages 表列迁移：attachments_json=聊天图片附件元数据（聊一聊图片收发；
-  // uploads 表引用，「从对话生成」建任务时完整转存为任务 screenshot 附件）
+  // uploads 表引用，「从对话生成」建任务时完整转存为任务 screenshot 附件）；
+  // milestone=任务进度里程碑（T-γ chat_progress：kind=task_progress 行携带，其余 NULL）
   const chatMsgCols = db.prepare('PRAGMA table_info(chat_messages)').all() as Array<{ name: string }>;
-  const chatMsgAdds: Array<[string, string]> = [['attachments_json', 'attachments_json TEXT']];
+  const chatMsgAdds: Array<[string, string]> = [
+    ['attachments_json', 'attachments_json TEXT'],
+    ['milestone', 'milestone TEXT'],
+    // T-δ 执行中指令注入：用户行注入生命周期 + 判定回合产物
+    ['inject_state', 'inject_state TEXT'],
+    ['verdict_json', 'verdict_json TEXT'],
+  ];
   for (const [name, ddl] of chatMsgAdds) {
     if (!chatMsgCols.some((c) => c.name === name)) db.prepare(`ALTER TABLE chat_messages ADD COLUMN ${ddl}`).run();
   }

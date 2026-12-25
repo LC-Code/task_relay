@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import type { SteerWiring } from './inject-bridge.js';
 
 export interface CliExecOptions {
   prompt: string;
@@ -27,6 +28,12 @@ export interface CliExecOptions {
   abortController?: AbortController;
   /** 测试注入二进制路径 */
   binary?: string;
+  /**
+   * T-δ 执行中指令注入（任务通道专用）：存在即启用 --input-format=stream-json 双向 stdin——
+   * 初始 prompt 与后续注入均以 NDJSON user 消息写入 stdin（CLI 按回合边界排队生效），
+   * stdin 不提前关闭（终局由 runner 经 steer.onReady 的 end 收尾）。聊天通道不传（单向 text）。
+   */
+  steer?: SteerWiring;
 }
 
 /** 二进制解析：配置路径 → SDK 捆绑平台包原生二进制 → PATH 上的 claude */
@@ -43,15 +50,21 @@ export function resolveClaudeCli(configured?: string): string {
   return 'claude';
 }
 
+/** stream-json 输入模式：用户消息 NDJSON 行（SDKUserMessage 同形：type=user + message） */
+const userMessageLine = (content: string): string => `${JSON.stringify({ type: 'user', message: { role: 'user', content } })}\n`;
+
 /**
  * 直接 CLI 执行器：spawn 原生 CLI（-p + stream-json NDJSON），逐行解析为 SDK 同形消息
  * （system/init、assistant、result），runner 循环零改动。绕开 SDK 控制通道（daemon 上下文
  * 子进程零输出秒死的未决根因层），且子进程 stdout/stderr 全可见（可诊断）。
+ * T-δ：options.steer 存在 → --input-format=stream-json 双向 stdin（注入写入 + 回合边界生效）。
  */
 export async function* cliQuery(options: CliExecOptions): AsyncGenerator<unknown> {
   const binary = options.binary ?? resolveClaudeCli();
+  const streaming = options.steer !== undefined;
   // CLI 契约：-p + stream-json 必须搭配 --verbose
   const args = ['-p', '--output-format=stream-json', '--verbose'];
+  if (streaming) args.push('--input-format=stream-json');
   if (options.includePartialMessages) args.push('--include-partial-messages');
   if (options.allowDangerouslySkipPermissions) args.push('--dangerously-skip-permissions');
   if (options.resume) args.push('--resume', options.resume);
@@ -74,8 +87,29 @@ export async function* cliQuery(options: CliExecOptions): AsyncGenerator<unknown
     child.kill('SIGTERM');
   };
   options.abortController?.signal.addEventListener('abort', onAbort, { once: true });
-  child.stdin.write(options.prompt);
-  child.stdin.end();
+
+  let stdinEnded = false;
+  // EPIPE 吞掉（CLI 先死时写入报错经流 error 事件冒泡；writeUserMessage 返回 false 由桥转持有）
+  child.stdin.on('error', () => undefined);
+  const endStdin = (): void => {
+    if (stdinEnded || child.stdin.destroyed) return;
+    stdinEnded = true;
+    child.stdin.end();
+  };
+  const writeUserMessage = (content: string): boolean => {
+    if (stdinEnded || child.stdin.destroyed || !child.stdin.writable) return false;
+    child.stdin.write(userMessageLine(content));
+    return true;
+  };
+  if (options.steer) {
+    // 双向 stdin：初始 prompt 以 user 消息行写入、stdin 保持打开（后续注入随时写入，
+    // CLI 按回合边界排队生效；终局由 runner 经 endInput 收尾 → 进程随 result 后退出）
+    child.stdin.write(userMessageLine(options.prompt));
+    options.steer.onReady(writeUserMessage, endStdin);
+  } else {
+    child.stdin.write(options.prompt);
+    child.stdin.end();
+  }
 
   const queue: unknown[] = [];
   let notify: (() => void) | null = null;
@@ -114,23 +148,36 @@ export async function* cliQuery(options: CliExecOptions): AsyncGenerator<unknown
       if (buf.trim()) takeLine();
       done = true;
       exitCode = code;
+      // T-δ：进程退出 → 卸载桥写入函数（后续 offer 转持有，下一轮 run 续传）+ 兜底关 stdin
+      if (options.steer) {
+        options.steer.onEnd();
+        endStdin();
+      }
       notify?.();
       notify = null;
       resolve(code);
     });
   });
 
-  while (true) {
-    if (queue.length > 0) {
-      yield queue.shift();
-      continue;
+  try {
+    while (true) {
+      if (queue.length > 0) {
+        yield queue.shift();
+        continue;
+      }
+      if (done) break;
+      await new Promise<void>((r) => {
+        notify = r;
+      });
     }
-    if (done) break;
-    await new Promise<void>((r) => {
-      notify = r;
-    });
+    await exited;
+  } finally {
+    // 消费方提前 return（终局后 runner 退出循环）：finally 兜底收尾，不留孤儿进程
+    if (options.steer) {
+      options.steer.onEnd();
+      endStdin();
+    }
   }
-  await exited;
 
   if (!sawResult) {
     throw new Error(`claude cli exited ${exitCode} without result: ${stderr.slice(-400)}`);

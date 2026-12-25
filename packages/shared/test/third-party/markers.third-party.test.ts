@@ -53,7 +53,7 @@ describe('parseMarkers：行首约束与假阳防护', () => {
       'y TASK_RELAY_FILE: /f.png',
       'z TASK_RELAY_SPLIT: t :: d',
     ].join('\n');
-    expect(parseMarkers(text)).toEqual({ ask: null, options: [], files: [], splits: [] });
+    expect(parseMarkers(text)).toEqual({ ask: null, options: [], files: [], splits: [], progress: [] });
   });
 
   it('前缀大小写敏感：task_relay_ask 小写不解析', () => {
@@ -63,8 +63,8 @@ describe('parseMarkers：行首约束与假阳防护', () => {
   });
 
   it('空文本与仅空白文本 → 空集合', () => {
-    expect(parseMarkers('')).toEqual({ ask: null, options: [], files: [], splits: [] });
-    expect(parseMarkers('\n\n  \n')).toEqual({ ask: null, options: [], files: [], splits: [] });
+    expect(parseMarkers('')).toEqual({ ask: null, options: [], files: [], splits: [], progress: [] });
+    expect(parseMarkers('\n\n  \n')).toEqual({ ask: null, options: [], files: [], splits: [], progress: [] });
   });
 
   it('无尾换行的单行标记仍可解析', () => {
@@ -225,7 +225,7 @@ describe('parseMarkers：FILE 与 SPLIT 边界', () => {
 describe('MarkerStreamScanner：增量语义与尾块', () => {
   it('空 delta：push("") 返回空增量且不抛', () => {
     const sc = new MarkerStreamScanner();
-    expect(sc.push('')).toEqual({ asks: [], options: [], files: [], splits: [] });
+    expect(sc.push('')).toEqual({ asks: [], options: [], files: [], splits: [], progress: [] });
     expect(sc.pendingTail()).toBe('');
   });
 
@@ -234,7 +234,7 @@ describe('MarkerStreamScanner：增量语义与尾块', () => {
     sc.push('前文\nTASK_RELAY_FILE: /x.png');
     expect(sc.pendingTail()).toBe('TASK_RELAY_FILE: /x.png');
     expect(sc.flush().files).toEqual(['/x.png']);
-    expect(sc.flush()).toEqual({ asks: [], options: [], files: [], splits: [] });
+    expect(sc.flush()).toEqual({ asks: [], options: [], files: [], splits: [], progress: [] });
     expect(sc.pendingTail()).toBe('');
   });
 
@@ -256,7 +256,7 @@ describe('MarkerStreamScanner：增量语义与尾块', () => {
 
   it('围栏线被 chunk 切断后仍正确识别为围栏（其内标记被抑制）', () => {
     const sc = new MarkerStreamScanner();
-    expect(sc.push('``')).toEqual({ asks: [], options: [], files: [], splits: [] });
+    expect(sc.push('``')).toEqual({ asks: [], options: [], files: [], splits: [], progress: [] });
     const d = sc.push('`\nTASK_RELAY_ASK: inside\n'); // 完整行 '```' → 围栏开启
     expect(d.asks).toEqual([]); // 围栏内标记不预警
   });
@@ -303,7 +303,7 @@ describe('MarkerStreamScanner：增量语义与尾块', () => {
 
   it('仅换行/空行 push：返回空增量', () => {
     const sc = new MarkerStreamScanner();
-    expect(sc.push('\n\n')).toEqual({ asks: [], options: [], files: [], splits: [] });
+    expect(sc.push('\n\n')).toEqual({ asks: [], options: [], files: [], splits: [], progress: [] });
   });
 
   it('flush 尾块含行中假标记（无换行前缀文本）不解析', () => {
@@ -356,5 +356,54 @@ describe('resolveOutcome：结局判定与顺序保证', () => {
     const snapshot = JSON.parse(JSON.stringify(m));
     resolveOutcome(m);
     expect(JSON.parse(JSON.stringify(m))).toEqual(snapshot);
+  });
+});
+
+/* ---------- CHAT_PROGRESS 伴随会话进度标记行（T-γ 修订，经需求方批准；与实现同步钉住） ---------- */
+
+describe('parseMarkers：CHAT_PROGRESS 边界与对抗（T-γ）', () => {
+  it('行首严格匹配：行中/前导空格/小写变体不解析', () => {
+    const text = [
+      '说明文字 CHAT_PROGRESS: 行中假阳',
+      ' CHAT_PROGRESS: 前导空格',
+      'chat_progress: 小写变体',
+      'CHAT_PROGRESS: 真进度',
+    ].join('\n');
+    expect(parseMarkers(text).progress).toEqual(['真进度']);
+  });
+
+  it('围栏内忽略；未闭合围栏保守忽略；空内容（全空白）不生效', () => {
+    expect(parseMarkers('```\nCHAT_PROGRESS: 围栏内\n```\nCHAT_PROGRESS: 围栏外').progress).toEqual(['围栏外']);
+    expect(parseMarkers('```\nCHAT_PROGRESS: 未闭合').progress).toEqual([]);
+    expect(parseMarkers('CHAT_PROGRESS:   \nCHAT_PROGRESS: 有效').progress).toEqual(['有效']);
+  });
+
+  it('去重保序（同内容只收一次）；CRLF \r 被 trim 吸收', () => {
+    const text = 'CHAT_PROGRESS: 甲\r\nCHAT_PROGRESS: 甲\r\nCHAT_PROGRESS: 乙\r\n';
+    expect(parseMarkers(text).progress).toEqual(['甲', '乙']);
+  });
+
+  it('截断至 300 后去重（截断后等价内容不再重复）', () => {
+    const p300 = 'p'.repeat(300);
+    expect(parseMarkers(`CHAT_PROGRESS: ${p300}X\nCHAT_PROGRESS: ${p300}Y`).progress).toEqual([p300]);
+  });
+
+  it('上限 30 条：超限保序取前 30（第 31 条丢弃）', () => {
+    const lines = [];
+    for (let i = 0; i < 35; i += 1) lines.push(`CHAT_PROGRESS: 进度${i}`);
+    const m = parseMarkers(lines.join('\n'));
+    expect(m.progress).toHaveLength(30);
+    expect(m.progress[29]).toBe('进度29');
+  });
+
+  it('progress 不影响 resolveOutcome：纯进度仍 plain 结局', () => {
+    expect(resolveOutcome(parseMarkers('CHAT_PROGRESS: 纯进度')).kind).toBe('plain');
+  });
+
+  it('流式层 progress 增量：push 内完整行即吐；围栏状态跨 push 保持', () => {
+    const sc = new MarkerStreamScanner();
+    expect(sc.push('CHAT_PROGRESS: 流式进度\n').progress).toEqual(['流式进度']);
+    sc.push('```\n');
+    expect(sc.push('CHAT_PROGRESS: 围栏内\n').progress).toEqual([]);
   });
 });

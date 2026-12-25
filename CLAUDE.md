@@ -64,6 +64,16 @@ cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web
   + Agent 帧 `chat_assign/chat_reply/chat_fail`（纯对话通道：无标记行/产物/git）+ 用户推送第 8 帧
   `chat.event{session_id,message}` 实时下行（回传落库后 hub 推会话属主；REST 轮询保留作断线
   重连兜底）；`tasks.chat_session_id`（无 FK 同 schedule_id 先例）→ 沟通记录烘入 assign prompt。
+  **任务进度进伴随会话（T-γ）**：`chat_progress{chat_id,task_id,content,milestone?}` 帧 →
+  `chat_messages(kind=task_progress, role=system, milestone 列)`（时间线交织=web「任务进度卡片」；
+  纯下行不占回合）；`assign` 帧携 `chat_id?`（未绑定省略=零进度行为）；固定事件=started（runner）+
+  complete/failed/cancelled（hub 终态同点先落库、会话后转 converted）；里程碑=纪律块
+  `CHAT_PROGRESS: <一句话>` 标记行（shared markers 解析，配额 30/会话）；详见 client-connection.md §1.8。
+  **执行中指令注入（T-δ）**：执行期用户消息先走只读**判定回合**（judging→confirm 卡片，人工
+  「注入/忽略」确认，不自动分流；频控 5、agent caps 须有 inject）→ `task_inject` 帧 → **回合边界
+  温和注入**同一 CLI 会话（cli 双向 stdin / sdk prompt 异步 iterable；桥按 message_id 幂等、
+  waiting_confirm 持有续传）→ `task_inject_ack` 状态只前进；任务线程 comment 留痕 + chat.event
+  徽章实时收敛；终态取消 pending；hello 重连对账重发（断线不丢）；详见 client-connection.md §1.8。
   **会话三态（T-β 全生命周期伴随频道）**：active=未绑定永活可转化，绑定任务存续期=伴随频道
   （可续聊补需求）；converted=绑定任务终态（done/failed 含僵尸处置）→ 归档只读+「接续任务」
   入口（closed 不复活）；closed=人工弃置（仅未绑定 active 可关），只读无转化入口。

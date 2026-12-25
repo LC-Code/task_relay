@@ -1,4 +1,5 @@
 import { extractToolTarget, parseMarkers, resolveOutcome, type ArtifactKind, type SplitSpec } from '@taskrelay/shared';
+import type { SteerWiring, TaskInjectBridge } from './inject-bridge.js';
 
 const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.gif', '.webp'] as const;
 /** 可视化验收效果图约定目录（与 Hub VISUAL_ACCEPTANCE_BLOCK 指令一致；快照/自动提交已排除 .taskrelay/） */
@@ -36,6 +37,12 @@ export interface AssignFrame {
   auto_commit_push?: boolean;
   /** 任务图片附件元数据（用户随任务上传/粘贴）；执行前下载落盘并烘入 prompt 路径 */
   attachments?: Array<{ id: number; filename: string; mime_type: string; size: number }>;
+  /** 伴随会话内部 id（T-γ）：任务绑定聊天会话时下发——里程碑 chat_progress 帧回传寻址；
+   *  未绑定任务省略（无 chat_id → 零 chat_progress 行为） */
+  chat_id?: number;
+  /** T-δ 注入桥（daemon 级按 task_id 存续、跨 run 复用）：存在即执行器开双向输入通道
+   *  （cli --input-format=stream-json / sdk prompt 异步 iterable），注入经桥回合边界写入 */
+  injector?: TaskInjectBridge;
 }
 
 export interface RunnerDeps {
@@ -81,6 +88,20 @@ export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: Runne
     conn.send({ type: 'event_batch', task_id: assign.task_id, events: [{ seq: seq++, type, payload }] });
   };
 
+  /** 伴随会话进度回传（T-γ）：assign.chat_id 存在才发（未绑定任务零 chat_progress 行为）。
+   *  固定事件 started 在 CLI 会话就绪时报（任务存活期内天然可送达）；内容里程碑在最终
+   *  输出层解析后逐条回传（先于 complete/question 帧——终态收尾由 hub 生命周期落库）。 */
+  const sendProgress = (content: string, milestone?: string): void => {
+    if (!assign.chat_id) return;
+    conn.send({
+      type: 'chat_progress',
+      chat_id: assign.chat_id,
+      task_id: assign.task_id,
+      content,
+      ...(milestone ? { milestone } : {}),
+    });
+  };
+
   const timeoutMs = (assign.timeout_s ?? 0) * 1000;
   let timedOut = false;
   let timer: NodeJS.Timeout | null = null;
@@ -118,6 +139,14 @@ export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: Runne
       }
     }
     if (controller.signal.aborted) return; // 快照期间已取消/超时 → 不再启动执行器
+    // T-δ 注入接线：桥存在 → 执行器开双向输入通道（stdin 就绪登记写入/收尾，进程退出卸载）
+    const injector = assign.injector;
+    const steer: SteerWiring | undefined = injector
+      ? {
+          onReady: (write, end) => injector.attach(write, end),
+          onEnd: () => injector.detach(),
+        }
+      : undefined;
     const stream = deps.query({
       prompt: assign.prompt,
       cwd: assign.workdir,
@@ -132,6 +161,7 @@ export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: Runne
       // 不传 env 选项：SDK env 为替换语义且实测在 systemd 上下文破坏 CLI 认证（子进程秒死/Not logged in）；
       // 认证变量由 daemon 进程环境继承（unit EnvironmentFile / 进程 env），环境收敛在 unit 层完成
       abortController: controller,
+      ...(steer ? { steer } : {}),
       // 机器级 knob（config：claude_skills/claude_plugins/claude_mcp）透传
       ...(deps.sdkOptions ?? {}),
     });
@@ -142,6 +172,8 @@ export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: Runne
         if (!startedSent) {
           startedSent = true;
           conn.send({ type: 'started', task_id: assign.task_id, session_id: sessionId });
+          // T-γ 固定事件（started）：CLI 会话就绪即向伴随会话报「开始执行」
+          sendProgress(`任务 ${assign.task_id} 已开始执行（CLI 会话就绪）`, 'started');
         }
         continue;
       }
@@ -159,8 +191,16 @@ export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: Runne
         continue;
       }
       if (m.type === 'result' && m.subtype === 'success') {
+        // T-δ 回合边界：本回合期间有注入写入 → 执行器将开下一回合，本 result 非终局
+        // （文本已随 assistant 消息累计；标记行解析/终态判定/成果裁定推迟到最终回合）
+        if (assign.injector && assign.injector.takePendingWrites() > 0) continue;
+        // 定终态：收尾执行器输入流（终局 result 后 CLI 随 stdin 关闭退出）
+        assign.injector?.endInput();
         const markers = parseMarkers(lastAssistantText);
         const outcome = resolveOutcome(markers);
+        // T-γ 内容里程碑：CHAT_PROGRESS 标记行逐条回传（先于 complete/question 帧——任务存活期，
+        //  hub 校验非终态后落库；ask/complete 两种结局均回传，进度不因结局作废）
+        for (const line of markers.progress) sendProgress(line);
         const changes = await deps.captureChanges(assign.workdir, baselineTree);
         if (outcome.kind === 'ask') {
           settled = true;

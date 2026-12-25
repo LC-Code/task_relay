@@ -1478,6 +1478,166 @@ input[type='radio'] {
   white-space: normal;
 }
 
+/* 任务进度卡片（T-γ kind=task_progress）：区别于对话气泡的窄条系统卡——全宽时间线事件形态，
+   里程碑徽章（accent 左缘强调）+ 一句话进展 + 伴随任务链接（可辨识来源任务与里程碑） */
+.chat-progress-card {
+  align-self: stretch;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 12px;
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  background: var(--accent-soft);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: break-word;
+  min-width: 0;
+}
+/* 相邻进度卡收紧间距（里程碑序列整体读感，非逐条大间隔） */
+.chat-progress-card + .chat-progress-card {
+  margin-top: -4px;
+}
+.chat-progress-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+  font-size: 11px;
+  color: var(--accent);
+  white-space: nowrap;
+}
+.chat-progress-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text);
+}
+.chat-progress-task {
+  flex: none;
+  font-size: 11px;
+  font-family: var(--mono);
+  color: var(--accent);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.chat-progress-task:hover,
+.chat-progress-task:focus-visible {
+  text-decoration: underline;
+}
+
+/* 指令注入（T-δ）：判定卡片（confirm 态——需人工确认的动作卡，warn 强调区别于进度卡）与
+   生命周期徽章行（judging/queued/injected/dropped/ignored——用户消息气泡下方的窄状态行） */
+.chat-inject-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  border-left: 3px solid var(--warn);
+  border-radius: 8px;
+  background: #fbbf241f;
+}
+.chat-inject-verdict {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.chat-inject-kind {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+  font-size: 11px;
+  white-space: nowrap;
+}
+/* 意图分类配色：建议注入（accent 醒目）/提问（violet）/无关（muted）/未判定（warn） */
+.chat-inject-kind.kind-task_instruction {
+  color: var(--accent);
+}
+.chat-inject-kind.kind-task_question {
+  color: var(--violet);
+}
+.chat-inject-kind.kind-irrelevant {
+  color: var(--muted);
+}
+.chat-inject-kind.kind-unclear {
+  color: var(--warn);
+}
+.chat-inject-reason {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text);
+  overflow-wrap: break-word;
+}
+.chat-inject-suggestion {
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted);
+  overflow-wrap: break-word;
+}
+.chat-inject-actions {
+  display: flex;
+  gap: 8px;
+}
+/* 注入按钮（主操作）：accent 描边醒目；忽略按钮弱化为 muted 描边（次要动作） */
+.chat-inject-actions > button {
+  padding: 3px 10px;
+  font-size: 12px;
+}
+.chat-inject-actions > button:first-child {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.chat-inject-actions .chat-inject-ignore-btn {
+  border-color: var(--border);
+  color: var(--muted);
+}
+.chat-inject-error {
+  margin: 0;
+  font-size: 11px;
+  color: var(--danger);
+}
+.chat-inject-status {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 1.5;
+  padding-left: 2px;
+}
+/* 生命周期徽章配色：判定中/待注入（warn 进行时）→已注入（ok 终绿）/已作废（danger）/
+   已忽略（muted 静默） */
+.chat-inject-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.chat-inject-badge.st-judging,
+.chat-inject-badge.st-queued {
+  color: var(--warn);
+}
+.chat-inject-badge.st-injected {
+  color: var(--ok);
+}
+.chat-inject-badge.st-dropped {
+  color: var(--danger);
+}
+.chat-inject-badge.st-ignored {
+  color: var(--muted);
+}
+.chat-inject-note {
+  min-width: 0;
+  color: var(--muted);
+  overflow-wrap: break-word;
+}
+
 /* 共享 Markdown 渲染（P1：聊天 Agent 消息 + 任务结果摘要；组件 components/Markdown.tsx） */
 .markdown-body {
   font-size: 13px;

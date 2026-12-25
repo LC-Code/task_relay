@@ -266,13 +266,24 @@ export interface ChatImageAttachment {
 export interface ChatMessage {
   id: number;
   role: 'user' | 'agent' | 'system';
-  /** message=常规对话；summarize_request/summary=总结元回合（面板不直显请求行） */
-  kind: 'message' | 'summarize_request' | 'summary';
+  /** message=常规对话；summarize_request/summary=总结元回合（面板不直显请求行）；
+   *  task_progress=任务进度（T-γ：伴随会话「任务进度卡片」，纯下行不参与回合） */
+  kind: 'message' | 'summarize_request' | 'summary' | 'task_progress';
   content: string;
   status: 'pending' | 'replied' | 'failed';
   error: string | null;
   /** 用户随消息上传的图片（≤3；无图/旧 hub 为空或缺省） */
   attachments?: ChatImageAttachment[];
+  /** 任务进度里程碑（T-γ：started/complete/failed/cancelled；仅 task_progress 行，
+   *  其余 null；旧 hub 无此字段 → 缺省渲染通用卡片） */
+  milestone?: string | null;
+  /** 执行中指令注入生命周期（T-δ：judging 判定回合中/confirm 待确认/queued 待注入/
+   *  injected 已注入/dropped 已作废/ignored 已忽略；仅伴随会话绑定非终态任务期间的用户行，
+   *  其余 null；旧 hub 无此字段 → 无徽章零影响） */
+  inject_state?: 'judging' | 'confirm' | 'queued' | 'injected' | 'dropped' | 'ignored' | null;
+  /** 判定回合产物（T-δ：inject_state≥confirm 行携带；verdict=意图分类/reason=依据/
+   *  suggestion=给用户的建议；其余 null） */
+  verdict?: { verdict: string; reason: string; suggestion?: string } | null;
   created_at: string;
 }
 

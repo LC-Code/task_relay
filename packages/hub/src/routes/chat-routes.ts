@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { ChatMessagePostSchema, CreateChatSessionRequestSchema } from '@taskrelay/shared';
+import { ChatInjectConfirmRequestSchema, ChatMessagePostSchema, CreateChatSessionRequestSchema } from '@taskrelay/shared';
 import { authenticateBearer } from '../auth/middleware.js';
 import { getProject } from '../db/repositories.js';
 import * as chatService from '../services/chat-service.js';
@@ -33,7 +33,7 @@ function resolveChatAgent(req: FastifyRequest, projectId: number): number | null
 function errorStatus(code: string): number {
   if (code === 'not_found' || code === 'project_not_found' || code === 'source_not_found' || code === 'upload_not_found') return 404;
   if (code === 'image_too_large' || code === 'invalid_request') return 400;
-  if (code === 'chat_session_cap') return 429;
+  if (code === 'chat_session_cap' || code === 'inject_cap') return 429;
   return 409;
 }
 
@@ -151,6 +151,37 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
     wsHub.agentSend(agentId, res.dispatch.frame);
     return reply.code(201).send({ message: chatService.toChatMessageDTO(res.message) });
   });
+
+  /** 注入/忽略确认（T-δ）：判定卡片按钮动作——inject=确认注入任务线程（置 queued + 任务线程留痕
+   *  + task_inject 下发 + task.message 推送；agent 离线不拒——hello 重连对账重发）；ignore=仅留会话。
+   *  守卫错误码：invalid_state（非 confirm 态）/task_not_active（绑定任务已终态）/
+   *  inject_cap（queued≥5 频控，429）/inject_unsupported（agent 无 inject 能力） */
+  app.post<{ Params: { id: string; messageId: string }; Body: unknown }>(
+    '/api/chat/sessions/:id/messages/:messageId/inject',
+    { preHandler: pre },
+    async (req, reply) => {
+      const id = parseSessionId(req, reply);
+      if (id === null) return;
+      const messageId = Number(req.params.messageId);
+      if (!Number.isInteger(messageId) || messageId <= 0) return notFound(reply);
+      const parsed = ChatInjectConfirmRequestSchema.safeParse(req.body);
+      if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
+      const res = chatService.confirmChatInject(req.server.db, req.user!.id, id, messageId, parsed.data.action);
+      if (!res.ok) return reply.code(errorStatus(res.code)).send({ error: res.code });
+      if (res.dispatch) {
+        wsHub.agentSend(res.dispatch.agentId, res.dispatch.frame);
+        if (res.taskMessage) {
+          // 任务线程留痕实时下行（详情时间线；同 question 消息推送形态）
+          wsHub.pushUser(res.taskMessage.userId, {
+            type: 'task.message',
+            task_id: res.taskMessage.taskPublicId,
+            message: res.taskMessage.row,
+          });
+        }
+      }
+      return { message: chatService.toChatMessageDTO(res.message) };
+    },
+  );
 
   /** 「从对话生成」：总结请求元回合（转写直入 prompt）；无对话内容 → 409 no_messages */
   app.post<{ Params: { id: string } }>('/api/chat/sessions/:id/summarize', { preHandler: pre }, async (req, reply) => {

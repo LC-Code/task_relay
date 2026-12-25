@@ -55,8 +55,8 @@ describe('hello.caps 能力声明（§5）', () => {
     expect(HelloSchema.safeParse({ ...helloBase, caps: 'upgrade' }).success).toBe(false);
   });
 
-  it('AGENT_CAPS = [upgrade]（已知能力枚举）', () => {
-    expect([...AGENT_CAPS]).toEqual(['upgrade']);
+  it('AGENT_CAPS = [upgrade, inject]（已知能力枚举；inject=T-δ 执行中指令注入）', () => {
+    expect([...AGENT_CAPS]).toEqual(['upgrade', 'inject']);
   });
 
   it('联合层面：hello 带 caps 通过；带未知多余键仍拒绝', () => {

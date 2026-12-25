@@ -287,6 +287,65 @@
   自身——重排队 interrupted 任务时把自己计成占用者导致伴随绑定被误清（新增 excludeTaskId：
   仅 requeue 排除自身，转化/DELETE 守卫的「他任务 interrupted 仍占用」语义不变，边界用例锁定）
 
+## 任务里程碑进度进伴随会话（T-γ）：assign 携 chat_id + chat_progress 帧 + 任务进度卡片（2026-12-25；T-75 交付）
+- [x] 背景：T-α/β 后会话成为任务全生命周期伴随频道，但执行期会话侧只见起止结果、过程黑盒。
+  定稿：任务线程向伴随会话回传进度——纯下行不占回合（不触发 chat_assign、不入 busy 判定）、
+  不影响转化校验；与对话消息按时间交织，web 渲染为区别于气泡的「任务进度卡片」
+- [x] shared：chat_progress 帧 {chat_id,task_id,content,milestone?}（不耦合 message_id）+
+  CHAT_MILESTONES=[started,complete,failed,cancelled] + CHAT_PROGRESS_MAX_LEN=300/
+  CHAT_PROGRESS_MAX_PER_TASK=30 + CHAT_MESSAGE_KINDS 扩 'task_progress' + ChatMessageSchema
+  milestone 字段 + markers CHAT_PROGRESS: <一句话> 标记行解析（围栏跳过/截断/去重/条数上限）
+- [x] hub：chat_messages 补 milestone 列（PRAGMA 迁移）；handleChatProgress 校验链（agent
+  归属+绑定一致+会话 active+非终态+配额）落 kind=task_progress 行经 chat.event 下行；固定事件
+  = started（runner 于 CLI 就绪即报）+ complete/failed/cancelled（hub 生命周期同点落库——
+  「先落库、会话后转 converted」构造保证，收尾摘要重进会话可见；僵尸 failed 处置同覆盖）；
+  assign 派发帧携 chat_id（未绑定省略）；assign prompt 绑定任务烘入【伴随会话进度】纪律块
+  （CHAT_PROGRESS_DISCIPLINE_BLOCK：探索完成/方案定稿/实现完成/测试通过等节点约定）
+- [x] agent：runner assign.chat_id → sendProgress（init 即报 started + 最终输出层逐条回传
+  标记行里程碑，先于 complete/question 帧）；answer 接续 run 经 taskChatIds 登记携带
+- [x] web：AgentChatPanel task_progress 纳入可见集合渲染窄条进度卡（里程碑徽章+一句话+伴随
+  任务链接 T-80 式寻址；chat.event 实时合并）+ CHAT_MILESTONE_LABELS/PROGRESS_ICONS
+- [x] 测试：chat-progress.test.ts（校验链/配额/纯下行不占 busy/固定事件时序/未绑定零行为/
+  纪律块烘入/派发帧 chat_id）+ runner chat_progress 回传 describe + web 进度卡渲染/实时/
+  不占 busy 用例；docs client-connection.md §1.8/§6 帧穷举 + CLAUDE.md 速记
+
+## 执行中用户指令注入（T-δ）：判定确认 + task_inject 新帧 + 回合边界同会话注入（2026-12-25；T-76 交付）
+- [x] 背景：T-α/β/γ 后会话为全生命周期伴随频道，遗留缺口=执行期用户消息只走独立聊天回合、
+  无法进执行中任务线程。定稿：执行期消息先经只读判定回合出意图分类卡片 → 人工点「注入/
+  忽略」确认（不自动分流）→ 确认后排至任务当前回合结束边界、经 stdin 写入任务正在执行的
+  同一 CLI 会话（温和生效不打断；打断由取消并回滚承接）
+- [x] shared：task_inject 帧（Hub→Agent {task_id,message_id,content}）+ task_inject_ack（Agent→
+  Hub queued/injected/dropped）+ CHAT_INJECT_STATES 六态生命周期（judging/confirm/queued/
+  injected/dropped/ignored）+ CHAT_INJECT_VERDICTS 意图三分类 + TASK_INJECT_PENDING_MAX=5 +
+  AGENT_CAPS 扩 'inject'（旧 agent 无此 cap → hub 前置 409 inject_unsupported 防永卡 queued）+
+  ChatInjectVerdictSchema/ChatMessageSchema inject_state+verdict + 确认请求 schema
+- [x] hub：执行期消息路由 postChatMessageForUser（活跃绑定任务在 → inject_state=judging 判定
+  回合，复用 chat_assign 通道派发独立新会话只读判定——不 resume、不回写会话 session_id）；
+  chat_reply 判定分支（verdict_json 三级容差解析，失败 unclear 仍交人工）/chat_fail → dropped；
+  confirmChatInject 守卫链（404 归属→invalid_state→task_not_active 竞态兜底→429 inject_cap
+  频控→inject_unsupported 能力）+ 置 queued + 任务线程留痕 comment（前缀【用户注入 · 来自
+  伴随会话】+ meta 寻址，task.message 实时下行）+ task_inject 派发（离线不拒——queued 为真值）；
+  handleTaskInjectAck 状态只前进不后退（经 chat.event 推属主徽章收敛）；dropQueuedInjects
+  终态守卫（complete/fail/cancel/僵尸 failed/强制升级取消全部覆盖）；hello 重连对账
+  queuedInjectFramesForAgent 重发（断线不丢指令）
+- [x] agent：inject-bridge.ts 注入桥（daemon 级按 task_id 存续跨 run：attach 冲刷/写入失败转
+  持有/幂等去重按 message_id/takePendingWrites 回合边界判定/endInput 收尾）+ handleTaskInjectFrame
+  帧入口（无活动任务 → ack dropped）+ buildSteerStream（sdk 后端 prompt 异步 iterable，每次
+  yield 一条开新回合）+ cli-executor steer 模式（--input-format=stream-json 双向 stdin：初始
+  prompt 以 NDJSON user 行写入不关 stdin、注入行写入即回合边界排队、EPIPE 容错、进程退出
+  卸载桥）+ runner 注入接线（steer 进 query options、result 边界 takePendingWrites>0 → 跳过
+  终态续消费、终局 endInput）+ cli.ts task_inject 帧路由/终态桥卸载/answer 接续复用桥
+- [x] web：判定卡片（意图分类徽章+判定依据+建议+注入/忽略按钮，warn 左缘区别进度卡）+
+  生命周期徽章行（judging/queued/injected/dropped/ignored 语义配色+说明文案）+
+  confirmChatInject 客户端方法（本地先行替换+chat.event 同帧冗余）+ 卡内错误行（429/409
+  人话文案）+ chatErrorText 注入错误码族 + ws 实时收敛用例
+- [x] 测试：chat-inject.test.ts（路由/判定回执/守卫链/留痕/ack/终态取消/对账清单）+
+  ws-integration T-δ describe（判定→确认→下发→留痕推送/断线对账重发幂等/终态守卫收敛）+
+  inject-bridge.test.ts（桥即写/持有/写入失败不回执/幂等/帧路由/steer iterable 挂起唤醒与
+  end 排空）+ cli-executor stream-json 双向 stdin E2E（假 CLI 逐行回声：argv/初始行/注入
+  第二回合/stdin 关闭后写入 false）+ runner 注入接线（ack injected/回合边界跳过终态/无
+  injector 零影响）+ web 判定卡片/注入/忽略/徽章族/错误/前向兼容用例；coverage 达标
+  （agent branches 75→78.74）；docs client-connection.md §1.8 T-δ 小节/§6 帧穷举 + CLAUDE.md 速记
 ## 里程碑验收
 - M1（P0-P1）：Hub 启动；主表/对账全分支/守卫/IDOR(body 引用)/审计/DST 测试全绿
 - M2（P2）：真机 Agent 跑通 SDK 任务（ASK 答复恢复/abort 取消/sandbox 硬门/洁净检查/降级切换）

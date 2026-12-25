@@ -5,22 +5,30 @@ import {
   CHAT_EXPIRE_S,
   CHAT_IMAGE_MAX_BYTES,
   CHAT_IMAGE_MAX_PER_MSG,
+  CHAT_INJECT_VERDICTS,
   CHAT_MESSAGE_CAP,
+  CHAT_PROGRESS_MAX_PER_TASK,
   CHAT_SESSION_CAP,
   CHAT_SESSION_LIST_LIMIT,
   CHAT_SESSION_PREVIEW_MAX,
   CHAT_SUMMARY_TRANSCRIPT_MESSAGES,
   CHAT_SUMMARY_TRANSCRIPT_MSG_MAX,
   CHAT_TIMEOUT_S,
+  TASK_INJECT_PENDING_MAX,
   TEXT_MAX,
+  isTerminal,
   type ChatImageAttachment,
+  type ChatInjectVerdict,
   type ChatMessageDTO,
+  type ChatMilestone,
   type ChatSessionDTO,
   type ChatSessionListItemDTO,
   type ChatSessionStatus,
   type ChatSessionTaskRef,
+  type TaskStatus,
 } from '@taskrelay/shared';
-import { getProject, getTask, getTaskByPublicId } from '../db/repositories.js';
+import { getProject, getTask, getTaskByPublicId, insertMessage } from '../db/repositories.js';
+import { parseCaps } from './upgrade-service.js';
 import type { ChatMessageRow, ChatSessionRow, ProjectRow, TaskRow, UploadRow } from '../db/types.js';
 
 /**
@@ -114,8 +122,33 @@ export function toChatMessageDTO(row: ChatMessageRow): ChatMessageDTO {
     status: row.status,
     error: row.error,
     attachments: parseChatAttachments(row.attachments_json),
+    milestone: (row.milestone as ChatMessageDTO['milestone']) ?? null,
+    inject_state: (row.inject_state as ChatMessageDTO['inject_state']) ?? null,
+    verdict: parseVerdictJson(row.verdict_json),
     created_at: row.created_at,
   };
+}
+
+/** verdict_json 防御性解析（损坏/形状不合 → null，不让历史读取失败；与 parseChatAttachments 同哲学） */
+export function parseVerdictJson(json: string | null): ChatInjectVerdict | null {
+  if (!json) return null;
+  try {
+    const parsed = JSON.parse(json) as Record<string, unknown>;
+    if (
+      typeof parsed.verdict === 'string' &&
+      (CHAT_INJECT_VERDICTS as readonly string[]).includes(parsed.verdict) &&
+      typeof parsed.reason === 'string'
+    ) {
+      return {
+        verdict: parsed.verdict as ChatInjectVerdict['verdict'],
+        reason: parsed.reason,
+        ...(typeof parsed.suggestion === 'string' ? { suggestion: parsed.suggestion } : {}),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export function getChatSessionRow(db: Database.Database, id: number, userId: number): ChatSessionRow | null {
@@ -448,8 +481,23 @@ export function resolveChatImageRefs(
   return { ok: true, attachments };
 }
 
+/** 会话当前活跃绑定任务（T-δ 注入路由/确认寻址）：最新一条 chat_session_id 指向本会话且
+ *  非终止态的任务行；无（未绑定/已终态）→ null。转化独占保证 ≤1 行 */
+export function activeBoundTaskOf(db: Database.Database, sessionId: number): TaskRow | null {
+  return (
+    (db
+      .prepare(
+        "SELECT * FROM tasks WHERE chat_session_id = ? AND status NOT IN ('done','failed','cancelled') ORDER BY id DESC LIMIT 1",
+      )
+      .get(sessionId) as TaskRow | undefined) ?? null
+  );
+}
+
 /** 用户消息：落 pending 行 → 组 prompt（首轮烘角色块；带图时烘【附带图片】说明）→ 返回派发意图。
- *  imageIds 可选（≤3，POST /api/uploads 预上传 id）：归属/大小校验见 resolveChatImageRefs */
+ *  imageIds 可选（≤3，POST /api/uploads 预上传 id）：归属/大小校验见 resolveChatImageRefs。
+ *  T-δ 注入路由：会话有活跃绑定任务（非终态）→ 消息改走判定回合（inject_state=judging）——
+ *  只读 chat-runner 输出意图分类判定，人工确认注入/忽略（不做自动意图分流）；判定 prompt
+ *  用独立新会话执行（不 resume 会话、判定成功也不回写 session_id——保会话对话上下文纯净） */
 export function postChatMessageForUser(
   db: Database.Database,
   userId: number,
@@ -469,12 +517,23 @@ export function postChatMessageForUser(
   // 项目必在（chat_sessions.project_id FK ON DELETE CASCADE：项目删除即级联删会话，无悬空路径）
   const project = getProject(db, session.project_id, userId);
   const attachmentsJson = refs.attachments.length > 0 ? JSON.stringify(refs.attachments) : null;
+  // T-δ：执行期（活跃绑定任务在）→ 判定回合（inject_state=judging；独立会话无 resume）
+  const boundTask = activeBoundTaskOf(db, session.id);
+  const injectFlow = boundTask !== null;
   const info = db
     .prepare(
-      "INSERT INTO chat_messages (chat_session_id, role, kind, content, status, attachments_json) VALUES (?, 'user', 'message', ?, 'pending', ?)",
+      "INSERT INTO chat_messages (chat_session_id, role, kind, content, status, attachments_json, inject_state) VALUES (?, 'user', 'message', ?, 'pending', ?, ?)",
     )
-    .run(session.id, content, attachmentsJson);
+    .run(session.id, content, attachmentsJson, injectFlow ? 'judging' : null);
   const row = db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(Number(info.lastInsertRowid)) as ChatMessageRow;
+  if (injectFlow) {
+    const prompt = buildInjectVerdictPrompt(boundTask!, content, refs.attachments);
+    return {
+      ok: true,
+      message: row,
+      dispatch: { agentId, frame: buildAssignFrame(session, row, prompt, project, undefined, refs.attachments) },
+    };
+  }
   const prompt = buildChatTurnPrompt(db, session, content, project, refs.attachments);
   return {
     ok: true,
@@ -652,7 +711,10 @@ function ownedPendingTurn(
 }
 
 /** chat_reply：常规回合 → 落 agent 消息 + 会话 session_id 接续；总结回合 → 解析产物落 summary_json（解析失败置 failed）。
- *  返回落库消息行（gateway 据此推 chat.event）：成功=summary/agent 新行；解析失败=failed 请求行 */
+ *  T-δ 判定回合（turn.inject_state=judging）→ 解析意图判定：status=replied + inject_state=confirm
+ *  + verdict_json（解析失败兜底 unclear——仍交人工确认）；不落 agent 行、不回写 session.session_id
+ *  （判定在独立会话执行）。返回落库消息行（gateway 据此推 chat.event）：成功=summary/agent 新行
+ *  /判定更新的用户行；解析失败=failed 请求行 */
 export function handleChatReply(
   db: Database.Database,
   frame: { chat_id: number; message_id: number; session_id: string; result: string },
@@ -662,6 +724,16 @@ export function handleChatReply(
   const owned = ownedPendingTurn(db, frame.chat_id, frame.message_id, agentUserId, agentProjectId);
   if (!owned.ok) return { ok: false, code: owned.code };
   const { session, turn } = owned;
+  if (turn.inject_state === 'judging') {
+    const verdict = parseInjectVerdict(frame.result);
+    db.prepare("UPDATE chat_messages SET status = 'replied', inject_state = 'confirm', verdict_json = ? WHERE id = ?").run(
+      JSON.stringify(verdict),
+      turn.id,
+    );
+    db.prepare("UPDATE chat_sessions SET updated_at = datetime('now') WHERE id = ?").run(session.id);
+    const message = db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(turn.id) as ChatMessageRow;
+    return { ok: true, message };
+  }
   if (turn.kind === 'summarize_request') {
     const summary = parseSummaryJson(frame.result);
     let settledId = 0;
@@ -704,6 +776,7 @@ export function handleChatReply(
 
 /** chat_fail：pending 回合置 failed（error=reason[:detail]）；常规回合 executor_error 清空 session_id
  *  （resume 失败自愈启发式：死会话不再卡死后续轮次；总结回合不依赖 resume 无需清理）。
+ *  T-δ 判定回合（inject_state=judging）失败 → 注入流程随回合终止（dropped；重发消息重启判定）。
  *  返回 failed 回合行（gateway 据此推 chat.event） */
 export function handleChatFail(
   db: Database.Database,
@@ -717,11 +790,77 @@ export function handleChatFail(
   const error = frame.detail ? `${frame.reason}: ${frame.detail}` : frame.reason;
   db.transaction(() => {
     db.prepare("UPDATE chat_messages SET status = 'failed', error = ? WHERE id = ?").run(error, turn.id);
-    if (frame.reason === 'executor_error' && turn.kind === 'message') {
+    if (turn.inject_state === 'judging') {
+      db.prepare("UPDATE chat_messages SET inject_state = 'dropped' WHERE id = ?").run(turn.id);
+    }
+    if (frame.reason === 'executor_error' && turn.kind === 'message' && turn.inject_state !== 'judging') {
       db.prepare('UPDATE chat_sessions SET session_id = NULL, updated_at = datetime(\'now\') WHERE id = ?').run(session.id);
     }
   })();
   const message = db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(turn.id) as ChatMessageRow;
+  return { ok: true, message };
+}
+
+/* ---------- 任务进度进伴随会话（T-γ：chat_progress 帧 → task_progress 消息） ---------- */
+
+/**
+ * 落一条任务进度消息（hub 固定事件用：started/complete/failed/cancelled 终态收尾模板）。
+ * 纯下行：kind=task_progress + role=system + status=replied（不占回合、不入 hasActivePendingTurn /
+ * chatTurnGuard 的 pending 判定）；配额不在此检查（hub 固定事件为状态机驱动，无滥用向量；
+ * agent 上报配额在 handleChatProgress）。会话非 active（已归档/弃置）→ 跳过返回 null。
+ * 返回落库行（gateway/routes 据此推 chat.event），未绑定会话 → null。
+ */
+export function recordTaskProgress(
+  db: Database.Database,
+  task: { public_id: string; user_id: number; chat_session_id: number | null },
+  milestone: ChatMilestone,
+  content: string,
+): ChatMessageRow | null {
+  if (task.chat_session_id === null) return null;
+  const session = db
+    .prepare('SELECT id, user_id, status FROM chat_sessions WHERE id = ?')
+    .get(task.chat_session_id) as { id: number; user_id: number; status: string } | undefined;
+  if (!session || session.user_id !== task.user_id || session.status !== 'active') return null;
+  const info = db
+    .prepare("INSERT INTO chat_messages (chat_session_id, role, kind, content, status, milestone) VALUES (?, 'system', 'task_progress', ?, 'replied', ?)")
+    .run(session.id, content, milestone);
+  db.prepare("UPDATE chat_sessions SET updated_at = datetime('now') WHERE id = ?").run(session.id);
+  return db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(Number(info.lastInsertRowid)) as ChatMessageRow;
+}
+
+/**
+ * chat_progress 帧（Agent→Hub 里程碑回传；gateway 调用后据返回消息推 chat.event）：
+ * 校验链——任务归属本 agent（not_found=404 语义）→ 任务↔会话绑定一致（binding_mismatch：
+ * 未绑定该会话/会话非 active/会话属主不符——绑定期任务进度只进伴随频道）→ 任务非终态
+ * （terminal_state：终态收尾消息由 hub 生命周期写入，agent 帧迟到即弃）→ 配额
+ * （progress_cap：agent 上报兜底上限，超出丢弃）。通过 → 落 kind=task_progress 行并返回。
+ */
+export function handleChatProgress(
+  db: Database.Database,
+  frame: { chat_id: number; task_id: string; content: string; milestone?: string },
+  agentUserId: number,
+  agentProjectId: number,
+  agentId: number,
+): ChatServiceResult<{ message: ChatMessageRow }> {
+  const task = getTaskByPublicId(db, frame.task_id);
+  if (!task || task.user_id !== agentUserId || task.project_id !== agentProjectId || task.agent_id !== agentId) {
+    return { ok: false, code: 'not_found' };
+  }
+  if (isTerminal(task.status as TaskStatus)) return { ok: false, code: 'terminal_state' };
+  if (task.chat_session_id === null || task.chat_session_id !== frame.chat_id) return { ok: false, code: 'binding_mismatch' };
+  const session = db
+    .prepare('SELECT id, user_id, status FROM chat_sessions WHERE id = ?')
+    .get(frame.chat_id) as { id: number; user_id: number; status: string } | undefined;
+  if (!session || session.user_id !== agentUserId || session.status !== 'active') return { ok: false, code: 'binding_mismatch' };
+  const counted = (db
+    .prepare("SELECT COUNT(*) AS n FROM chat_messages WHERE chat_session_id = ? AND kind = 'task_progress'")
+    .get(session.id) as { n: number }).n;
+  if (counted >= CHAT_PROGRESS_MAX_PER_TASK) return { ok: false, code: 'progress_cap' };
+  const info = db
+    .prepare("INSERT INTO chat_messages (chat_session_id, role, kind, content, status, milestone) VALUES (?, 'system', 'task_progress', ?, 'replied', ?)")
+    .run(session.id, frame.content, frame.milestone ?? null);
+  db.prepare("UPDATE chat_sessions SET updated_at = datetime('now') WHERE id = ?").run(session.id);
+  const message = db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(Number(info.lastInsertRowid)) as ChatMessageRow;
   return { ok: true, message };
 }
 
@@ -752,4 +891,215 @@ export function buildChatContextBlock(db: Database.Database, chatSessionId: numb
     }
   }
   return parts.join('\n');
+}
+/* ---------- 执行中用户指令注入（T-δ：判定回合 → 人工确认 → task_inject 帧 → 回合边界注入） ---------- */
+
+/** 判定产物 JSON 解析容差上限（unclear 兜底 reason 摘录） */
+const VERDICT_FALLBACK_REASON_MAX = 200;
+/** 判定回合产物字段截断（判定 prompt 指令值；防御性截断不信模型输出） */
+const VERDICT_FIELD_MAX = 500;
+
+/** 判定回合 prompt（独立新会话执行，不 resume 会话）：任务上下文（编号/标题/描述摘录）+ 用户消息
+ *  + 严格 JSON 输出指令。意图三分类供人工确认参考（不做自动分流）：task_instruction=任务相关
+ *  指令（补充需求/修正，建议注入）；task_question=任务相关提问（在会话内回答即可，建议忽略）；
+ *  irrelevant=与任务无关（建议忽略）。 */
+export function buildInjectVerdictPrompt(
+  task: TaskRow,
+  content: string,
+  attachments: readonly ChatImageAttachment[] = [],
+): string {
+  const lines = [
+    '【执行中指令判定 · 平台自动追加】',
+    `用户正在通过需求沟通会话向你发消息，但会话绑定的任务正在执行中（任务 ${task.public_id}「${task.title}」，状态 ${task.status}）。`,
+    '你的职责：只读判定这条用户消息与该任务的关系，输出意图分类判定，供用户确认是否注入正在执行的任务线程。',
+    '要求：',
+    '1. 可以只读查看项目代码辅助判断（Read/Grep/Glob），但不要修改任何文件、不要执行 git 操作、不要输出平台标记行；',
+    '2. 只输出一个 JSON 对象（不要代码围栏、不要任何多余文字）：{"verdict": "<task_instruction|task_question|irrelevant>", "reason": "<一句话判定依据>", "suggestion": "<给用户的一句建议>"}；',
+    '3. 分类语义：task_instruction=任务相关指令（补充需求/修正方向，值得注入任务线程）；task_question=任务相关提问（在会话内回答即可，无需注入）；irrelevant=与当前任务无关；',
+    '4. 用简体中文；reason/suggestion 各 ≤200 字。',
+    '',
+    '【任务上下文】',
+    `- 编号：${task.public_id}`,
+    `- 标题：${task.title}`,
+  ];
+  const desc = task.description?.trim();
+  if (desc) lines.push(`- 描述摘录：${desc.slice(0, SOURCE_CONTEXT_FIELD_MAX)}`);
+  if (attachments.length > 0) {
+    lines.push(`- 本条消息附带 ${attachments.length} 张图片（已下载到本地路径，见 prompt 开头【参考图片】块）：注入仅传递文本，图片保留在会话内——判定时请 Read 查看后说明图片与任务的关系`);
+  }
+  lines.push('', '【用户消息】', content);
+  return lines.join('\n');
+}
+
+/** 判定产物解析：纯 JSON → ```json 围栏 → 首个花括号段三级兜底（同 parseSummaryJson 哲学）；
+ *  形状不合/verdict 非法 → {verdict:'unclear'}（reason 摘录原文）——不自动分流，仍出确认按钮交人工 */
+export function parseInjectVerdict(text: string): ChatInjectVerdict {
+  const candidates: string[] = [text.trim()];
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(text);
+  if (fenced?.[1]) candidates.push(fenced[1].trim());
+  const braceStart = text.indexOf('{');
+  const braceEnd = text.lastIndexOf('}');
+  if (braceStart >= 0 && braceEnd > braceStart) candidates.push(text.slice(braceStart, braceEnd + 1));
+  for (const cand of candidates) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(cand);
+    } catch {
+      continue;
+    }
+    if (typeof parsed !== 'object' || parsed === null) continue;
+    const obj = parsed as Record<string, unknown>;
+    if (typeof obj.verdict !== 'string' || !(CHAT_INJECT_VERDICTS as readonly string[]).includes(obj.verdict)) continue;
+    const reason = typeof obj.reason === 'string' ? obj.reason : '';
+    const suggestion = typeof obj.suggestion === 'string' ? obj.suggestion : undefined;
+    return {
+      verdict: obj.verdict as ChatInjectVerdict['verdict'],
+      reason: reason.slice(0, VERDICT_FIELD_MAX) || '（判定依据为空）',
+      ...(suggestion ? { suggestion: suggestion.slice(0, VERDICT_FIELD_MAX) } : {}),
+    };
+  }
+  return { verdict: 'unclear', reason: text.trim().slice(0, VERDICT_FALLBACK_REASON_MAX) || '（判定回合未产出可解析内容）' };
+}
+
+/** 任务线程留痕内容前缀（T-δ 审计：详情时间线可辨识注入来源） */
+export const TASK_INJECT_MESSAGE_PREFIX = '【用户注入 · 来自伴随会话】';
+
+/** 注入确认结果：inject=queued + task_inject 派发意图 + 任务线程留痕行（路由层发帧/推 task.message）；
+ *  ignore=直接置 ignored（消息仅留会话） */
+export type ConfirmInjectResult = ChatServiceResult<{
+  message: ChatMessageRow;
+  dispatch?: { agentId: number; frame: Record<string, unknown> };
+  taskMessage?: { taskPublicId: string; userId: number; row: Record<string, unknown> };
+}>;
+
+/**
+ * 注入/忽略确认（POST /api/chat/sessions/:id/messages/:messageId/inject）。
+ * 守卫链：会话/消息归属（404 语义）→ 消息处于 confirm 态（invalid_state：未判定/已确认/已失败）
+ * → inject 分支：活跃绑定任务在（task_not_active：任务已终态——queued 理应由终态钩子置 dropped，
+ * 此为竞态兜底）→ pending 频控（inject_cap：queued ≥ TASK_INJECT_PENDING_MAX 拒绝）
+ * → 执行 agent 能力（inject_unsupported：无 'inject' cap 的旧 agent 不识别帧，前置拒绝防永卡 queued）。
+ * 通过（inject）：置 queued + 任务线程落留痕 comment 行（author=user，meta.injected）+ 返回
+ * task_inject 派发意图（agent 离线不拒——queued 为持久真值，hello 重连对账重发）。
+ */
+export function confirmChatInject(
+  db: Database.Database,
+  userId: number,
+  sessionId: number,
+  messageId: number,
+  action: 'inject' | 'ignore',
+): ConfirmInjectResult {
+  const session = getChatSessionRow(db, sessionId, userId);
+  if (!session) return { ok: false, code: 'not_found' };
+  const msg = db
+    .prepare('SELECT * FROM chat_messages WHERE id = ? AND chat_session_id = ?')
+    .get(messageId, session.id) as ChatMessageRow | undefined;
+  if (!msg || msg.role !== 'user') return { ok: false, code: 'not_found' };
+  if (msg.inject_state !== 'confirm') return { ok: false, code: 'invalid_state' };
+  if (action === 'ignore') {
+    db.prepare("UPDATE chat_messages SET inject_state = 'ignored' WHERE id = ?").run(msg.id);
+    db.prepare("UPDATE chat_sessions SET updated_at = datetime('now') WHERE id = ?").run(session.id);
+    return { ok: true, message: db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(msg.id) as ChatMessageRow };
+  }
+  const task = activeBoundTaskOf(db, session.id);
+  if (!task) return { ok: false, code: 'task_not_active' };
+  const queued = (db
+    .prepare("SELECT COUNT(*) AS n FROM chat_messages WHERE chat_session_id = ? AND inject_state = 'queued'")
+    .get(session.id) as { n: number }).n;
+  if (queued >= TASK_INJECT_PENDING_MAX) return { ok: false, code: 'inject_cap' };
+  if (task.agent_id === null) return { ok: false, code: 'inject_unsupported' };
+  const agent = db.prepare('SELECT caps_json FROM agents WHERE id = ?').get(task.agent_id) as { caps_json: string | null } | undefined;
+  if (!agent || !parseCaps(agent.caps_json).includes('inject')) return { ok: false, code: 'inject_unsupported' };
+  let taskMessageRow: Record<string, unknown> | undefined;
+  db.transaction(() => {
+    db.prepare("UPDATE chat_messages SET inject_state = 'queued' WHERE id = ?").run(msg.id);
+    db.prepare("UPDATE chat_sessions SET updated_at = datetime('now') WHERE id = ?").run(session.id);
+    // 任务线程留痕（审计）：author=user 的 comment；前缀标识注入来源，meta 携带会话/消息寻址
+    taskMessageRow = insertMessage(db, {
+      task_id: task.id,
+      author_type: 'user',
+      author_id: userId,
+      kind: 'comment',
+      content: `${TASK_INJECT_MESSAGE_PREFIX}\n${msg.content}`,
+      options: null,
+      meta: { injected: true, chat_session_id: session.id, chat_message_id: msg.id },
+    }) as unknown as Record<string, unknown>;
+  })();
+  return {
+    ok: true,
+    message: db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(msg.id) as ChatMessageRow,
+    dispatch: {
+      agentId: task.agent_id,
+      frame: { type: 'task_inject', task_id: task.public_id, message_id: msg.id, content: msg.content },
+    },
+    taskMessage:
+      taskMessageRow !== undefined ? { taskPublicId: task.public_id, userId: task.user_id, row: taskMessageRow } : undefined,
+  };
+}
+
+/**
+ * task_inject_ack（Agent→Hub 注入状态回执；gateway 调用后据返回消息推 chat.event）：
+ * 校验链——任务归属本 agent（not_found）→ 消息行属于该任务绑定会话（not_found）。
+ * 状态迁移只前进不后退：injected：queued→injected（幂等：已 injected 原样返回）；dropped：
+ * queued→dropped（reason 存 verdict_json.side_note 不动——状态列即语义，UI 出通用文案）；
+ * queued：无迁移（等待写入，行原样返回不推帧）。
+ */
+export function handleTaskInjectAck(
+  db: Database.Database,
+  frame: { task_id: string; message_id: number; state: string; reason?: string },
+  agentUserId: number,
+  agentProjectId: number,
+  agentId: number,
+): ChatServiceResult<{ message: ChatMessageRow }> {
+  const task = getTaskByPublicId(db, frame.task_id);
+  if (!task || task.user_id !== agentUserId || task.project_id !== agentProjectId || task.agent_id !== agentId) {
+    return { ok: false, code: 'not_found' };
+  }
+  const msg = db
+    .prepare('SELECT * FROM chat_messages WHERE id = ? AND chat_session_id = ?')
+    .get(frame.message_id, task.chat_session_id) as ChatMessageRow | undefined;
+  if (!msg) return { ok: false, code: 'not_found' };
+  if (frame.state === 'injected' && msg.inject_state === 'queued') {
+    db.prepare("UPDATE chat_messages SET inject_state = 'injected' WHERE id = ?").run(msg.id);
+    db.prepare("UPDATE chat_sessions SET updated_at = datetime('now') WHERE id = ?").run(msg.chat_session_id);
+    return { ok: true, message: db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(msg.id) as ChatMessageRow };
+  }
+  if (frame.state === 'dropped' && msg.inject_state === 'queued') {
+    db.prepare("UPDATE chat_messages SET inject_state = 'dropped' WHERE id = ?").run(msg.id);
+    return { ok: true, message: db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(msg.id) as ChatMessageRow };
+  }
+  // queued 回执 / 重复 / 迟到（状态已推进）→ 无迁移；返回行供 gateway 判定是否推帧
+  return { ok: true, message: msg };
+}
+
+/**
+ * 任务终态取消 pending 注入（handleComplete/handleFail/cancelTask/僵尸 failed 收尾调用）：
+ * 会话全部 queued 行 → dropped（未送达的注入随任务结束作废）。返回被取消的行（调用方推
+ * chat.event 让会话侧「待注入」徽章即时收敛；空数组=无 pending）。
+ */
+export function dropQueuedInjects(db: Database.Database, chatSessionId: number | null): ChatMessageRow[] {
+  if (chatSessionId === null) return [];
+  const ids = (
+    db.prepare("SELECT id FROM chat_messages WHERE chat_session_id = ? AND inject_state = 'queued'").all(chatSessionId) as Array<{ id: number }>
+  ).map((r) => r.id);
+  if (ids.length === 0) return [];
+  db.prepare("UPDATE chat_messages SET inject_state = 'dropped' WHERE chat_session_id = ? AND inject_state = 'queued'").run(chatSessionId);
+  // 返回更新后（dropped）的行：调用方直接推 chat.event，载荷须已是终值
+  const marks = ids.map(() => '?').join(',');
+  return db.prepare(`SELECT * FROM chat_messages WHERE id IN (${marks}) ORDER BY id ASC`).all(...ids) as ChatMessageRow[];
+}
+
+/**
+ * 断线对账重发清单（agent hello 重连时）：该 agent 名下任务的全部 queued 注入 → task_inject 帧
+ * （agent 按 message_id 幂等去重——已写入项直接重报 ack injected，未写入项经桥持有续传）。
+ */
+export function queuedInjectFramesForAgent(db: Database.Database, agentId: number): Array<Record<string, unknown>> {
+  return db
+    .prepare(
+      `SELECT t.public_id, m.id AS message_id, m.content FROM chat_messages m
+       JOIN tasks t ON t.chat_session_id = m.chat_session_id
+       WHERE t.agent_id = ? AND m.inject_state = 'queued'
+       ORDER BY m.id ASC LIMIT 100`,
+    )
+    .all(agentId)
+    .map((r) => ({ type: 'task_inject', task_id: (r as { public_id: string }).public_id, message_id: (r as { message_id: number }).message_id, content: (r as { content: string }).content }));
 }

@@ -3,6 +3,7 @@ import websocket from '@fastify/websocket';
 import type { WebSocket } from 'ws';
 import type Database from 'better-sqlite3';
 import { AGENT_UP_FRAME, CLOSE_CODES, HelloSchema, PERMISSION_MODES, type TaskStatus } from '@taskrelay/shared';
+import type { ChatMessageRow } from '../db/types.js';
 import {
   appendTaskEvent,
   getAgentById,
@@ -141,6 +142,18 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
   const pushTaskStatus = (publicId: string, status: TaskStatus): void => {
     const row = taskRef(publicId);
     if (row) wsHub.pushUser(row.user_id, { type: 'task.status', task_id: publicId, status });
+  };
+
+  /** T-δ 终态取消的 pending 注入 → 会话属主实时下行（待注入徽章 → 已丢弃）；
+   *  owner = 任务属主（注入行必属任务绑定会话，会话与任务同属主） */
+  const pushDroppedInjects = (userId: number, rows: ChatMessageRow[]): void => {
+    for (const m of rows) {
+      wsHub.pushUser(userId, {
+        type: 'chat.event',
+        session_id: m.chat_session_id,
+        message: chatService.toChatMessageDTO(m),
+      });
+    }
   };
 
   const dispatchForAgent = (agentId: number): void => {
@@ -335,6 +348,10 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
           app.log.debug({ agentId: agent.id }, `upgrade check: ${upgradeDecision.reason}`);
         }
         dispatchForAgent(agentId);
+        // T-δ 断线对账：重发该 agent 名下全部 queued 注入（task_inject 下行无 hub 侧缓冲——
+        // DB 即真值，hello 重连即重投；agent 按 message_id 幂等去重：已写入重报 injected、
+        // 未写入经桥持有/续传，断线不丢指令）
+        for (const frame of chatService.queuedInjectFramesForAgent(db, agentId)) send(conn, frame);
         return;
       }
       case 'ping':
@@ -354,6 +371,17 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
             db.prepare('UPDATE tasks SET permission_mode = ? WHERE id = ?').run(frame.permission_mode, (taskRef(taskId) as { id: number }).id);
           }
           pushTaskStatus(taskId, 'running');
+          // T-γ 固定事件（started，runner 侧）：绑定会话任务的开始进度消息 → 会话属主实时下行
+          if (res.progress) {
+            const row0 = taskRef(taskId);
+            if (row0) {
+              wsHub.pushUser(row0.user_id, {
+                type: 'chat.event',
+                session_id: res.progress.chat_session_id,
+                message: chatService.toChatMessageDTO(res.progress),
+              });
+            }
+          }
         }
         return;
       }
@@ -404,6 +432,16 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
         const row = taskRef(taskId);
         if (res.ok) db.prepare('UPDATE agents SET done_count = done_count + 1 WHERE id = ?').run(agentId);
         if (row) wsHub.pushUser(row.user_id, { type: 'task.status', task_id: taskId, status: row.status as TaskStatus });
+        // T-γ 固定事件（complete）：收尾进度消息（服务层已保证先落库、会话后转 converted）→ 属主下行
+        if (res.ok && res.progress && row) {
+          wsHub.pushUser(row.user_id, {
+            type: 'chat.event',
+            session_id: res.progress.chat_session_id,
+            message: chatService.toChatMessageDTO(res.progress),
+          });
+        }
+        // T-δ 终态取消 pending 注入 → 下行（待注入徽章收敛为已丢弃）
+        if (res.ok && row) pushDroppedInjects(row.user_id, res.droppedInjects);
         if (!res.ok && res.code === 'terminal_state') {
           send(conn, { type: 'reconcile_reject', task_id: taskId, reason: 'terminal_state' });
         }
@@ -426,6 +464,16 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
           return;
         }
         if (failRes.ok) pushTaskStatus(taskId, 'failed'); // done_count 仅计完成数（fail/cancelled 不计）
+        // T-γ 固定事件（failed）：出错收尾进度消息（服务层先落库、会话后转 converted）→ 属主下行
+        if (failRes.ok && failRes.progress && rowF) {
+          wsHub.pushUser(rowF.user_id, {
+            type: 'chat.event',
+            session_id: failRes.progress.chat_session_id,
+            message: chatService.toChatMessageDTO(failRes.progress),
+          });
+        }
+        // T-δ 终态取消 pending 注入 → 下行（同 complete）
+        if (failRes.ok && rowF) pushDroppedInjects(rowF.user_id, failRes.droppedInjects);
         // 终态让槽即再派发（同 complete）
         dispatchForAgent(agentId);
         return;
@@ -510,6 +558,40 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
         });
         return;
       }
+      /* ---------- 任务进度回传（T-γ）：chat_progress = Agent 里程碑一句话 → 落库 task_progress 消息
+         → 会话属主实时下行（REST 轮询兜底不变）。纯下行：不触发 chat_assign 回合、不占会话 busy；
+         校验/配额在服务层（归属/绑定/非终态/progress_cap）——拒绝帧仅日志不回执（best-effort 通道） ---------- */
+      case 'chat_progress': {
+        const res = chatService.handleChatProgress(db, frame as never, agent.user_id, agent.project_id, agentId);
+        if (!res.ok) {
+          // progress_cap=正常降级（超出兜底上限丢弃）；其余=归属/绑定/终态不符（迟到或越权帧）
+          if (res.code === 'progress_cap') app.log.info({ frame }, 'chat_progress dropped (progress cap)');
+          else app.log.warn({ frame }, 'chat_progress rejected');
+          return;
+        }
+        wsHub.pushUser(agent.user_id, {
+          type: 'chat.event',
+          session_id: Number(frame.chat_id),
+          message: chatService.toChatMessageDTO(res.message),
+        });
+        return;
+      }
+      /* ---------- 注入状态回执（T-δ）：task_inject_ack = Agent 写入 stdin/持有/丢弃回执。
+         * 状态迁移在服务层（只前进不后退；queued 回执无迁移）；归属校验在服务层（任务归属
+         * agent + 消息属绑定会话）。行经 chat.event 推会话属主——徽章即时收敛（待注入→已注入/已丢弃） ---------- */
+      case 'task_inject_ack': {
+        const res = chatService.handleTaskInjectAck(db, frame as never, agent.user_id, agent.project_id, agentId);
+        if (!res.ok) {
+          app.log.warn({ frame }, 'task_inject_ack rejected');
+          return;
+        }
+        wsHub.pushUser(agent.user_id, {
+          type: 'chat.event',
+          session_id: res.message.chat_session_id,
+          message: chatService.toChatMessageDTO(res.message),
+        });
+        return;
+      }
       /* ---------- 升级通道回传帧（§6；帧经本 agent 已鉴权连接送达，身份即归属。
        * 状态机 last-writer-wins：hello 对账（报 latest 清状态）为最终校准，乱序/重放安全） ---------- */
       case 'upgrade_accepted':
@@ -554,6 +636,17 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
     db.prepare('UPDATE tasks SET error = ? WHERE id = ?').run(err, row.id);
     // 会话伴随收尾（T-β）：绑定会话 → converted（同 handleFail——僵尸失败同为终态落点）
     const bound = db.prepare('SELECT chat_session_id FROM tasks WHERE id = ?').get(row.id) as { chat_session_id: number | null };
+    // T-γ 固定事件（failed，runner 缺位场景 hub 兜底）：僵尸失败收尾先落库、后转 converted（重进会话可见）
+    const zombieProgress = chatService.recordTaskProgress(db, { ...row, chat_session_id: bound.chat_session_id }, 'failed', `任务失败：${err}`);
+    if (zombieProgress) {
+      wsHub.pushUser(row.user_id, {
+        type: 'chat.event',
+        session_id: zombieProgress.chat_session_id,
+        message: chatService.toChatMessageDTO(zombieProgress),
+      });
+    }
+    // T-δ 终态取消 pending 注入（僵尸失败同为终态落点）
+    pushDroppedInjects(row.user_id, chatService.dropQueuedInjects(db, bound.chat_session_id));
     chatService.convertChatSession(db, bound.chat_session_id);
     createTaskNotification(db, { user_id: row.user_id, task_id: row.id, type: 'task_failed', detail: err });
     insertAuditLog(db, { actor_id: null, actor_type: 'system', action: 'task_zombie_fail', target: row.public_id, ip: null });

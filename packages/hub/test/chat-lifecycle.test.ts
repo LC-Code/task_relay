@@ -156,13 +156,13 @@ describe('服务层：任务终态 → 会话 converted（伴随频道归档）'
     const sDone = mkSessionRow();
     const tDone = mkBoundTask(sDone, '完成任务');
     toRunning(tDone);
-    expect(handleComplete(hub.db, taskRow(tDone).public_id as string, { session_id: 'cli', result: '完成' })).toEqual({ ok: true });
+    expect(handleComplete(hub.db, taskRow(tDone).public_id as string, { session_id: 'cli', result: '完成' })).toMatchObject({ ok: true });
     expect(sessStatus(sDone)).toBe('converted');
 
     const sFail = mkSessionRow();
     const tFail = mkBoundTask(sFail, '失败任务');
     toRunning(tFail);
-    expect(handleFail(hub.db, taskRow(tFail).public_id as string, 'timeout')).toEqual({ ok: true });
+    expect(handleFail(hub.db, taskRow(tFail).public_id as string, 'timeout')).toMatchObject({ ok: true });
     expect(sessStatus(sFail)).toBe('converted');
 
     // closed 不复活：人工弃置优先（终态转化只经 active 行）
@@ -170,7 +170,7 @@ describe('服务层：任务终态 → 会话 converted（伴随频道归档）'
     hub.db.prepare("UPDATE chat_sessions SET status = 'closed' WHERE id = ?").run(sClosed);
     const tClosed = mkBoundTask(sClosed, '弃置会话任务');
     toRunning(tClosed);
-    expect(handleComplete(hub.db, taskRow(tClosed).public_id as string, { session_id: 'cli', result: '完成' })).toEqual({ ok: true });
+    expect(handleComplete(hub.db, taskRow(tClosed).public_id as string, { session_id: 'cli', result: '完成' })).toMatchObject({ ok: true });
     expect(sessStatus(sClosed)).toBe('closed');
   });
 
@@ -182,7 +182,7 @@ describe('服务层：任务终态 → 会话 converted（伴随频道归档）'
       followup_of: null, parent_source: null,
     });
     toRunning(t.id);
-    expect(handleComplete(hub.db, t.public_id, { session_id: 'cli', result: 'r' })).toEqual({ ok: true });
+    expect(handleComplete(hub.db, t.public_id, { session_id: 'cli', result: 'r' })).toMatchObject({ ok: true });
     expect(sessStatus(sid)).toBe('active');
   });
 });
@@ -192,7 +192,7 @@ describe('服务层：cancel → 软解绑回 active', () => {
     const sid = mkSessionRow();
     const t = mkBoundTask(sid, '取消任务');
     toRunning(t);
-    expect(cancelTask(hub.db, taskRow(t).public_id as string, idA)).toEqual({
+    expect(cancelTask(hub.db, taskRow(t).public_id as string, idA)).toMatchObject({
       ok: true,
       wasRunning: true,
       agent_id: null,
@@ -206,7 +206,7 @@ describe('服务层：cancel → 软解绑回 active', () => {
     const t = mkBoundTask(sid, '防御取消');
     toRunning(t);
     hub.db.prepare("UPDATE chat_sessions SET status = 'converted' WHERE id = ?").run(sid);
-    expect(cancelTask(hub.db, taskRow(t).public_id as string, idA)).toEqual({ ok: true, wasRunning: true, agent_id: null });
+    expect(cancelTask(hub.db, taskRow(t).public_id as string, idA)).toMatchObject({ ok: true, wasRunning: true, agent_id: null });
     expect(sessStatus(sid)).toBe('active');
   });
 });
@@ -312,7 +312,7 @@ describe('REST：DELETE 结束守卫（绑定期禁用人工结束）', () => {
     const sidC = mkSessionRow();
     const tc = mkBoundTask(sidC, '归档守卫任务');
     toRunning(tc);
-    expect(handleComplete(hub.db, taskRow(tc).public_id as string, { session_id: 'cli', result: 'r' })).toEqual({ ok: true });
+    expect(handleComplete(hub.db, taskRow(tc).public_id as string, { session_id: 'cli', result: 'r' })).toMatchObject({ ok: true });
     expect(sessStatus(sidC)).toBe('converted');
     const conv = await app.inject({ method: 'DELETE', url: `/api/chat/sessions/${sidC}`, headers: auth(tokA) });
     expect(conv.statusCode).toBe(409);
@@ -326,7 +326,7 @@ describe('REST：会话列表 converted 过滤（归档态可检索）', () => {
     const sidConv = mkSessionRow();
     const t = mkBoundTask(sidConv, '归档过滤任务');
     toRunning(t);
-    expect(handleComplete(hub.db, taskRow(t).public_id as string, { session_id: 'cli', result: 'r' })).toEqual({ ok: true });
+    expect(handleComplete(hub.db, taskRow(t).public_id as string, { session_id: 'cli', result: 'r' })).toMatchObject({ ok: true });
     expect(sessStatus(sidConv)).toBe('converted');
 
     const conv = await app.inject({ method: 'GET', url: '/api/chat/sessions?status=converted', headers: auth(tokA) });

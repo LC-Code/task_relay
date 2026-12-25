@@ -518,3 +518,243 @@ describe('chat.event 聊天实时推送', () => {
     agentWs.close();
   });
 });
+
+/* ---------- chat_progress 任务进度（T-γ：里程碑帧 → 落库 → 会话属主实时下行） ---------- */
+
+describe('chat_progress 任务进度推送', () => {
+  const openUserWs = async (jwt: string): Promise<WSClient> => {
+    const ticket = (await app.inject({ method: 'POST', url: '/api/ws/ticket', headers: { authorization: `Bearer ${jwt}` } })).json().ticket as string;
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/api/ws?ticket=${ticket}`);
+    await new Promise((r) => ws.once('open', r));
+    return ws;
+  };
+
+  /** 建会话 + 建任务绑定会话并派发到 agent（assigned：started 帧驱动转 running） */
+  const runningBoundTask = (userId: number, projectId: number, agentId: number, title: string) => {
+    const created = chatService.createChatSessionForUser(db, userId, projectId);
+    if (!created.ok) throw new Error('session create failed');
+    const t = mkTask(userId, projectId, title);
+    db.prepare('UPDATE tasks SET chat_session_id = ? WHERE id = ?').run(created.session.id, t.id);
+    db.prepare('UPDATE tasks SET agent_id = ? WHERE id = ?').run(agentId, t.id);
+    // 停在 assigned：started 帧触发 assigned→running + hub 落「开始执行」进度（完整生命周期由帧驱动）
+    updateTaskStatus(db, t.id, userId, ['pending'], 'assigned');
+    return { session: created.session, task: t };
+  };
+
+  it('chat_progress 里程碑帧 → 落库 kind=task_progress + 属主收 chat.event；不占会话 busy', async () => {
+    const { userId, jwt } = await seedUser('chat-progress-a@b.co');
+    const { p, agent, token } = stack(userId);
+
+    const userWs = await openUserWs(jwt);
+    const agentWs = await connectAgent(token);
+    agentWs.send(helloFrame(p.id));
+    await once(agentWs, (m) => m.type === 'hello_ok', 'hello_ok');
+
+    const { session, task } = runningBoundTask(userId, p.id, agent.id, 'progress-task');
+    const frameP = once(userWs, (m) => m.type === 'chat.event' && m.session_id === session.id, 'chat-event');
+    agentWs.send(JSON.stringify({ type: 'chat_progress', chat_id: session.id, task_id: task.public_id, content: '探索完成：已定位相关文件' }));
+    const frame = await frameP;
+    expect(frame.message).toMatchObject({ role: 'system', kind: 'task_progress', content: '探索完成：已定位相关文件', status: 'replied', milestone: null });
+    // REST 校准（断线重连兜底路径）可见全部进度：GET :id 消息列表含该行
+    const rest = await app.inject({ method: 'GET', url: `/api/chat/sessions/${session.id}`, headers: { authorization: `Bearer ${jwt}` } });
+    expect((rest.json().messages as Array<{ kind: string; content: string }>).some((m) => m.kind === 'task_progress' && m.content === '探索完成：已定位相关文件')).toBe(true);
+    // 纯下行：会话无 pending 回合（不触发 chat_assign、不占 busy）
+    const sessRow = db.prepare('SELECT * FROM chat_sessions WHERE id = ?').get(session.id);
+    expect(chatService.hasActivePendingTurn(db, session.id)).toBe(false);
+    expect(sessRow).toBeTruthy();
+
+    userWs.close();
+    agentWs.close();
+  }, 15000);
+
+  it('归属不符（他 agent 回传）→ 不推帧不落库（IDOR）', async () => {
+    const owner = await seedUser('chat-progress-owner@b.co');
+    const { p, agent } = stack(owner.userId);
+    const { userId: intruderId } = await seedUser('chat-progress-intruder@b.co');
+    const { token: intruderToken1 } = generateAgentToken();
+    void intruderToken1;
+    // intruder agent：同项目不同用户（项目同 → 回传帧应被拒）
+    const { token: intruderToken, hash } = generateAgentToken();
+    createAgent(hub.db, {
+      user_id: intruderId, project_id: p.id, name: 'intruder-p', token_hash: hash, key_mask: 'm', allowed_workdirs: ['/home/u'], max_concurrency: 1,
+    });
+    const { session, task } = runningBoundTask(owner.userId, p.id, agent.id, 'idor-task');
+
+    const ownerWs = await openUserWs(owner.jwt);
+    const intruderWs = await connectAgent(intruderToken);
+    intruderWs.send(helloFrame(p.id));
+    await once(intruderWs, (m) => m.type === 'hello_ok', 'hello_ok');
+    const frameP = once(ownerWs, (m) => m.type === 'chat.event' && m.session_id === session.id, 'chat-event', 600);
+    intruderWs.send(JSON.stringify({ type: 'chat_progress', chat_id: session.id, task_id: task.public_id, content: '越权' }));
+    await expect(frameP).rejects.toThrow(/once timeout/);
+    const n = (db.prepare("SELECT COUNT(*) AS n FROM chat_messages WHERE chat_session_id = ? AND kind = 'task_progress'").get(session.id) as { n: number }).n;
+    expect(n).toBe(0);
+    ownerWs.close();
+    intruderWs.close();
+  }, 15000);
+
+  it('hub 固定事件：started/complete 收尾经 chat.event 下行（complete 先落库后转 converted）', async () => {
+    const { userId, jwt } = await seedUser('chat-progress-lifecycle@b.co');
+    const { p, agent, token } = stack(userId);
+
+    const userWs = await openUserWs(jwt);
+    const agentWs = await connectAgent(token);
+    agentWs.send(helloFrame(p.id));
+    await once(agentWs, (m) => m.type === 'hello_ok', 'hello_ok');
+
+    const { session, task } = runningBoundTask(userId, p.id, agent.id, 'lifecycle-task');
+    const events: Array<Record<string, unknown>> = [];
+    userWs.on('message', (raw: Buffer) => {
+      const m = JSON.parse(String(raw)) as Record<string, unknown>;
+      if (m.type === 'chat.event' && m.session_id === session.id) events.push(m);
+    });
+
+    // started 帧 → hub 落「开始执行」进度 → chat.event
+    agentWs.send(JSON.stringify({ type: 'started', task_id: task.public_id, session_id: 'cli-run' }));
+    await new Promise((r) => setTimeout(r, 400));
+    // complete 帧 → hub 落「完成」收尾（先落库后转 converted）→ chat.event
+    agentWs.send(JSON.stringify({ type: 'complete', task_id: task.public_id, session_id: 'cli-run', result: '交付完成说明' }));
+    await new Promise((r) => setTimeout(r, 400));
+
+    const kinds = (events.map((e) => (e.message as { milestone?: string | null }).milestone));
+    expect(kinds).toContain('started');
+    expect(kinds).toContain('complete');
+    const rows = db
+      .prepare("SELECT milestone, content FROM chat_messages WHERE chat_session_id = ? AND kind = 'task_progress' ORDER BY id ASC")
+      .all(session.id) as Array<{ milestone: string | null; content: string }>;
+    expect(rows.find((r) => r.milestone === 'complete')?.content).toContain('交付完成说明');
+    expect((db.prepare('SELECT status FROM chat_sessions WHERE id = ?').get(session.id) as { status: string }).status).toBe('converted');
+    userWs.close();
+    agentWs.close();
+  }, 15000);
+});
+
+/* ---------- T-δ 执行中用户指令注入：REST 确认 → task_inject 下发 → ack 回执 → hello 对账重发 ---------- */
+
+describe('task_inject 注入通道（T-δ）', () => {
+  const openUserWs = async (jwt: string): Promise<WSClient> => {
+    const ticket = (await app.inject({ method: 'POST', url: '/api/ws/ticket', headers: { authorization: `Bearer ${jwt}` } })).json().ticket as string;
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/api/ws?ticket=${ticket}`);
+    await new Promise((r) => ws.once('open', r));
+    return ws;
+  };
+
+  /** 建会话 + running 绑定任务（agent 带 inject cap） */
+  const runningBound = (userId: number, projectId: number, agentId: number, title: string) => {
+    const created = chatService.createChatSessionForUser(db, userId, projectId);
+    if (!created.ok) throw new Error('session create failed');
+    const t = mkTask(userId, projectId, title);
+    db.prepare('UPDATE tasks SET chat_session_id = ?, agent_id = ? WHERE id = ?').run(created.session.id, agentId, t.id);
+    updateTaskStatus(db, t.id, userId, ['pending'], 'assigned');
+    updateTaskStatus(db, t.id, userId, ['assigned'], 'running');
+    db.prepare("UPDATE agents SET caps_json = ? WHERE id = ?").run('["inject"]', agentId);
+    return { session: created.session, task: t };
+  };
+
+  it('执行期发消息 → 判定 chat_assign（无 resume）→ 判定回执 → 确认注入 → task_inject 下发 + 任务线程留痕推送', async () => {
+    const { userId, jwt } = await seedUser('inject-e2e@b.co');
+    const { p, agent, token } = stack(userId);
+    const userWs = await openUserWs(jwt);
+    const agentWs = await connectAgent(token);
+    agentWs.send(helloFrame(p.id));
+    await once(agentWs, (m) => m.type === 'hello_ok', 'hello_ok');
+    const { session, task } = runningBound(userId, p.id, agent.id, 'inject-e2e-task');
+
+    // 1) 执行期发消息 → agent 收判定 chat_assign（prompt 含判定块、无 session_id）
+    const assignP = once(agentWs, (m) => m.type === 'chat_assign', 'verdict-assign');
+    const post = await app.inject({
+      method: 'POST', url: `/api/chat/sessions/${session.id}/messages`,
+      headers: { authorization: `Bearer ${jwt}` }, payload: { content: '把分页改成 20 条/页' },
+    });
+    expect(post.statusCode).toBe(201);
+    expect(post.json().message.inject_state).toBe('judging');
+    const assign = await assignP;
+    expect(assign.session_id).toBeUndefined();
+    expect(String(assign.prompt)).toContain('执行中指令判定');
+
+    // 2) agent 回判定 → 属主收 chat.event（用户行 inject_state=confirm + verdict）
+    const confirmP = once(userWs, (m) => m.type === 'chat.event' && m.session_id === session.id && m.message?.inject_state === 'confirm', 'confirm-event');
+    agentWs.send(JSON.stringify({
+      type: 'chat_reply', chat_id: session.id, message_id: assign.message_id, session_id: 'verdict-sid',
+      result: '{"verdict":"task_instruction","reason":"需求变更","suggestion":"建议注入"}',
+    }));
+    const confirmEv = await confirmP;
+    expect(confirmEv.message.verdict).toMatchObject({ verdict: 'task_instruction' });
+
+    // 3) 确认注入 → agent 收 task_inject + 属主收 task.message（留痕）+ 消息行 queued
+    const injectP = once(agentWs, (m) => m.type === 'task_inject', 'task-inject');
+    const taskMsgP = once(userWs, (m) => m.type === 'task.message' && m.task_id === task.public_id, 'task-message');
+    const confirmApi = await app.inject({
+      method: 'POST', url: `/api/chat/sessions/${session.id}/messages/${assign.message_id}/inject`,
+      headers: { authorization: `Bearer ${jwt}` }, payload: { action: 'inject' },
+    });
+    expect(confirmApi.statusCode).toBe(200);
+    expect(confirmApi.json().message.inject_state).toBe('queued');
+    const injectFrame = await injectP;
+    expect(injectFrame).toMatchObject({ type: 'task_inject', task_id: task.public_id, message_id: assign.message_id, content: '把分页改成 20 条/页' });
+    const taskMsg = await taskMsgP;
+    expect(taskMsg.message).toMatchObject({ kind: 'comment', author_type: 'user' });
+    expect(String(taskMsg.message.content)).toContain('把分页改成 20 条/页');
+
+    // 4) agent 回 ack injected → 属主收 chat.event（inject_state=injected）
+    const injectedP = once(userWs, (m) => m.type === 'chat.event' && m.session_id === session.id && m.message?.inject_state === 'injected', 'injected-event');
+    agentWs.send(JSON.stringify({ type: 'task_inject_ack', task_id: task.public_id, message_id: assign.message_id, state: 'injected' }));
+    const injectedEv = await injectedP;
+    expect(injectedEv.message.id).toBe(assign.message_id);
+
+    userWs.close();
+    agentWs.close();
+  }, 20000);
+
+  it('断线对账：agent 断线期间确认注入（帧丢失）→ 重连 hello → task_inject 重发（不丢指令）→ 幂等 ack', async () => {
+    const { userId, jwt } = await seedUser('inject-resend@b.co');
+    const { p, agent, token } = stack(userId);
+    const { session, task } = runningBound(userId, p.id, agent.id, 'resend-task');
+    // 直接经服务层构造 confirm 态 + 确认（模拟 agent 断线窗口：无 WS 连接）
+    const info = db
+      .prepare("INSERT INTO chat_messages (chat_session_id, role, kind, content, status, inject_state, verdict_json) VALUES (?, 'user', 'message', ?, 'replied', 'confirm', ?)")
+      .run(session.id, '断线期间指令', JSON.stringify({ verdict: 'task_instruction', reason: 'r' }));
+    const mid = Number(info.lastInsertRowid);
+    const conf = chatService.confirmChatInject(db, userId, session.id, mid, 'inject');
+    expect(conf.ok).toBe(true);
+
+    // 重连：hello → 收 task_inject 重发帧（先挂监听再 hello——重发在 hello_ok 后立即下发，防监听晚挂丢帧）
+    const userWs = await openUserWs(jwt);
+    const agentWs = await connectAgent(token);
+    const injectP = once(agentWs, (m) => m.type === 'task_inject' && m.message_id === mid, 'resend-inject');
+    agentWs.send(helloFrame(p.id));
+    await once(agentWs, (m) => m.type === 'hello_ok', 'hello_ok');
+    const injectFrame = await injectP;
+    expect(injectFrame.task_id).toBe(task.public_id);
+
+    // ack injected → 属主收收敛事件
+    const injectedP = once(userWs, (m) => m.type === 'chat.event' && m.message?.inject_state === 'injected', 'resend-injected');
+    agentWs.send(JSON.stringify({ type: 'task_inject_ack', task_id: task.public_id, message_id: mid, state: 'injected' }));
+    await injectedP;
+    userWs.close();
+    agentWs.close();
+  }, 20000);
+
+  it('终态守卫：complete 后属主收 dropped 收敛事件（待注入作废）', async () => {
+    const { userId, jwt } = await seedUser('inject-drop@b.co');
+    const { p, agent, token } = stack(userId);
+    const userWs = await openUserWs(jwt);
+    const agentWs = await connectAgent(token);
+    agentWs.send(helloFrame(p.id));
+    await once(agentWs, (m) => m.type === 'hello_ok', 'hello_ok');
+    const { session, task } = runningBound(userId, p.id, agent.id, 'drop-task');
+    const info = db
+      .prepare("INSERT INTO chat_messages (chat_session_id, role, kind, content, status, inject_state, verdict_json) VALUES (?, 'user', 'message', ?, 'replied', 'confirm', ?)")
+      .run(session.id, '未送达指令', JSON.stringify({ verdict: 'task_instruction', reason: 'r' }));
+    const mid = Number(info.lastInsertRowid);
+    expect(chatService.confirmChatInject(db, userId, session.id, mid, 'inject').ok).toBe(true);
+
+    // agent 上报 complete → hub 终态收尾：queued → dropped 经 chat.event 下行
+    const droppedP = once(userWs, (m) => m.type === 'chat.event' && m.session_id === session.id && m.message?.inject_state === 'dropped', 'dropped-event');
+    agentWs.send(JSON.stringify({ type: 'complete', task_id: task.public_id, session_id: 'cli', result: '完成' }));
+    const droppedEv = await droppedP;
+    expect(droppedEv.message.id).toBe(mid);
+    userWs.close();
+    agentWs.close();
+  }, 20000);
+});

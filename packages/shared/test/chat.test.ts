@@ -8,8 +8,12 @@ import {
   AGENT_UP_FRAME,
   ChatAssignSchema,
   ChatFailSchema,
+  AssignSchema,
   ChatMessagePostSchema,
   ChatMessageSchema,
+  TaskInjectAckSchema,
+  TaskInjectSchema,
+  TASK_INJECT_ACK_STATES,
   ChatReplySchema,
   ChatSessionResponseSchema,
   ChatSessionSchema,
@@ -20,6 +24,9 @@ import {
   CHAT_SESSION_STATUSES,
   CHAT_TEXT_MAX,
   CHAT_TURN_STATUSES,
+  CHAT_INJECT_STATES,
+  CHAT_INJECT_VERDICTS,
+  ChatInjectConfirmRequestSchema,
   CreateChatSessionRequestSchema,
   CreateTaskRequestSchema,
   TEXT_MAX,
@@ -166,6 +173,9 @@ describe('聊天 REST DTO', () => {
       status: 'pending',
       error: null,
       attachments: [],
+      milestone: null,
+      inject_state: null,
+      verdict: null,
       created_at: 'x',
     };
     expect(ChatMessageSchema.safeParse(msg).success).toBe(true);
@@ -192,7 +202,24 @@ describe('聊天 REST DTO', () => {
 
   it('枚举常量与契约一致（role/kind/turn/status/fail reason）', () => {
     expect([...CHAT_ROLES]).toEqual(['user', 'agent', 'system']);
-    expect([...CHAT_MESSAGE_KINDS]).toEqual(['message', 'summarize_request', 'summary']);
+    expect([...CHAT_MESSAGE_KINDS]).toEqual(['message', 'summarize_request', 'summary', 'task_progress']);
+    // T-γ 任务进度行：kind=task_progress + milestone 枚举 + role=system 合法组合（本 it 内自建最小行）
+    const row = {
+      id: 5,
+      role: 'system',
+      kind: 'task_progress',
+      content: '探索完成：已定位文件',
+      status: 'replied',
+      error: null,
+      attachments: [],
+      milestone: null,
+      inject_state: null,
+      verdict: null,
+      created_at: 'x',
+    };
+    expect(ChatMessageSchema.safeParse({ ...row, milestone: 'started' }).success).toBe(true);
+    expect(ChatMessageSchema.safeParse({ ...row, milestone: 'bogus' }).success).toBe(false);
+    expect(ChatMessageSchema.safeParse(row).success).toBe(true); // 无里程碑（agent 自述进展）合法
     expect([...CHAT_TURN_STATUSES]).toEqual(['pending', 'replied', 'failed']);
     expect([...CHAT_SESSION_STATUSES]).toEqual(['active', 'converted', 'closed']);
     expect([...CHAT_FAIL_REASONS]).toEqual(['timeout', 'executor_error', 'workdir_not_allowed', 'busy']);
@@ -205,5 +232,77 @@ describe('聊天 REST DTO', () => {
     expect(CreateTaskRequestSchema.safeParse({ ...base, chat_session_id: 0 }).success).toBe(true);
     expect(CreateTaskRequestSchema.safeParse({ ...base, chat_session_id: -1 }).success).toBe(false);
     expect(CreateTaskRequestSchema.safeParse({ ...base, chat_session_id: '4' }).success).toBe(false);
+  });
+
+  it('Assign 增 chat_id（T-γ 伴随会话寻址：可选正整数；缺省仍合法）', () => {
+    const base = { type: 'assign', task_id: 'T-1', prompt: 'p', workdir: '/w' };
+    expect(AssignSchema.safeParse(base).success).toBe(true);
+    expect(AssignSchema.safeParse({ ...base, chat_id: 9 }).success).toBe(true);
+    expect(AssignSchema.safeParse({ ...base, chat_id: 0 }).success).toBe(false);
+    expect(AssignSchema.safeParse({ ...base, chat_id: -1 }).success).toBe(false);
+    expect(AssignSchema.safeParse({ ...base, chat_id: '9' }).success).toBe(false);
+  });
+});
+describe('执行中用户指令注入（T-δ：task_inject 下行 / task_inject_ack 上行 / 注入 DTO）', () => {
+  it('task_inject 最小合法载荷通过独立 schema 与下行联合；多余键/非法值拒绝', () => {
+    const base = { type: 'task_inject', task_id: 'T-12', message_id: 77, content: '把分页改成 20 条/页' };
+    expect(TaskInjectSchema.safeParse(base).success).toBe(true);
+    expect(AGENT_DOWN_FRAME.safeParse(base).success).toBe(true);
+    expect(TaskInjectSchema.safeParse({ ...base, junk: 1 }).success).toBe(false);
+    expect(TaskInjectSchema.safeParse({ ...base, task_id: 'T12' }).success).toBe(false);
+    expect(TaskInjectSchema.safeParse({ ...base, message_id: 0 }).success).toBe(false);
+    expect(TaskInjectSchema.safeParse({ ...base, content: '' }).success).toBe(false);
+    expect(TaskInjectSchema.safeParse({ ...base, content: 'x'.repeat(CHAT_TEXT_MAX + 1) }).success).toBe(false);
+  });
+
+  it('task_inject_ack：state 枚举 queued/injected/dropped、reason 可选、上行联合收录', () => {
+    const base = { type: 'task_inject_ack', task_id: 'T-12', message_id: 77, state: 'injected' };
+    for (const state of TASK_INJECT_ACK_STATES) {
+      expect(TaskInjectAckSchema.safeParse({ ...base, state }).success).toBe(true);
+    }
+    expect(AGENT_UP_FRAME.safeParse(base).success).toBe(true);
+    expect(TaskInjectAckSchema.safeParse({ ...base, state: 'bogus' }).success).toBe(false);
+    expect(TaskInjectAckSchema.safeParse({ ...base, reason: 'no active run' }).success).toBe(true);
+    expect(TaskInjectAckSchema.safeParse({ ...base, junk: 1 }).success).toBe(false);
+  });
+
+  it('ChatMessage 增 inject_state/verdict（T-δ 注入生命周期与判定产物；缺省恒 null 由 hub 填充）', () => {
+    const msg = {
+      id: 9,
+      role: 'user',
+      kind: 'message',
+      content: '改分页',
+      status: 'pending',
+      error: null,
+      attachments: [],
+      milestone: null,
+      inject_state: null,
+      verdict: null,
+      created_at: 'x',
+    };
+    expect(ChatMessageSchema.safeParse(msg).success).toBe(true);
+    expect(ChatMessageSchema.safeParse({ ...msg, inject_state: 'judging' }).success).toBe(true);
+    expect(ChatMessageSchema.safeParse({ ...msg, inject_state: 'confirm' }).success).toBe(true);
+    expect(ChatMessageSchema.safeParse({ ...msg, inject_state: 'queued' }).success).toBe(true);
+    expect(ChatMessageSchema.safeParse({ ...msg, inject_state: 'injected' }).success).toBe(true);
+    expect(ChatMessageSchema.safeParse({ ...msg, inject_state: 'bogus' }).success).toBe(false);
+    expect(
+      ChatMessageSchema.safeParse({
+        ...msg,
+        inject_state: 'confirm',
+        verdict: { verdict: 'task_instruction', reason: '任务相关需求变更', suggestion: '建议注入' },
+      }).success,
+    ).toBe(true);
+    expect(ChatMessageSchema.safeParse({ ...msg, verdict: { verdict: 'bogus', reason: 'r' } }).success).toBe(false);
+    expect(ChatMessageSchema.safeParse({ ...msg, verdict: { verdict: 'unclear', reason: 'r', junk: 1 } }).success).toBe(false);
+    expect([...CHAT_INJECT_STATES]).toEqual(['judging', 'confirm', 'queued', 'injected', 'dropped', 'ignored']);
+    expect([...CHAT_INJECT_VERDICTS]).toEqual(['task_instruction', 'task_question', 'irrelevant', 'unclear']);
+  });
+
+  it('ChatInjectConfirmRequest：action 枚举 inject/ignore、多余键拒绝', () => {
+    expect(ChatInjectConfirmRequestSchema.safeParse({ action: 'inject' }).success).toBe(true);
+    expect(ChatInjectConfirmRequestSchema.safeParse({ action: 'ignore' }).success).toBe(true);
+    expect(ChatInjectConfirmRequestSchema.safeParse({ action: 'bogus' }).success).toBe(false);
+    expect(ChatInjectConfirmRequestSchema.safeParse({ action: 'inject', junk: 1 }).success).toBe(false);
   });
 });

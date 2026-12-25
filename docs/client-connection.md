@@ -49,9 +49,9 @@ Hub:  校验 token_hash/协议版本(4409)/
       更新 agents.status/last_seen/allowed_workdirs/max_concurrency/version/caps 入库（hostname 入库为 location）
       版本核对（caps 含 upgrade 时）：落后基线→推送 upgrade 帧（§1.9）；latest→清推送状态
 Hub→Agent: hello_ok {agent_id, server_time, executor_type}
-稳态: 下行 assign/chat_assign/cancel/answer/pong/reconcile_reject/upgrade；
+稳态: 下行 assign/chat_assign/cancel/answer/task_inject(T-δ 执行中指令注入)/pong/reconcile_reject/upgrade；
       上行 started/event_batch/complete/fail/cancelled_ack/ignored/ping/agent_ready/flush_done/reconcile/chat_reply/chat_fail/
-      upgrade_accepted/upgrade_deferred/upgrade_done/upgrade_failed
+      chat_progress/task_inject_ack/upgrade_accepted/upgrade_deferred/upgrade_done/upgrade_failed
 心跳: 30s ping；**连续 3 周期无 pong→判死→缓冲+退避重连**
 看门狗: last_seen>90s→offline；自判 offline 起 grace 120s→running/waiting_confirm→interrupted、
       assigned→pending
@@ -197,6 +197,54 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
   沟通记录烘入 assign prompt【需求沟通记录】块（带图消息注记文件名）→ **图片完整转存**：会话
   消息引用的 uploads 自动并入 image_ids（去重、上限 20 与任务附件 schema 对齐）转写为任务
   screenshot 附件（执行 Agent 经 assign 帧 attachments 直接可见；uploads 行随即删除）
+- **任务进度进伴随会话（T-γ）**：绑定会话的任务执行期间，任务线程向伴随会话回传进度——会话时间线可见
+  开始/里程碑/出错/取消/完成进度消息（与对话消息按时间交织；web 渲染为区别于对话气泡的「任务进度卡片」，
+  可辨识来源任务与里程碑，经 `chat.event` 实时刷新）。
+  ① 帧与消息：Agent→Hub `chat_progress {chat_id, task_id, content, milestone?}`（不耦合 message_id——进度为
+  任务侧自发产出，非对某条用户消息的应答）；Hub 校验（agent 归属 + 任务↔会话绑定一致 + 会话 active +
+  任务非终态 + 配额）→ 落 `chat_messages(kind=task_progress, role=system, status=replied, milestone?)` →
+  经既有 `chat.event` 帧推会话属主（REST 轮询兜底不变——web 断线重连经 GET :id 校准可见全部进度）。
+  纯下行：不触发 chat_assign 回合、不占会话 busy（hasActivePendingTurn/turn_in_progress 判定不受影响）、
+  不影响转化校验；preview/message_count 只计 kind=message 不受污染。
+  ② 两类来源：**固定事件**（模板生成零 LLM 成本）= started（runner 于 CLI 会话就绪即报）+ complete/failed/
+  cancelled（**hub 生命周期同点落库**——终态收尾由 hub 拥有：取消终态 hub 先置、runner 帧无法回传；
+  「先落库、会话后转 converted」由构造保证，收尾摘要重进会话可见；僵尸 failed 处置同覆盖，旧版 agent 亦有
+  完整终态进度）；**内容里程碑** = assign prompt 烘入【伴随会话进度】纪律块（CHAT_PROGRESS_DISCIPLINE_BLOCK：
+  探索完成/方案定稿/实现完成/测试通过/准备提交/遇到阻塞等节点输出标记行 `CHAT_PROGRESS: <一句话>`，句式
+  「<里程碑>：<详情>」、全任务约 5-15 条），runner 最终输出层解析（围栏跳过/截断 300/去重/上限 30）逐条回传
+  ——先于 complete/question 帧（任务存活期）。
+  ③ 寻址与频控：`assign` 帧新增可选 `chat_id`（伴随会话内部 id；未绑定任务省略 → Agent 零 chat_progress 行为；
+  answer 接续 run 经 agent 侧 taskChatIds 登记携带）；agent 上报配额 = 单会话 kind=task_progress 条数上限
+  `CHAT_PROGRESS_MAX_PER_TASK=30`（超出丢弃 progress_cap；hub 固定事件不计入——状态机驱动无滥用向量）；
+  milestone 枚举 `CHAT_MILESTONES=[started,complete,failed,cancelled]`（内容里程碑由 agent 自述不占枚举）。
+- **执行中用户指令注入（T-δ）**：任务执行期（绑定会话有活跃非终态任务）用户在伴随会话发的消息**不再走普通对话
+  回合**，而走「只读判定回合 → 人工确认 → 回合边界温和注入」管线，补齐伴随频道模型（终态后会话按 T-β 转
+  converted）。
+  ① 判定回合：`postChatMessageForUser` 检测活跃绑定任务 → 消息行落 `inject_state=judging`（status=pending，
+  复用 chat_assign 通道派发**独立新会话**判定回合——不 resume 会话、只读工具约束沿用、不取 workdir 锁、busy
+  守卫沿用；prompt=任务上下文 + 用户消息 + 严格 JSON 输出指令）；`chat_reply` 判定回执 → `inject_state=confirm` +
+  `verdict_json={verdict,reason,suggestion?}`（verdict 三分类 task_instruction/task_question/irrelevant；
+  解析容差三级兜底纯 JSON→围栏→花括号段，失败 → unclear 仍交人工）；判定失败 `chat_fail` → `dropped`（消息
+  可重发重启判定）。web 渲染「判定卡片」（意图分类 + 依据 + 建议 + 注入/忽略按钮）——**不做自动意图分流**。
+  ② 确认与注入：`POST /api/chat/sessions/:id/messages/:messageId/inject {action}`——inject 守卫链（会话/
+  消息归属 404 → 非 confirm 态 409 invalid_state → 活跃绑定任务在 409 task_not_active → pending 频控
+  `TASK_INJECT_PENDING_MAX=5` 429 inject_cap → agent 能力 409 inject_unsupported：caps 无 `inject` 的旧
+  agent 不识别帧会永卡 queued，前置拒绝）→ 置 `queued` + **任务线程留痕**（comment 行 author=user、
+  前缀【用户注入 · 来自伴随会话】、meta 携会话/消息寻址，`task.message` 帧推任务属主实时下行）+ 下发
+  `task_inject {task_id,message_id,content}`（agent 离线不拒——queued 为持久真值，重连对账重发）。
+  ignore → `ignored`（消息仅留会话）。注入内容包【用户注入】语境块写入任务**正在执行的同一 CLI 会话**
+  stdin（cli 后端 `--input-format=stream-json` 双向 stdin，每行一回合；sdk 后端 `prompt: AsyncIterable<
+  SDKUserMessage>` 每次 yield 一条开新回合，同形）——**回合边界温和生效**：不打断在跑回合、不做 interrupt，
+  取消/打断由既有「取消并回滚」承接；runner 在 result 边界 `takePendingWrites()>0` → 跳过终态续消费
+  （注入驱动下一回合），无写入 → `endInput()` 收尾输入流后定终态。
+  ③ 注入桥（agent 侧）：`packages/agent/src/inject-bridge.ts` `TaskInjectBridge`——daemon 级按 task_id
+  存续（assign 起至终态帧、跨 run 复用：question→waiting_confirm 期间到达的注入由桥持有，answer 接续 run
+  attach 冲刷）；幂等去重按 message_id（重连对账重发：已写入重报 injected、持有重报 queued）。回执帧
+  `task_inject_ack {task_id,message_id,state=queued|injected|dropped,reason?}`——hub 状态只前进不后退
+  （queued 无迁移），经 `chat.event` 推会话属主（徽章实时收敛：待注入→已注入/已丢弃）。
+  ④ 终态守卫与对账：任务终态（complete/fail/cancel/僵尸 failed/强制升级取消）同点把会话全部 `queued` 行 →
+  `dropped`（未送达注入随任务结束作废；`chat.event` 下行收敛徽章）；断线对账 = hello 重连时 hub 重发该 agent
+  名下全部 queued 注入（`queuedInjectFramesForAgent`），agent 桥幂等去重——**断线不丢指令**。
 - **会话中心（T-63 + T-α 草稿态 + T-β 三态）**：聊一聊从「新建任务对话框的临时附属」升级为可管理会话体系——
   ① Web 侧栏新增「会话」页（`#/chats`）：按项目浏览全部会话（项目名/状态徽标/预览/消息数/时间，
   10s 轻轮询同步）；active 会话可继续聊（复用 AgentChatPanel，父层 status 下降沿即时转只读），
@@ -310,9 +358,10 @@ Web: 「下达接续」→POST tasks{followup_of}→新任务注入前情→闭�
 
 ## 6. shared 协议 schema 交付清单（Phase 0）
 - **迁移主表**（architecture §3 全枚举）+终止态守卫常量+单测
-- WS 帧穷举：下行 hello_ok/assign/chat_assign(images? 图片元数据≤3，不内联 base64)/cancel(rollback?)/answer/pong/reconcile_reject/upgrade；
-  上行 hello(caps?)/started/event_batch/complete/fail/question/cancelled_ack/ignored/ping/agent_ready/flush_done/reconcile/chat_reply/chat_fail/
-  upgrade_accepted/upgrade_deferred/upgrade_done/upgrade_failed；
+- WS 帧穷举：下行 hello_ok/assign(chat_id? 伴随会话寻址)/chat_assign(images? 图片元数据≤3，不内联 base64)/cancel(rollback?)/answer/task_inject(T-δ
+  {task_id,message_id,content} 执行中指令注入——hello 重连对账重发，agent 按 message_id 幂等去重)/pong/reconcile_reject/upgrade；
+  上行 hello(caps?)/started/event_batch/complete/fail/question/cancelled_ack/ignored/ping/agent_ready/flush_done/reconcile/chat_reply/chat_fail/chat_progress(T-γ 任务进度)/
+  task_inject_ack(T-δ 注入状态回执 queued/injected/dropped)/upgrade_accepted/upgrade_deferred/upgrade_done/upgrade_failed；
   关闭码 4401/4403/4409/4410/4429（聊天/升级通道无独立关闭码：聊天断线由 Hub 懒过期兜底 §1.8，
   升级断线由 outbox 补传 + hello 对账兜底 §1.9）
 - 轮询降级 DTO（12 端点含 reconcile/state/context）

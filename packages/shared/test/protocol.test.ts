@@ -4,6 +4,7 @@ import {
   AGENT_UP_FRAME,
   AssignSchema,
   CancelSchema,
+  ChatProgressSchema,
   ClaimRequestSchema,
   CompleteSchema,
   EventBatchSchema,
@@ -23,6 +24,7 @@ import {
   USER_PUSH,
   PongSchema,
   PUBLIC_ID_RE,
+  CHAT_PROGRESS_MAX_LEN,
 } from '../src/index.js';
 
 const validHello = {
@@ -82,7 +84,20 @@ describe('Agent 上行帧', () => {
     expect(StartedSchema.safeParse({ type: 'cancelled_ack', task_id: 'T-1', killed: true }).success).toBe(false);
   });
 
-  it('上行帧判别联合：11 种帧各以最小合法载荷通过，未知 type 拒绝', () => {
+  it('ChatProgress（T-γ chat_progress 上行帧）：chat_id/task_id/content 必填、milestone 可选枚举、多余键拒绝', () => {
+    const base = { type: 'chat_progress', chat_id: 3, task_id: 'T-1', content: '探索完成：已定位文件' };
+    expect(ChatProgressSchema.safeParse(base).success).toBe(true);
+    expect(ChatProgressSchema.safeParse({ ...base, milestone: 'started' }).success).toBe(true);
+    expect(ChatProgressSchema.safeParse({ ...base, milestone: 'explore_done' }).success).toBe(false); // 枚举白名单（内容里程碑由 agent 自述，不占枚举）
+    expect(ChatProgressSchema.safeParse({ ...base, junk: 1 }).success).toBe(false);
+    expect(ChatProgressSchema.safeParse({ ...base, chat_id: 0 }).success).toBe(false);
+    expect(ChatProgressSchema.safeParse({ ...base, content: '' }).success).toBe(false);
+    expect(ChatProgressSchema.safeParse({ ...base, content: 'x'.repeat(CHAT_PROGRESS_MAX_LEN + 1) }).success).toBe(false);
+    expect(ChatProgressSchema.safeParse({ type: 'chat_progress', chat_id: 3, task_id: 'nope', content: 'x' }).success).toBe(false);
+    expect(AGENT_UP_FRAME.safeParse(base).success).toBe(true); // 联合层同帧
+  });
+
+  it('上行帧判别联合：12 种帧各以最小合法载荷通过，未知 type 拒绝', () => {
     const minimal: Record<string, unknown> = {
       hello: { ...validHello, type: 'hello' },
       started: { type: 'started', task_id: 'T-1', session_id: 's' },
@@ -95,6 +110,7 @@ describe('Agent 上行帧', () => {
       agent_ready: { type: 'agent_ready' },
       flush_done: { type: 'flush_done', flushed_events: 0 },
       reconcile: { type: 'reconcile', running_tasks: [], completed_pending: [] },
+      chat_progress: { type: 'chat_progress', chat_id: 3, task_id: 'T-1', content: '探索完成：已定位文件' },
     };
     for (const [t, payload] of Object.entries(minimal)) {
       expect(AGENT_UP_FRAME.safeParse(payload).success, t).toBe(true);
@@ -151,8 +167,15 @@ describe('用户推送判别联合', () => {
       status: 'replied',
       error: null,
       attachments: [],
+      milestone: null,
+      inject_state: null,
+      verdict: null,
       created_at: '2026-12-22 08:00:00',
     };
+    // T-γ 任务进度行（kind=task_progress + milestone 枚举）同帧可解析；非法枚举拒绝
+    const progress = { ...message, kind: 'task_progress', milestone: 'started', role: 'system' };
+    expect(USER_PUSH.safeParse({ type: 'chat.event', session_id: 3, message: progress }).success).toBe(true);
+    expect(USER_PUSH.safeParse({ type: 'chat.event', session_id: 3, message: { ...progress, milestone: 'bogus' } }).success).toBe(false);
     expect(USER_PUSH.safeParse({ type: 'chat.event', session_id: 3, message }).success).toBe(true);
     expect(USER_PUSH.safeParse({ type: 'chat.event', session_id: 3, message: { ...message, kind: 'summary', role: 'system' } }).success).toBe(true);
     expect(USER_PUSH.safeParse({ type: 'chat.event', session_id: 3, message: { ...message, status: 'failed', error: 'timeout' } }).success).toBe(true);

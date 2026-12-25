@@ -23,7 +23,7 @@ import * as taskService from '../services/task-service.js';
 import { EXEC_REST_DEFAULT, EXEC_REST_MAX, listProjectExecutions } from '../services/execution-history.js';
 import { detectMime, downloadMeta, sanitizeFilename, uploadArtifact, applySvgDownloadGuard } from '../services/artifact-service.js';
 import { materializeChatSvgUploads } from '../services/chat-svg.js';
-import { getChatSessionRow } from '../services/chat-service.js';
+import { getChatSessionRow, toChatMessageDTO } from '../services/chat-service.js';
 import { isTerminal, agentUpgradeStatus } from '@taskrelay/shared';
 import type { TaskStatus } from '@taskrelay/shared';
 import { wsHub } from '../ws/gateway.js';
@@ -242,6 +242,10 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
       if (!res.ok) continue; // 竞态兜底（他端已消解）：跳过
       cancelled.push(row.public_id);
       wsHub.agentSend(agent.id, { type: 'cancel', task_id: row.public_id }); // 既有 cancel 路径：中断 executor
+      // T-δ 终态取消 pending 注入 → 属主实时下行
+      for (const m of res.droppedInjects) {
+        wsHub.pushUser(req.user!.id, { type: 'chat.event', session_id: m.chat_session_id, message: toChatMessageDTO(m) });
+      }
     }
     // tasks = 被取消任务集（§8 回滚范围精确制）；上下文丢失时 agent 中止升级而非误滚无关任务
     wsHub.agentSend(agent.id, { type: 'upgrade', version: baseline, src: UPGRADE_TARBALL_SRC, sha256, force: true, tasks: cancelled });
@@ -477,6 +481,14 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     }
     const res = taskService.cancelTask(req.server.db, req.params.publicId, req.user!.id);
     if (!res.ok) return reply.code(res.code === 'not_found' ? 404 : 409).send({ error: res.code });
+    // T-γ 固定事件（cancelled，hub 侧）：取消收尾进度消息 → 属主实时下行（REST 路径）
+    if (res.progress) {
+      wsHub.pushUser(req.user!.id, { type: 'chat.event', session_id: res.progress.chat_session_id, message: toChatMessageDTO(res.progress) });
+    }
+    // T-δ 终态取消 pending 注入 → 属主实时下行（待注入徽章 → 已丢弃）
+    for (const m of res.droppedInjects) {
+      wsHub.pushUser(req.user!.id, { type: 'chat.event', session_id: m.chat_session_id, message: toChatMessageDTO(m) });
+    }
     if (res.agent_id && wsHub.agentConnected(res.agent_id)) {
       // rollback：必发帧（waiting_confirm 无 executor 但工作区有更改，agent 需执行回滚）；
       // 普通取消：仅 wasRunning 发帧（既有语义——中断 executor）

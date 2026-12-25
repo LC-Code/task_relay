@@ -1,8 +1,9 @@
-import { OPTION_MAX_LEN, OPTIONS_MAX, OPTIONS_MIN, SPLITS_MAX } from './constants.js';
+import { CHAT_PROGRESS_MAX_LEN, CHAT_PROGRESS_MAX_PER_TASK, OPTION_MAX_LEN, OPTIONS_MAX, OPTIONS_MIN, SPLITS_MAX } from './constants.js';
 
 /**
  * 标记行协议（PRD F4 / 参考平台 v8 借鉴）：
  * TASK_RELAY_ASK: <问题> / TASK_RELAY_OPTION: <选项> / TASK_RELAY_FILE: <路径> / TASK_RELAY_SPLIT: <标题> :: <描述>
+ * CHAT_PROGRESS: <一句话进展>（T-γ：任务里程碑向伴随会话回传；纯侧信道，不影响结局判定）
  * 语义定案（v2.1）：状态迁移仅以"最终输出层"（parseMarkers）确认；流式层（MarkerStreamScanner）仅 UI 预警。
  */
 
@@ -16,6 +17,8 @@ export interface MarkerSet {
   options: string[];
   files: string[];
   splits: SplitSpec[];
+  /** 伴随会话进度（T-γ）：CHAT_PROGRESS 标记行去重截断后的一句话进展清单 */
+  progress: string[];
 }
 
 export interface MarkerDelta {
@@ -23,22 +26,25 @@ export interface MarkerDelta {
   options: string[];
   files: string[];
   splits: SplitSpec[];
+  progress: string[];
 }
 
 const P_ASK = 'TASK_RELAY_ASK: ';
 const P_OPT = 'TASK_RELAY_OPTION: ';
 const P_FILE = 'TASK_RELAY_FILE: ';
 const P_SPLIT = 'TASK_RELAY_SPLIT: ';
+const P_PROGRESS = 'CHAT_PROGRESS: ';
 
 interface Accumulator {
   ask: string | null;
   rawOptions: string[];
   rawFiles: string[];
   rawSplits: SplitSpec[];
+  rawProgress: string[];
 }
 
 function newAccumulator(): Accumulator {
-  return { ask: null, rawOptions: [], rawFiles: [], rawSplits: [] };
+  return { ask: null, rawOptions: [], rawFiles: [], rawSplits: [], rawProgress: [] };
 }
 
 /** 单行解析：仅行首前缀匹配；围栏内不调用本函数 */
@@ -59,6 +65,9 @@ function parseLine(line: string, acc: Accumulator): void {
     const title = rest.slice(0, sep).trim();
     const description = rest.slice(sep + ' :: '.length).trim();
     if (title.length > 0) acc.rawSplits.push({ title, description });
+  } else if (line.startsWith(P_PROGRESS)) {
+    const p = line.slice(P_PROGRESS.length).trim();
+    if (p.length > 0) acc.rawProgress.push(p);
   }
 }
 
@@ -78,12 +87,24 @@ function finalize(acc: Accumulator): MarkerSet {
   for (const f of acc.rawFiles) {
     if (!files.includes(f)) files.push(f);
   }
-  return { ask: acc.ask, options: options.length < OPTIONS_MIN ? [] : options, files, splits: acc.rawSplits.slice(0, SPLITS_MAX) };
+  // 进度：截断 → 去重 → 条数上限（hub 落库侧另有兜底配额，双层防刷屏）
+  const progress: string[] = [];
+  for (const raw of acc.rawProgress) {
+    const p = raw.slice(0, CHAT_PROGRESS_MAX_LEN);
+    if (!progress.includes(p)) progress.push(p);
+  }
+  return {
+    ask: acc.ask,
+    options: options.length < OPTIONS_MIN ? [] : options,
+    files,
+    splits: acc.rawSplits.slice(0, SPLITS_MAX),
+    progress: progress.slice(0, CHAT_PROGRESS_MAX_PER_TASK),
+  };
 }
 
 function finalizeDelta(acc: Accumulator): MarkerDelta {
   const f = finalize(acc);
-  return { asks: f.ask === null ? [] : [f.ask], options: f.options, files: f.files, splits: f.splits };
+  return { asks: f.ask === null ? [] : [f.ask], options: f.options, files: f.files, splits: f.splits, progress: f.progress };
 }
 
 /** 最终输出层解析：跳过围栏代码块（防假阳） */

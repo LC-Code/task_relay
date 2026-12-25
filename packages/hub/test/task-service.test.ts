@@ -109,9 +109,9 @@ describe('dispatchNext（并发派发 + workdir 来源）', () => {
     expect(first?.timeout_s).toBe(600);
     expect(first?.max_budget_usd).toBe(2);
     expect(dispatchNext(db, agent.id)).toBeNull(); // 并发 1 占满
-    expect(handleStarted(db, t1.public_id, 'sid-1')).toEqual({ ok: true });
+    expect(handleStarted(db, t1.public_id, 'sid-1')).toMatchObject({ ok: true });
     expect(dispatchNext(db, agent.id)).toBeNull();
-    expect(handleFail(db, t1.public_id, 'timeout')).toEqual({ ok: true });
+    expect(handleFail(db, t1.public_id, 'timeout')).toMatchObject({ ok: true });
     const second = dispatchNext(db, agent.id);
     expect(second?.task_id).toBe(t2.public_id);
   });
@@ -140,7 +140,7 @@ describe('handleStarted/Complete/Fail（主表+终止守卫）', () => {
     const t = mk(u.id, p.id);
     expect(handleStarted(db, t.public_id, 'sid')).toEqual({ ok: false, code: 'bad_transition' });
     dispatchNext(db, agent.id);
-    expect(handleStarted(db, t.public_id, 'sid')).toEqual({ ok: true });
+    expect(handleStarted(db, t.public_id, 'sid')).toMatchObject({ ok: true });
     expect(handleStarted(db, t.public_id, 'sid2')).toEqual({ ok: false, code: 'bad_transition' });
   });
 
@@ -153,7 +153,7 @@ describe('handleStarted/Complete/Fail（主表+终止守卫）', () => {
       session_id: 'sid', result: '正文', cost_usd: 0.5, model_usage: { m: 1 }, num_turns: 3,
       diff: 'diff --git', commits: [{ sha: 'abcdef1', message: 'm' }],
     });
-    expect(done).toEqual({ ok: true });
+    expect(done).toMatchObject({ ok: true });
     const row = db.prepare('SELECT status, result_summary, cost_usd, model_usage_json, num_turns, diff_snapshot, commits_json, finished_at FROM tasks WHERE public_id = ?').get(t.public_id) as Record<string, unknown>;
     expect(row.status).toBe('done');
     expect(row.result_summary).toBe('正文');
@@ -171,7 +171,7 @@ describe('handleStarted/Complete/Fail（主表+终止守卫）', () => {
     dispatchNext(db, agent.id);
     handleStarted(db, t.public_id, 'sid');
     updateTaskStatus(db, t.id, u.id, ['running'], 'waiting_confirm');
-    expect(handleComplete(db, t.public_id, { session_id: 'sid', result: 'r' })).toEqual({ ok: true });
+    expect(handleComplete(db, t.public_id, { session_id: 'sid', result: 'r' })).toMatchObject({ ok: true });
     expect((db.prepare('SELECT status FROM tasks WHERE id = ?').get(t.id) as { status: string }).status).toBe('done');
   });
 
@@ -180,7 +180,7 @@ describe('handleStarted/Complete/Fail（主表+终止守卫）', () => {
     const t = mk(u.id, p.id);
     dispatchNext(db, agent.id);
     handleStarted(db, t.public_id, 'sid');
-    expect(handleFail(db, t.public_id, 'workdir_dirty', '详情')).toEqual({ ok: true });
+    expect(handleFail(db, t.public_id, 'workdir_dirty', '详情')).toMatchObject({ ok: true });
     const row = db.prepare('SELECT status, error FROM tasks WHERE id = ?').get(t.id) as { status: string; error: string };
     expect(row.status).toBe('failed');
     expect(row.error).toContain('workdir_dirty');
@@ -199,7 +199,7 @@ describe('cancel / answer / requeue', () => {
     dispatchNext(db, agent.id);
     handleStarted(db, t.public_id, 'sid');
     const c = cancelTask(db, t.public_id, u.id);
-    expect(c).toEqual({ ok: true, wasRunning: true, agent_id: agent.id });
+    expect(c).toMatchObject({ ok: true, wasRunning: true, agent_id: agent.id });
     const t2 = mk(u.id, p.id, 't2');
     dispatchNext(db, agent.id);
     handleStarted(db, t2.public_id, 's');

@@ -10,6 +10,7 @@ import { assertWorkdirAllowed, loadConfig } from './config.js';
 import { AgentConnection, type Transport } from './ws-client.js';
 import { runTask, PERMISSION_MAP, type AssignFrame, type RunnerDeps } from './runner.js';
 import { handleChatAssign, type ChatAssignFrame } from './chat-runner.js';
+import { buildSteerStream, handleTaskInjectFrame, TaskInjectBridge, type InjectItem, type SteerWiring } from './inject-bridge.js';
 import { captureBaseline, captureBaselineCommit, captureChanges, commitAndPush } from './git.js';
 import { rollbackTaskChanges } from './rollback.js';
 import { UpgradeChannel, type InterruptedRollbackResult } from './upgrade-push.js';
@@ -64,6 +65,25 @@ async function main(): Promise<void> {
   const activeBaselineCommits = new Map<string, string | null>();
   /** 在跑执行器键集（task_id | chat-<id>）：drain 门禁查询源（upgrade_deferred running/chat 清单） */
   const runningExecutions = new Set<string>();
+  /** task_id → 伴随会话内部 id（T-γ）：assign.chat_id 登记，answer 接续 run 无 assign 帧——
+   *  经此映射携带 chat_id 续传里程碑 chat_progress；终态帧删除（与活动状态同步清理） */
+  const taskChatIds = new Map<string, number>();
+  /** task_id → 注入桥（T-δ）：daemon 级存续（assign 起、终态帧止，跨 run 复用——question 退出
+   *  期间到达的注入由桥持有，answer 接续 run attach 时冲刷写入）。hub hello 对账重发按
+   *  message_id 幂等去重（桥内重报 ack），断线不丢指令。 */
+  const taskInjectors = new Map<string, TaskInjectBridge>();
+  const injectAck = (taskId: string) => (item: InjectItem, state: 'queued' | 'injected' | 'dropped', reason?: string): void => {
+    conn.send({ type: 'task_inject_ack', task_id: taskId, message_id: item.messageId, state, ...(reason ? { reason } : {}) });
+  };
+  /** 取或懒建注入桥（assign/answer/task_inject 三入口共用） */
+  const injectBridgeFor = (taskId: string): TaskInjectBridge => {
+    let bridge = taskInjectors.get(taskId);
+    if (!bridge) {
+      bridge = new TaskInjectBridge(injectAck(taskId));
+      taskInjectors.set(taskId, bridge);
+    }
+    return bridge;
+  };
   /** question 等待中任务集（executor 以 question 帧退出、待 answer 接续）：hello 申报防 hub 误杀 waiting_confirm */
   const questionTasks = new Set<string>();
   /** 中断时捕获的回滚上下文（cancel 帧/强制升级 interruptAll 同步捕获——先于 runTask finally 清理） */
@@ -133,13 +153,26 @@ async function main(): Promise<void> {
     ...(cfg.claude_settings_file || cfg.claude_settings_managed ? { projectConfigRoot: claudeRoot } : {}),
     ...(cfg.claude_extra_args && cfg.claude_extra_args.length > 0 ? { extraArgs: cfg.claude_extra_args } : {}),
   });
-  /** query 工厂（任务/聊天共用）：abort controller 按 key 注册（任务 key=task_id 供 cancel 帧；聊天 key=chat-<id>） */
+  /** query 工厂（任务/聊天共用）：abort controller 按 key 注册（任务 key=task_id 供 cancel 帧；聊天 key=chat-<id>）。
+   *  T-δ steer：任务注入通道（options.steer 存在）——cli 后端开 --input-format=stream-json 双向 stdin；
+   *  sdk 后端按官方 steering 入口改传 prompt 异步 iterable（推送式 user 消息流，回合边界生效） */
   const makeQuery =
     (key: string) =>
     (options: Record<string, unknown>): AsyncGenerator<unknown> => {
       const controller = (options as { abortController?: AbortController }).abortController;
       if (controller) aborts.set(key, controller);
-      if (cfg.executor_backend === 'sdk') return sdkQuery(options as never) as AsyncGenerator<unknown>;
+      const steer = (options as { steer?: SteerWiring }).steer;
+      if (cfg.executor_backend === 'sdk') {
+        if (steer) {
+          // steering：prompt = 推送式异步 iterable（buildSteerStream：初始 prompt 先入队、
+          //  注入经 write 推队、end 收尾输入流——与 CLI 双向 stdin 回合边界语义同形，单测覆盖）
+          const { prompt, ...rest } = options as { prompt?: string } & Record<string, unknown>;
+          const { stream, write, end } = buildSteerStream(String(prompt ?? ''));
+          steer.onReady(write, end);
+          return sdkQuery({ prompt: stream, options: { ...rest } } as never) as AsyncGenerator<unknown>;
+        }
+        return sdkQuery(options as never) as AsyncGenerator<unknown>;
+      }
       const o = options as Record<string, unknown>;
       return cliQuery({
         prompt: String(o.prompt ?? ''),
@@ -156,6 +189,8 @@ async function main(): Promise<void> {
         extraArgs: cfg.claude_extra_args,
         abortController: controller,
         binary: cliBinary,
+        // T-δ 注入通道（任务 + 配置了注入桥时）：双向 stdin + 回合边界写入
+        ...(steer ? { steer } : {}),
       }) as AsyncGenerator<unknown>;
     };
   const depsFor = (taskId: string): RunnerDeps => ({
@@ -342,6 +377,11 @@ async function main(): Promise<void> {
           }
         }
         activeWorkdirs.set(assign.task_id, assign.workdir);
+        // T-γ 伴随会话：登记 chat_id（answer 接续 run 经此携带；无 chat_id 不登记——零进度行为）
+        if (assign.chat_id) taskChatIds.set(assign.task_id, assign.chat_id);
+        // T-δ 注入桥：daemon 级取或懒建（跨 run 复用——重排队/接续场景桥存续冲刷持有注入）；
+        // 始终建桥（执行器开双向 stdin，等待期间到达的注入可写入）
+        const injectBridge = injectBridgeFor(assign.task_id);
         // question→answer 接续（bugreport-diff-snapshot-staleness.md §7 断链修复）：run 以 question 帧
         // 结束时保留 workdir/session 供 answer 帧接续 run 使用；仅非 question 退出才清理
         let endedInQuestion = false;
@@ -365,11 +405,13 @@ async function main(): Promise<void> {
                 activeBaselines.delete(String(f.task_id));
                 activeBaselineCommits.delete(String(f.task_id));
                 questionTasks.delete(String(f.task_id));
+                taskChatIds.delete(String(f.task_id));
+                taskInjectors.delete(String(f.task_id)); // T-δ：桥随终态卸载（后续帧无活动任务可依）
               }
               conn.send(f);
             },
           },
-          { ...assign, prompt, permission_mode: assign.permission_mode ?? cfg.permission_mode, timeout_s: assign.timeout_s ?? cfg.task_timeout_s, max_budget_usd: assign.max_budget_usd ?? cfg.max_budget_usd },
+          { ...assign, prompt, permission_mode: assign.permission_mode ?? cfg.permission_mode, timeout_s: assign.timeout_s ?? cfg.task_timeout_s, max_budget_usd: assign.max_budget_usd ?? cfg.max_budget_usd, injector: injectBridge },
           depsFor(assign.task_id),
         ).finally(() => {
           void (async () => {
@@ -415,6 +457,8 @@ async function main(): Promise<void> {
                 activeWorkdirs.delete(String(f.task_id));
                 activeSessions.delete(String(f.task_id));
                 questionTasks.delete(String(f.task_id));
+                taskChatIds.delete(String(f.task_id)); // T-γ 伴随会话登记随终态清理
+                taskInjectors.delete(String(f.task_id)); // T-δ 桥随终态卸载
                 syncActiveState(); // 清理落盘（接续 run 再次 question 则无变更、无需落盘）
               }
               // 接续 run 再次 question → 保留，等待下一次 answer（支持多轮追问）
@@ -429,6 +473,10 @@ async function main(): Promise<void> {
             permission_mode: cfg.permission_mode,
             timeout_s: cfg.task_timeout_s,
             max_budget_usd: cfg.max_budget_usd,
+            // T-γ 伴随会话：answer 接续 run 无 assign 帧——经 taskChatIds 映射携带 chat_id 续传里程碑
+            ...(taskChatIds.has(taskId) ? { chat_id: taskChatIds.get(taskId) } : {}),
+            // T-δ：接续 run 复用/懒建注入桥（waiting_confirm 期间持有的注入在本轮 attach 冲刷）
+            injector: injectBridgeFor(taskId),
           },
           depsFor(taskId),
         ).finally(() => {
@@ -468,6 +516,19 @@ async function main(): Promise<void> {
         });
         return;
       }
+      /* ---------- T-δ 执行中用户指令注入：hub 确认注入后下发（断线对账重发同入口，按
+         *  message_id 幂等）——桥写入在跑执行器 stdin（回合边界生效）或持有待下一轮 run；
+         *  无活动任务状态（任务已终态/本机无此任务）→ ack dropped（hub 收敛状态） ---------- */
+      case 'task_inject': {
+        handleTaskInjectFrame(frame as never as { task_id: string; message_id: number; content: string }, {
+          getBridge: (taskId) => taskInjectors.get(taskId),
+          // 任务存活（在跑/等待 answer 接续）但无桥（waiting_confirm 窗口/桥已卸载竞态）→ 懒建持有
+          isTaskActive: (taskId) => activeWorkdirs.has(taskId),
+          createBridge: (taskId) => injectBridgeFor(taskId),
+          ackDropped: (taskId, item, reason) => injectAck(taskId)(item, 'dropped', reason),
+        });
+        return;
+      }
       case 'cancel': {
         const taskId = String(frame.task_id);
         // 到达即捕获回滚上下文（帧序竞态裁定见 captureInterrupted 注释：force 回滚按帧 tasks
@@ -486,6 +547,7 @@ async function main(): Promise<void> {
               activeSessions.delete(taskId);
               activeBaselines.delete(taskId);
               activeBaselineCommits.delete(taskId);
+              taskInjectors.delete(taskId); // T-δ 桥随任务取消卸载
               syncActiveState();
             });
           }

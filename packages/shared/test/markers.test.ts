@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CHAT_PROGRESS_MAX_LEN,
+  CHAT_PROGRESS_MAX_PER_TASK,
   MarkerStreamScanner,
   OPTION_MAX_LEN,
   SPLITS_MAX,
@@ -77,7 +79,7 @@ describe('parseMarkers（最终输出层）', () => {
 
   it('无标记时返回空集合', () => {
     const m = parseMarkers('普通执行结果，没有任何标记。');
-    expect(m).toEqual({ ask: null, options: [], files: [], splits: [] });
+    expect(m).toEqual({ ask: null, options: [], files: [], splits: [], progress: [] });
   });
 });
 
@@ -140,5 +142,49 @@ describe('resolveOutcome（顺序保证：followups 先于 complete）', () => {
 
   it('无标记 → plain', () => {
     expect(resolveOutcome(parseMarkers('done')).kind).toBe('plain');
+  });
+});
+
+/* ---------- CHAT_PROGRESS 伴随会话进度标记行（T-γ） ---------- */
+
+describe('parseMarkers：CHAT_PROGRESS 语义', () => {
+  it('多个进度行保序收集；空行忽略', () => {
+    const m = parseMarkers('探索中\nCHAT_PROGRESS: 探索完成：已定位文件\nCHAT_PROGRESS:   \nCHAT_PROGRESS: 实现完成：改动落盘');
+    expect(m.progress).toEqual(['探索完成：已定位文件', '实现完成：改动落盘']);
+  });
+
+  it('超长行截断至 CHAT_PROGRESS_MAX_LEN（300）；截断后去重', () => {
+    const long1 = 'L'.repeat(CHAT_PROGRESS_MAX_LEN);
+    const long2 = `${'L'.repeat(CHAT_PROGRESS_MAX_LEN)}X`;
+    const m = parseMarkers(`CHAT_PROGRESS: ${long1}\nCHAT_PROGRESS: ${long2}`);
+    expect(m.progress).toEqual([long1]);
+  });
+
+  it('去重保序：同内容只收一次；围栏内忽略；不改变结局判定', () => {
+    const m = parseMarkers('CHAT_PROGRESS: 相同\nCHAT_PROGRESS: 相同\n```\nCHAT_PROGRESS: 围栏内\n```\nCHAT_PROGRESS: 另一条');
+    expect(m.progress).toEqual(['相同', '另一条']);
+    expect(resolveOutcome(m).kind).toBe('plain'); // 纯进度不构成 complete 结局
+  });
+
+  it('行中（非行首）与大小写变体不解析（行首前缀严格匹配）', () => {
+    const m = parseMarkers('见 CHAT_PROGRESS: 行中假阳\nchat_progress: 小写不匹配\nCHAT_PROGRESS: 真进度');
+    expect(m.progress).toEqual(['真进度']);
+  });
+
+  it('条数上限 CHAT_PROGRESS_MAX_PER_TASK：超限取前 N 保序', () => {
+    const lines = [];
+    for (let i = 0; i < CHAT_PROGRESS_MAX_PER_TASK + 5; i += 1) lines.push(`CHAT_PROGRESS: 进度 ${i}`);
+    const m = parseMarkers(lines.join('\n'));
+    expect(m.progress).toHaveLength(CHAT_PROGRESS_MAX_PER_TASK);
+    expect(m.progress[CHAT_PROGRESS_MAX_PER_TASK - 1]).toBe(`进度 ${CHAT_PROGRESS_MAX_PER_TASK - 1}`);
+  });
+
+  it('MarkerStreamScanner 增量也报 progress（围栏/尾块语义同源）', () => {
+    const sc = new MarkerStreamScanner();
+    expect(sc.push('')).toEqual({ asks: [], options: [], files: [], splits: [], progress: [] });
+    const d1 = sc.push('CHAT_PROGRESS: 流式1\n');
+    expect(d1.progress).toEqual(['流式1']);
+    sc.push('```\nCHAT_PROGRESS: 围栏挂起');
+    expect(sc.flush().progress).toEqual([]); // 围栏内尾块不解析
   });
 });

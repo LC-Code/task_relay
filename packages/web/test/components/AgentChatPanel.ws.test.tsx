@@ -155,4 +155,48 @@ describe('AgentChatPanel × chat.event 实时帧', () => {
     expect(bubble.querySelector('pre code')?.textContent).toContain('const a = 1;');
     expect(screen.getByTestId('chat-msg-user')).toHaveTextContent('q');
   });
+
+  it('chat.event 携 kind=task_progress → 实时合并渲染进度卡片（T-γ：新进度即滚屏可见）', async () => {
+    const state: State = {
+      messages: [msg({ id: 1, role: 'user', content: 'q' })],
+      sess: session({ task: { public_id: 'T-9', status: 'running' } }),
+    };
+    setup(state, { pollIntervalMs: 600_000 });
+    const sock = await openSocket();
+    // 模拟 Hub：里程碑进度行落库后推帧（面板按 id 去重合并 + 渲染进度卡片）
+    const progress = msg({ id: 2, kind: 'task_progress', role: 'system', content: '测试通过：全绿', milestone: null });
+    state.messages = [msg({ id: 1, role: 'user', content: 'q' }), progress];
+    sock.simulateMessage(chatEvent(1, progress));
+    await waitFor(() => expect(screen.getByTestId('chat-progress-2')).toHaveTextContent('测试通过：全绿'));
+    expect(screen.getByTestId('chat-progress-2')).toHaveTextContent('进度'); // 无里程碑 → 通用徽章
+    // 伴随任务链接（session.task 绑定引用）
+    expect(screen.getByTitle('查看伴随任务 T-9')).toHaveAttribute('href', '#/task/T-9');
+  });
+
+  it('chat.event 携 milestone 枚举 → 里程碑徽章标签（started）', async () => {
+    const state: State = { messages: [] };
+    setup(state, { pollIntervalMs: 600_000 });
+    const sock = await openSocket();
+    const started = msg({ id: 3, kind: 'task_progress', role: 'system', content: '任务已开始执行', milestone: 'started' });
+    state.messages = [started];
+    sock.simulateMessage(chatEvent(1, started));
+    await waitFor(() => expect(screen.getByTestId('chat-progress-3')).toHaveTextContent('开始执行'));
+  });
+});
+/* ---------- 执行中指令注入状态（T-δ）：chat.event 实时收敛徽章 ---------- */
+
+describe('AgentChatPanel × chat.event 注入状态（T-δ）', () => {
+  it('task_inject_ack 后的 chat.event（queued → injected）→ 徽章实时收敛「已注入」', async () => {
+    const state: State = {
+      messages: [msg({ id: 4, role: 'user', content: '补充：加 CSV 导出', inject_state: 'queued' })],
+    };
+    setup(state, { pollIntervalMs: 600_000 });
+    const sock = await openSocket();
+    // 模拟 Hub 时序：agent ack injected → hub 推 chat.event（同 id 推进替换）
+    const injected = msg({ id: 4, role: 'user', content: '补充：加 CSV 导出', inject_state: 'injected' });
+    state.messages = [injected];
+    sock.simulateMessage(chatEvent(1, injected));
+    await waitFor(() => expect(screen.getByTestId('chat-inject-status-4')).toHaveTextContent('已注入'));
+    expect(screen.queryByTestId('chat-inject-card-4')).toBeNull();
+  });
 });

@@ -9,11 +9,11 @@ import {
   type ReactElement,
 } from 'react';
 import { CHAT_IMAGE_MAX_BYTES, CHAT_IMAGE_MAX_PER_MSG, CHAT_TEXT_MAX } from '@taskrelay/shared';
-import { Icon } from './Icon';
+import { Icon, type IconName } from './Icon';
 import { ImageLightbox, type LightboxImage } from './ImageLightbox';
 import { Markdown } from './Markdown';
 import { ApiClient, ApiError, getDefaultClient } from '../api/client';
-import { chatErrorText } from '../constants';
+import { CHAT_INJECT_STATE_LABELS, CHAT_INJECT_VERDICT_LABELS, CHAT_MILESTONE_LABELS, chatErrorText } from '../constants';
 import { useWsStore } from '../ws/context';
 import { detectChatSummarySettlement, type ChatSummarySettled } from './chatSummary';
 import type { ChatMessage, ChatSession } from '../api/types';
@@ -65,6 +65,31 @@ export interface AgentChatPanelProps {
 
 const DEFAULT_POLL_MS = 2000;
 
+/** 任务进度里程碑图标（T-γ）：milestone → Icon 名（icons.gen 清单内）；无/未知 → sparkles */
+const PROGRESS_ICONS: Record<string, IconName> = {
+  started: 'clock',
+  complete: 'check-check',
+  failed: 'circle-x',
+  cancelled: 'ban',
+};
+
+/** 指令注入生命周期图标（T-δ）：inject_state → Icon 名；无/未知 → sparkles */
+const INJECT_ICONS: Record<string, IconName> = {
+  judging: 'sparkles',
+  queued: 'clock',
+  injected: 'check-check',
+  dropped: 'circle-x',
+  ignored: 'ban',
+};
+
+/** 判定意图分类图标（T-δ verdict.verdict → Icon 名）：send=建议注入/提问=对话/无关=叉 */
+const VERDICT_ICONS: Record<string, IconName> = {
+  task_instruction: 'send',
+  task_question: 'messages-square',
+  irrelevant: 'circle-x',
+  unclear: 'sparkles',
+};
+
 export function AgentChatPanel({
   session,
   client,
@@ -84,6 +109,9 @@ export function AgentChatPanel({
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [pollError, setPollError] = useState<string | null>(null);
+  // T-δ 注入确认：单卡在途防抖（禁双击/并发确认）+ 卡内错误行（保留在其他卡片外）
+  const [injectBusyId, setInjectBusyId] = useState<number | null>(null);
+  const [injectError, setInjectError] = useState<{ messageId: number; code: string } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   // 图片收发状态：待发送队列（已预上传）/ 上传中 / 气泡缩略图 URL / 灯箱
   const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
@@ -215,7 +243,8 @@ export function AgentChatPanel({
 
   // 新消息/思考态 → 滚到底部（chat-messages 容器内滚动）；依赖末条 id 而非长度：
   // 轮询整组替换时长度可能不变（pending→replied 同帧），长度依赖会漏滚
-  const visible = messages.filter((m) => m.kind === 'message');
+  // task_progress（T-γ 任务进度卡片）随时间线交织展示：纳入可见集合（新进度也触发滚底）
+  const visible = messages.filter((m) => m.kind === 'message' || m.kind === 'task_progress');
   const pending = visible.some((m) => m.status === 'pending');
   const lastVisibleId = visible.length > 0 ? visible[visible.length - 1].id : null;
   useEffect(() => {
@@ -274,6 +303,22 @@ export function AgentChatPanel({
       setSendError(err instanceof ApiError ? err.code : 'send_failed');
     } finally {
       setSending(false);
+    }
+  };
+
+  /** 注入/忽略确认（T-δ 判定卡片按钮）：confirm 态用户消息 → POST inject → 本地先行替换
+   *  （chat.event 实时帧与轮询同帧冗余合并）；错误入卡内错误行（频控/能力/终态守卫人话文案） */
+  const confirmInject = async (m: ChatMessage, action: 'inject' | 'ignore'): Promise<void> => {
+    if (sessionId === null || m.inject_state !== 'confirm' || injectBusyId !== null) return;
+    setInjectBusyId(m.id);
+    setInjectError(null);
+    try {
+      const updated = await api.confirmChatInject(sessionId, m.id, action);
+      setMessages((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+    } catch (err) {
+      setInjectError({ messageId: m.id, code: err instanceof ApiError ? err.code : 'inject_failed' });
+    } finally {
+      setInjectBusyId(null);
     }
   };
 
@@ -419,7 +464,28 @@ export function AgentChatPanel({
             说说你的大致想法，例如「我想给报表页加导出功能，不确定 CSV 还是 Excel 合适」，Agent 会帮你澄清需求、确认方案；也可点「图片」或 Ctrl+V 粘贴截图辅助说明
           </p>
         ) : (
-          visible.map((m) => (
+          visible.map((m) =>
+            m.kind === 'task_progress' ? (
+              /* 任务进度卡片（T-γ）：区别于对话气泡的窄条系统卡——里程碑徽章 + 一句话进展
+                 + 伴随任务链接（可辨识来源任务与里程碑）；data-milestone 供测试定位 */
+              <div key={m.id} className="chat-progress-card" data-testid={`chat-progress-${m.id}`} data-milestone={m.milestone ?? ''}>
+                <span className="chat-progress-badge">
+                  <Icon name={PROGRESS_ICONS[m.milestone ?? ''] ?? 'sparkles'} size={12} />
+                  {CHAT_MILESTONE_LABELS[m.milestone ?? ''] ?? '进度'}
+                </span>
+                <span className="chat-progress-text">{m.content}</span>
+                {sess?.task ? (
+                  <a
+                    className="chat-progress-task"
+                    href={`#/task/${sess.task.public_id}`}
+                    title={`查看伴随任务 ${sess.task.public_id}`}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {sess.task.public_id}
+                  </a>
+                ) : null}
+              </div>
+            ) : (
             <div key={m.id} className={`chat-msg chat-msg-${m.role}`} data-testid={`chat-msg-${m.role}`}>
               {/* Agent 回复以共享 Markdown 组件渲染（P1；```svg 围栏 → 线框图）；用户消息保持纯文本 + 图片缩略图 */}
               {m.role === 'agent' ? (
@@ -475,8 +541,70 @@ export function AgentChatPanel({
                   </button>
                 </div>
               ) : null}
+              {m.role === 'user' && m.inject_state === 'confirm' && m.verdict ? (
+                /* 判定卡片（T-δ）：执行期消息先经只读判定回合——意图分类 + 依据 + 建议供人工
+                   裁定；点「注入任务」→ 指令于回合边界写入任务正在执行的同一 CLI 会话（不打断
+                   在跑回合）；点「忽略」→ 消息仅留会话。不自动分流（unclear 兜底仍交人工） */
+                <div className="chat-inject-card" data-testid={`chat-inject-card-${m.id}`}>
+                  <div className="chat-inject-verdict">
+                    <span className={`chat-inject-kind kind-${m.verdict.verdict}`}>
+                      <Icon name={VERDICT_ICONS[m.verdict.verdict] ?? 'sparkles'} size={12} />
+                      {CHAT_INJECT_VERDICT_LABELS[m.verdict.verdict] ?? m.verdict.verdict}
+                    </span>
+                    <span className="chat-inject-reason">{m.verdict.reason}</span>
+                  </div>
+                  {m.verdict.suggestion ? <p className="chat-inject-suggestion">{m.verdict.suggestion}</p> : null}
+                  <div className="chat-inject-actions">
+                    <button
+                      type="button"
+                      data-testid={`chat-inject-confirm-${m.id}`}
+                      disabled={injectBusyId !== null}
+                      onClick={() => void confirmInject(m, 'inject')}
+                    >
+                      <Icon name="send" size={14} />
+                      注入任务
+                    </button>
+                    <button
+                      type="button"
+                      className="chat-inject-ignore-btn"
+                      data-testid={`chat-inject-ignore-${m.id}`}
+                      disabled={injectBusyId !== null}
+                      onClick={() => void confirmInject(m, 'ignore')}
+                    >
+                      忽略（仅留会话）
+                    </button>
+                  </div>
+                  {injectError && injectError.messageId === m.id ? (
+                    <p className="chat-inject-error" role="alert" data-testid={`chat-inject-error-${m.id}`}>
+                      {chatErrorText(injectError.code)}
+                    </p>
+                  ) : null}
+                </div>
+              ) : m.role === 'user' && m.inject_state ? (
+                /* 注入状态徽章（T-δ 生命周期）：judging=判定回合进行中；queued=已确认排队
+                   （回合边界生效）；injected=已注入任务线程；dropped=已作废（任务终态）；
+                   ignored=已忽略（消息仅留会话） */
+                <div className="chat-inject-status" data-testid={`chat-inject-status-${m.id}`}>
+                  <span className={`chat-inject-badge st-${m.inject_state}`}>
+                    <Icon name={INJECT_ICONS[m.inject_state] ?? 'sparkles'} size={12} />
+                    {CHAT_INJECT_STATE_LABELS[m.inject_state] ?? m.inject_state}
+                  </span>
+                  <span className="chat-inject-note">
+                    {m.inject_state === 'judging'
+                      ? 'Agent 正在判定这条消息与执行中任务的关系…'
+                      : m.inject_state === 'queued'
+                        ? '指令将在当前回合结束后注入任务执行线程'
+                        : m.inject_state === 'injected'
+                          ? '指令已注入任务执行线程（同一 CLI 会话续行）'
+                          : m.inject_state === 'dropped'
+                            ? '任务已到终态，注入作废（消息保留在会话）'
+                            : '已忽略：消息仅保留在会话，不进任务'}
+                  </span>
+                </div>
+              ) : null}
             </div>
-          ))
+            )
+          )
         )}
         {pending ? (
           <div className="chat-msg chat-msg-agent" data-testid="chat-pending">

@@ -659,6 +659,9 @@ describe('DTO 映射', () => {
       status: 'replied',
       error: null,
       attachments: [],
+      milestone: null,
+      inject_state: null,
+      verdict: null,
       created_at: (row as { created_at: string }).created_at,
     });
     const withImg = mkMessageWithImages(sid, 'user', '照这个做', [{ id: 3, filename: 'a.png', mime_type: 'image/png', size: 9 }]);

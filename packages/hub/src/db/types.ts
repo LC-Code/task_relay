@@ -128,12 +128,19 @@ export interface ChatMessageRow {
   id: number;
   chat_session_id: number;
   role: 'user' | 'agent' | 'system';
-  kind: 'message' | 'summarize_request' | 'summary';
+  kind: 'message' | 'summarize_request' | 'summary' | 'task_progress';
   content: string;
   status: 'pending' | 'replied' | 'failed';
   error: string | null;
   /** 用户随消息上传的图片元数据 JSON 数组 [{id,filename,mime_type,size}]（无图 null） */
   attachments_json: string | null;
+  /** 任务进度里程碑（T-γ CHAT_MILESTONES：started/complete/failed/cancelled；
+   *  仅 kind=task_progress 行携带，其余 null） */
+  milestone: string | null;
+  /** 执行中指令注入生命周期（T-δ CHAT_INJECT_STATES；仅伴随会话绑定非终态任务期间的用户行，其余 null） */
+  inject_state: string | null;
+  /** 判定回合产物 JSON {"verdict","reason","suggestion?"}（inject_state≥confirm 行携带；无 null） */
+  verdict_json: string | null;
   created_at: string;
 }
 

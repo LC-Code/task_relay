@@ -1,6 +1,9 @@
 import { z } from 'zod';
 import {
   CHAT_IMAGE_MAX_PER_MSG,
+  CHAT_INJECT_STATES,
+  CHAT_INJECT_VERDICTS,
+  CHAT_MILESTONES,
   CHAT_MESSAGE_KINDS,
   CHAT_ROLES,
   CHAT_SESSION_LIST_LIMIT,
@@ -214,6 +217,21 @@ export const ChatSummarySchema = z
   .object({ title: z.string().min(1).max(TITLE_MAX), description: z.string().max(TEXT_MAX) })
   .strict();
 
+/** 判定回合产物（chat_messages.verdict_json 解析；T-δ）：意图分类 + 一句话依据 + 给用户的建议。
+ *  verdict=unclear 为解析失败兜底（不自动分流，仍出确认按钮交人工裁定） */
+export const ChatInjectVerdictSchema = z
+  .object({
+    verdict: z.enum(CHAT_INJECT_VERDICTS),
+    reason: z.string().max(500),
+    suggestion: z.string().max(500).optional(),
+  })
+  .strict();
+export type ChatInjectVerdict = z.infer<typeof ChatInjectVerdictSchema>;
+
+/** 注入确认请求（POST /api/chat/sessions/:id/messages/:messageId/inject）：
+ *  inject=确认注入任务线程（回合边界）；ignore=忽略（消息仅留会话） */
+export const ChatInjectConfirmRequestSchema = z.object({ action: z.enum(['inject', 'ignore']) }).strict();
+
 /** 会话绑定任务引用（T-β 互链）：会话行上最近一条 chat_session_id 指向本会话的任务
  *  （converted 徽章「已转化 T-xx」+「接续任务」followup 预填源 / active 伴随任务标识）；
  *  无绑定任务 → null */
@@ -241,7 +259,10 @@ export const ChatSessionSchema = z
   .strict();
 
 /** 聊天消息 DTO（status 跟踪 Agent 回合：pending 等待回复 / failed 时 error 存原因；
- *  attachments = 用户随消息上传的图片元数据，无图为空数组） */
+ *  attachments = 用户随消息上传的图片元数据，无图为空数组。
+ *  milestone = 任务进度里程碑标识（T-γ：仅 kind=task_progress 行携带，其余恒 null）。
+ *  inject_state / verdict = 执行中指令注入生命周期与判定产物（T-δ：仅伴随会话绑定
+ *  非终态任务期间的用户消息行携带，其余恒 null） */
 export const ChatMessageSchema = z
   .object({
     id: z.number().int(),
@@ -251,6 +272,9 @@ export const ChatMessageSchema = z
     status: z.enum(CHAT_TURN_STATUSES),
     error: z.string().nullable(),
     attachments: z.array(ChatImageAttachmentSchema),
+    milestone: z.enum(CHAT_MILESTONES).nullable(),
+    inject_state: z.enum(CHAT_INJECT_STATES).nullable(),
+    verdict: ChatInjectVerdictSchema.nullable(),
     created_at: z.string(),
   })
   .strict();

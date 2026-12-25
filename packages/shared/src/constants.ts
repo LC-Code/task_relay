@@ -105,8 +105,10 @@ export type ChatSessionStatus = (typeof CHAT_SESSION_STATUSES)[number];
 export const CHAT_ROLES = ['user', 'agent', 'system'] as const;
 export type ChatRole = (typeof CHAT_ROLES)[number];
 
-/** 聊天消息类别：message=常规对话；summarize_request=总结请求（元回合）；summary=总结结果（元回合） */
-export const CHAT_MESSAGE_KINDS = ['message', 'summarize_request', 'summary'] as const;
+/** 聊天消息类别：message=常规对话；summarize_request=总结请求（元回合）；summary=总结结果（元回合）；
+ *  task_progress=任务进度（T-γ：任务线程向伴随会话回传的里程碑/收尾消息，role=system 纯下行，
+ *  不触发 chat_assign 回合、不占会话 busy） */
+export const CHAT_MESSAGE_KINDS = ['message', 'summarize_request', 'summary', 'task_progress'] as const;
 export type ChatMessageKind = (typeof CHAT_MESSAGE_KINDS)[number];
 
 /** 聊天消息回合状态：pending=等待 Agent 回复；replied=已回复；failed=失败（error 列存原因） */
@@ -143,11 +145,49 @@ export const CHAT_SESSION_PREVIEW_MAX = 80;
 /** 会话列表返回条数上限（按 active 优先 + updated_at 倒序） */
 export const CHAT_SESSION_LIST_LIMIT = 100;
 
+/* ---------- 任务进度进伴随会话（T-γ：chat_progress 帧 + task_progress 消息） ---------- */
+
+/** 任务进度里程碑（chat_messages.milestone / chat_progress.milestone）：固定事件标识——
+ *  started=开始执行（runner 回传）；complete/failed/cancelled=终态收尾（hub 生命周期落库，
+ *  时序保证：收尾消息先落库、会话后转 converted）。内容里程碑（探索完成/方案定稿/实现完成/
+ *  测试通过/准备提交/遇到阻塞）由 agent 以 CHAT_PROGRESS: <一句话> 标记行自述，不占枚举。 */
+export const CHAT_MILESTONES = ['started', 'complete', 'failed', 'cancelled'] as const;
+export type ChatMilestone = (typeof CHAT_MILESTONES)[number];
+
+/** 单条进度消息内容上限（一句话级别；CHAT_PROGRESS 标记行解析层与 chat_progress 帧同源） */
+export const CHAT_PROGRESS_MAX_LEN = 300;
+
+/* ---------- 执行中用户指令注入（T-δ：判定确认 → task_inject 帧 → 回合边界注入） ---------- */
+
+/** 用户消息注入生命周期（chat_messages.inject_state，仅伴随会话绑定非终态任务期间的用户行携带）：
+ *  judging=判定回合进行中（chat-runner 只读判定）→ confirm=判定完成待人工确认（注入/忽略按钮）
+ *  → queued=已确认注入排队（task_inject 下发，等 agent ack）→ injected=已写入任务 CLI 会话 /
+ *  dropped=已丢弃（任务终态取消/执行侧不可注入/判定失败）；ignored=用户选择忽略（仅留会话） */
+export const CHAT_INJECT_STATES = ['judging', 'confirm', 'queued', 'injected', 'dropped', 'ignored'] as const;
+export type ChatInjectState = (typeof CHAT_INJECT_STATES)[number];
+
+/** 判定回合意图分类（chat_messages.verdict_json.verdict；unclear=解析失败兜底——仍交人工确认） */
+export const CHAT_INJECT_VERDICTS = ['task_instruction', 'task_question', 'irrelevant', 'unclear'] as const;
+export type ChatInjectVerdictKind = (typeof CHAT_INJECT_VERDICTS)[number];
+
+/** 单任务待注入（queued）上限：超出拒绝确认（频控，防排队注入堆积） */
+export const TASK_INJECT_PENDING_MAX = 5;
+
+/** task_inject_ack.state 枚举（Agent→Hub 注入状态回执）：queued=已持有待写入（等待回合边界/
+ *  下一轮 run）；injected=已写入任务 CLI 会话 stdin；dropped=不可注入（无活动执行/写入失败） */
+export const TASK_INJECT_ACK_STATES = ['queued', 'injected', 'dropped'] as const;
+export type TaskInjectAckState = (typeof TASK_INJECT_ACK_STATES)[number];
+/** agent 上报进度条数 hub 兜底上限（纪律块约定全任务约 5-15 条；超出丢弃不落库防刷屏；
+ *  hub 侧固定事件（4-5 条/轮）不计入该配额——状态机驱动无滥用向量） */
+export const CHAT_PROGRESS_MAX_PER_TASK = 30;
+
 /* ---------- Agent 升级通道与取消回滚（docs/agent-upgrade.md §5-§10，二期） ---------- */
 
 /** Agent 能力声明（hello.caps 可选字段的已知取值）：hub 以 caps 判定「可推送升级 / 仅手动」——
- *  机器判定靠能力声明，不靠版本算术（版本只用于排序与展示，§5）。旧 agent 无此字段 → 手动路径。 */
-export const AGENT_CAPS = ['upgrade'] as const;
+ *  机器判定靠能力声明，不靠版本算术（版本只用于排序与展示，§5）。旧 agent 无此字段 → 手动路径。
+ *  inject=执行中指令注入（T-δ task_inject 帧识别与 stdin 写入；hub 对无此 cap 的 agent 拒绝
+ *  注入确认 inject_unsupported——旧 agent 帧被安全忽略，注入会永卡 queued，须前置拒绝）。 */
+export const AGENT_CAPS = ['upgrade', 'inject'] as const;
 export type AgentCap = (typeof AGENT_CAPS)[number];
 
 /** 推送升级失败阶段（upgrade_failed.stage，§6 帧表）：download/sha256 校验/换包/依赖/任务回滚/监督器重启 */

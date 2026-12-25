@@ -409,6 +409,14 @@ export class ApiClient {
     return res.message_id;
   }
 
+  /** 注入/忽略确认（T-δ 判定卡片按钮）：inject=确认注入任务线程（429 inject_cap 频控；
+   *  409 invalid_state/task_not_active/inject_unsupported）；ignore=忽略仅留会话。
+   *  返回更新后消息行（inject_state 前进：queued/ignored——chat.event 实时收敛同帧冗余） */
+  async confirmChatInject(id: number, messageId: number, action: 'inject' | 'ignore'): Promise<ChatMessage> {
+    const res = await this.request<{ message: ChatMessage }>('POST', `/api/chat/sessions/${id}/messages/${messageId}/inject`, { action });
+    return res.message;
+  }
+
   /** 结束会话（会话页显式弃置；幂等，历史保留只读）。伴随期（绑定非终态任务）Hub 409 chat_session_bound */
   async deleteChatSession(id: number): Promise<void> {
     await this.request<void>('DELETE', `/api/chat/sessions/${id}`);

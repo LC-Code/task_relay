@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { resolveOutcome, parseMarkers } from '@taskrelay/shared';
 import { runTask, inferArtifactKind, type RunnerDeps, type SentFrame } from '../src/runner.js';
+import { TaskInjectBridge, type SteerWiring } from '../src/inject-bridge.js';
 
 /** 假 SDK 消息流 */
 function fakeQuery(messages: unknown[], opts: { sessionId?: string } = { sessionId: 'sid-1' }) {
@@ -363,5 +364,178 @@ describe('FILE 标记产物上传（PRD F5）', () => {
     } finally {
       logSpy.mockRestore();
     }
+  });
+});
+
+/* ---------- 伴随会话进度回传（T-γ：CHAT_PROGRESS 标记行 → chat_progress 帧） ---------- */
+
+describe('chat_progress 伴随会话回传（T-γ）', () => {
+  const progressFrames = (sent: SentFrame[]) => sent.filter((f) => f.type === 'chat_progress');
+
+  it('assign.chat_id 存在 → init 即发 started 进度帧（milestone=started）；标记行里程碑先于 complete 帧逐条回传', async () => {
+    const deps = makeDeps({
+      query: fakeQuery([
+        assistantText('CHAT_PROGRESS: 探索完成：已定位相关文件\nCHAT_PROGRESS: 实现完成：改动已落盘'),
+        resultMsg(),
+      ]) as unknown as RunnerDeps['query'],
+    });
+    await runTask(conn(deps), { ...assign, chat_id: 9 }, deps);
+    const frames = progressFrames(deps.sent);
+    // 1 条 started（固定事件）+ 2 条里程碑（去重后）——顺序：started 在前、里程碑先于 complete
+    expect(frames).toHaveLength(3);
+    expect(frames[0]).toMatchObject({ chat_id: 9, task_id: 'T-1', content: expect.stringContaining('已开始执行'), milestone: 'started' });
+    expect(frames[1]).toMatchObject({ chat_id: 9, task_id: 'T-1', content: '探索完成：已定位相关文件' });
+    expect(frames[2]).toMatchObject({ chat_id: 9, task_id: 'T-1', content: '实现完成：改动已落盘' });
+    expect((frames[1] as { milestone?: string }).milestone).toBeUndefined(); // 内容里程碑不带枚举（agent 自述）
+    const completeIdx = deps.sent.findIndex((f) => f.type === 'complete');
+    expect(completeIdx).toBeGreaterThan(-1);
+    expect(deps.sent.indexOf(frames[2] as SentFrame)).toBeLessThan(completeIdx); // 里程碑先于 complete 帧（任务存活期）
+  });
+
+  it('围栏内的 CHAT_PROGRESS 不回传（假阳防护）；重复行去重', async () => {
+    const deps = makeDeps({
+      query: fakeQuery([
+        assistantText('\u8d28\u7ea6\n```\nCHAT_PROGRESS: \u56f4\u680f\u5185\u5047\u9633\n```\nCHAT_PROGRESS: \u6d4b\u8bd5\u901a\u8fc7\nCHAT_PROGRESS: \u6d4b\u8bd5\u901a\u8fc7\n\u7ed3\u679c'),
+        resultMsg(),
+      ]) as unknown as RunnerDeps['query'],
+    });
+    await runTask(conn(deps), { ...assign, chat_id: 4 }, deps);
+    const frames = progressFrames(deps.sent);
+    expect(frames).toHaveLength(2); // started + 1 条去重里程碑（围栏内忽略）
+    expect(frames[1]).toMatchObject({ content: '\u6d4b\u8bd5\u901a\u8fc7' });
+  });
+
+  it('ask 结局同样回传里程碑（进度不因结局作废；先于 question 帧）', async () => {
+    const deps = makeDeps({
+      query: fakeQuery([
+        assistantText('CHAT_PROGRESS: 方案定稿：两个候选\nTASK_RELAY_ASK: \u9009\u54ea\u4e2a'),
+        resultMsg(),
+      ]) as unknown as RunnerDeps['query'],
+    });
+    await runTask(conn(deps), { ...assign, chat_id: 7 }, deps);
+    const frames = progressFrames(deps.sent);
+    expect(frames.map((f) => f.content)).toContain('方案定稿：两个候选');
+    const qIdx = deps.sent.findIndex((f) => f.type === 'question');
+    expect(deps.sent.indexOf(frames[1] as SentFrame)).toBeLessThan(qIdx);
+  });
+
+  it('未绑定任务（无 chat_id）→ 全程零 chat_progress 帧', async () => {
+    const deps = makeDeps({
+      query: fakeQuery([assistantText('CHAT_PROGRESS: \u4e0d\u56de\u4f20'), resultMsg()]) as unknown as RunnerDeps['query'],
+    });
+    await runTask(conn(deps), assign, deps); // assign 无 chat_id
+    expect(progressFrames(deps.sent)).toHaveLength(0);
+    expect(deps.sent.find((f) => f.type === 'complete')).toBeTruthy();
+  });
+
+  it('标记行不改变结局判定：含 CHAT_PROGRESS 无 FILE/SPLIT → plain 仍落 complete', async () => {
+    const deps = makeDeps({
+      query: fakeQuery([assistantText('CHAT_PROGRESS: \u7eaf\u8fdb\u5ea6\u4e0d\u5f71\u54cd\u7ed3\u5c40'), resultMsg()]) as unknown as RunnerDeps['query'],
+    });
+    await runTask(conn(deps), { ...assign, chat_id: 5 }, deps);
+    expect(deps.sent.find((f) => f.type === 'complete')).toBeTruthy();
+    expect(resolveOutcome(parseMarkers('CHAT_PROGRESS: \u7eaf\u8fdb\u5ea6')).kind).toBe('plain');
+  });
+});
+
+/* ---------- 执行中指令注入（T-δ：注入桥 → steer 接线 → 回合边界判定） ---------- */
+
+describe('runTask 注入接线（T-δ：injector → steer → 回合边界）', () => {
+  interface InjectAcks {
+    item: { messageId: number; content: string };
+    state: 'queued' | 'injected' | 'dropped';
+  }
+
+  /** 假执行器（cli/sdk 同形契约）：steer.onReady 对接桥（stdin 写入函数登记）；
+   *  offerUntilResult = 在首个 result 前注入一条（模拟 hub 在回合进行中下发 task_inject），
+   *  第二个 result 为终局（无新写入 → runner 收尾 endInput + complete）。 */
+  const injectableQuery = (ctx: {
+    bridge: TaskInjectBridge;
+    acks: InjectAcks[];
+    writes: string[];
+    ended: number;
+    seenOptions: Array<Record<string, unknown>>;
+  }) =>
+    async function* query(options: Record<string, unknown>): AsyncGenerator<unknown> {
+      ctx.seenOptions.push(options);
+      const steer = (options as { steer?: SteerWiring }).steer;
+      // 执行器 stdin 就绪：登记写入/收尾（对接桥 attach——真实路径与 cli-executor 同形）
+      steer?.onReady(
+        (content) => {
+          ctx.writes.push(content);
+          return true;
+        },
+        () => {
+          ctx.ended += 1;
+        },
+      );
+      yield { type: 'system', subtype: 'init', session_id: 'sid-1', model: 'm' };
+      yield assistantText('第一回合：完成主体改动');
+      // 回合进行中（首个 result 尚未产出）：hub 确认注入 → 桥即写 stdin（CLI 按回合边界排队生效）
+      ctx.bridge.offer({ messageId: 3, content: '请补充测试覆盖' });
+      yield resultMsg({ result: 'round-1' });
+      yield assistantText('第二回合：按注入指令补齐');
+      yield resultMsg({ result: 'round-2' });
+    };
+
+  const injectCtx = (): {
+    bridge: TaskInjectBridge;
+    acks: InjectAcks[];
+    writes: string[];
+    ended: number;
+    seenOptions: Array<Record<string, unknown>>;
+  } => {
+    const acks: InjectAcks[] = [];
+    const bridge = new TaskInjectBridge((item, state) => acks.push({ item, state }));
+    return { bridge, acks, writes: [], ended: 0, seenOptions: [] };
+  };
+
+  it('注入写入 → ack injected；result 回合边界有写入 → 跳过终态续消费（第二回合生效）；终局 endInput + complete', async () => {
+    const ctx = injectCtx();
+    const deps = makeDeps({ query: injectableQuery(ctx) as unknown as RunnerDeps['query'] });
+    await runTask(conn(deps), { ...assign, injector: ctx.bridge }, deps);
+    // steer 已进执行器选项（onReady 对接桥写入）
+    expect((ctx.seenOptions[0] as { steer?: unknown }).steer).toBeDefined();
+    // 注入即写即回执（写入内容包【用户注入】语境块——与桥单测同源）
+    expect(ctx.writes).toHaveLength(1);
+    expect(ctx.writes[0]).toContain('【用户注入 · 来自伴随会话');
+    expect(ctx.writes[0]).toContain('请补充测试覆盖');
+    expect(ctx.acks).toEqual([{ item: { messageId: 3, content: '请补充测试覆盖' }, state: 'injected' }]);
+    // 终局收尾：执行器输入流关闭一次（endInput）+ complete 帧（第二回合文本入 result）
+    expect(ctx.ended).toBe(1);
+    const complete = deps.sent.find((f) => f.type === 'complete') as { result: string } | undefined;
+    expect(complete).toBeTruthy();
+    expect(complete?.result).toContain('第二回合');
+  });
+
+  it('无写入的 result → 直接终局（takePendingWrites=0）：单回合 complete + endInput 一次', async () => {
+    const ctx = injectCtx();
+    const plainQuery = async function* query(options: Record<string, unknown>): AsyncGenerator<unknown> {
+      ctx.seenOptions.push(options);
+      const steer = (options as { steer?: SteerWiring }).steer;
+      steer?.onReady(
+        () => true,
+        () => {
+          ctx.ended += 1;
+        },
+      );
+      yield { type: 'system', subtype: 'init', session_id: 'sid-1', model: 'm' };
+      yield assistantText('单回合完成');
+      yield resultMsg();
+    };
+    const deps = makeDeps({ query: plainQuery as unknown as RunnerDeps['query'] });
+    await runTask(conn(deps), { ...assign, injector: ctx.bridge }, deps);
+    expect(ctx.acks).toEqual([]); // 无注入 → 无回执
+    expect(ctx.ended).toBe(1);
+    expect(deps.sent.filter((f) => f.type === 'complete')).toHaveLength(1);
+  });
+
+  it('无 injector → 不传 steer（聊天通道/普通任务零影响）', async () => {
+    const ctx = injectCtx();
+    const deps = makeDeps({ query: injectableQuery(ctx) as unknown as RunnerDeps['query'] });
+    await runTask(conn(deps), assign, deps); // assign 无 injector
+    expect((ctx.seenOptions[0] as { steer?: unknown }).steer).toBeUndefined();
+    expect(ctx.writes).toEqual([]); // 桥未接线 → offer 无写入（假执行器里 offer 已跑但桥独立实例）
+    expect(deps.sent.find((f) => f.type === 'complete')).toBeTruthy();
   });
 });

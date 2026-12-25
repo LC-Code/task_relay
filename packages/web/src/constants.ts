@@ -64,6 +64,11 @@ export const CHAT_ERROR_LABELS: Record<string, string> = {
   not_image: '仅支持图片文件（png/jpeg/webp/gif）',
   upload_failed: '图片上传失败，请重试',
   size_exceeded: '图片超过大小上限，请压缩后重试',
+  // T-δ 执行中指令注入（判定卡片确认动作的守卫错误）
+  inject_cap: '待注入指令已达上限（5 条），请等已注入指令生效后再确认新的',
+  inject_unsupported: '执行 Agent 版本不支持指令注入（缺少 inject 能力），请先升级 Agent',
+  task_not_active: '绑定任务已到终态（不再执行中），注入随之作废',
+  invalid_state: '这条消息不在待确认状态（可能已处理过），请刷新会话后重试',
 };
 
 /** 聊天会话状态标签（T-β 三态）：会话中心徽章与筛选文案 */
@@ -71,6 +76,36 @@ export const CHAT_STATUS_LABELS: Record<string, string> = {
   active: '进行中',
   converted: '已转化',
   closed: '已结束',
+};
+
+/** 任务进度里程碑标签（T-γ：chat_messages.milestone，与 shared CHAT_MILESTONES 对齐；
+ *  未知值回落「进度」（旧 hub 前向兼容） */
+export const CHAT_MILESTONE_LABELS: Record<string, string> = {
+  started: '开始执行',
+  complete: '完成',
+  failed: '执行出错',
+  cancelled: '已取消',
+};
+
+/** 指令注入生命周期标签（T-δ：chat_messages.inject_state，与 shared CHAT_INJECT_STATES
+ *  对齐；judging=判定回合进行中，confirm=待人工确认，queued=已确认排队待注入，
+ *  injected=已注入任务线程，dropped=已作废（任务终态/不可注入），ignored=已忽略仅留会话） */
+export const CHAT_INJECT_STATE_LABELS: Record<string, string> = {
+  judging: '判定中',
+  confirm: '待确认',
+  queued: '待注入',
+  injected: '已注入',
+  dropped: '已作废',
+  ignored: '已忽略',
+};
+
+/** 判定意图分类标签（T-δ：verdict.verdict，与 shared CHAT_INJECT_VERDICTS 对齐；
+ *  供确认卡片呈现「这条消息与任务的关系」供人工裁定） */
+export const CHAT_INJECT_VERDICT_LABELS: Record<string, string> = {
+  task_instruction: '任务相关指令',
+  task_question: '任务相关提问',
+  irrelevant: '与任务无关',
+  unclear: '未能判定',
 };
 
 /** 聊天错误码 → 中文指引：精确匹配 → executor_error 前缀族（附细节）→ 原文回落 */

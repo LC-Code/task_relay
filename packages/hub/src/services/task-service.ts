@@ -22,7 +22,7 @@ import {
   resolveNotificationsForTask,
   updateTaskStatus,
 } from '../db/repositories.js';
-import type { ChatSessionRow, TaskRow, UploadRow } from '../db/types.js';
+import type { ChatMessageRow, ChatSessionRow, TaskRow, UploadRow } from '../db/types.js';
 import { buildExecutionHistoryBlock } from './execution-history.js';
 import { createTaskNotification } from './notification-service.js';
 import {
@@ -30,9 +30,11 @@ import {
   collectChatImageIds,
   convertChatSession,
   countActiveBoundTasks,
+  dropQueuedInjects,
   getChatSessionRow,
   hasActivePendingTurn,
   reactivateChatSession,
+  recordTaskProgress,
 } from './chat-service.js';
 
 /**
@@ -81,11 +83,16 @@ export interface AssignPayload {
   auto_commit_push?: boolean;
   /** 任务图片附件（仅图片 mime；无附件时省略键） */
   attachments?: AssignAttachment[];
+  /** 伴随会话内部 id（T-γ）：任务绑定聊天会话时下发——Agent 回传 chat_progress 帧寻址用；
+   *  未绑定任务省略（Agent 零 chat_progress 行为） */
+  chat_id?: number;
 }
 
 const SUMMARY_MAX = 800;
 const MSG_CONTENT_MAX = 300;
 const MSG_RECENT_MAX = 10;
+/** 任务进度收尾摘要内容截断（T-γ complete/failed 固定事件附带的 result/error 摘录长度） */
+const PROGRESS_SUMMARY_MAX = 200;
 /** 任务图片附件总额上限：显式 image_ids + 聊天图片 + 会话 SVG 转存合并去重后 ≤20
  *  （与 CreateTaskRequestSchema image_ids max 同量级；超限按优先级截断，定稿验收样例优先保） */
 const TASK_IMAGE_TOTAL_MAX = 20;
@@ -218,6 +225,23 @@ export const DISCIPLINE_BLOCK = [
 ].join('\n');
 
 /**
+ * 伴随会话进度纪律块（T-γ）：任务绑定聊天会话（chat_session_id 非空）时追加——指示执行方在
+ * 关键里程碑以 CHAT_PROGRESS: <一句话> 标记行向伴随会话回传进展（runner 最终输出层解析 →
+ * chat_progress 帧 → 会话时间线「任务进度卡片」）。未绑定任务不追加（Agent 零 chat_progress 行为）。
+ */
+export const CHAT_PROGRESS_DISCIPLINE_BLOCK = [
+  '【伴随会话进度 · 平台自动追加】',
+  '本任务绑定有需求沟通会话（伴随频道）：执行进展会实时同步到该会话，供任务发起方了解进度。',
+  '在关键里程碑用独立标记行向伴随会话报告一句话进展：',
+  'CHAT_PROGRESS: <一句话进展>',
+  '约定：',
+  '1. 节点建议：探索完成 / 方案定稿 / 实现完成 / 测试通过 / 准备提交 / 遇到阻塞（全任务约 5-15 条，重质不重量）；',
+  '2. 句式建议「<里程碑>：<结论或详情>」（如「测试通过：单元测试全绿，覆盖率达标」），一句话即可，不要多段长文；',
+  '3. 标记行独立成行、置于代码围栏之外（围栏内的标记行不会被解析）；重复内容会被去重；',
+  '4. 该标记行只用于进度汇报，不影响任务流程与结果（TASK_RELAY_FILE / TASK_RELAY_ASK 等标记行照常）。',
+].join('\n');
+
+/**
  * 验收样例块（需求沟通定稿线框转存）：任务 svg 附件按文件名约定分为定稿（验收基线）与
  * 草稿（参考）。定稿图已随 assign 帧 attachments 下发（Agent 下载后本地路径在 prompt 开头
  * 【任务参考图片】块），此处点名要求 Read 对照、作为验收标准执行。无 svg 附件 → null。
@@ -276,7 +300,9 @@ export function buildAssignPrompt(db: Database.Database, task: TaskRow): string 
   if (history) parts.push(history);
   const base = parts.length > 0 ? `${parts.join('\n')}\n\n【本次要做】\n${body}` : body;
   const acceptance = buildAcceptanceSamplesBlock(db, task);
-  return `${base}${acceptance ? `\n\n${acceptance}` : ''}\n\n${DISCIPLINE_BLOCK}\n\n${VISUAL_ACCEPTANCE_BLOCK}`;
+  // 伴随会话进度纪律块（T-γ）：仅绑定会话的任务追加（否则 Agent 零 chat_progress 行为）
+  const progressBlock = task.chat_session_id !== null ? CHAT_PROGRESS_DISCIPLINE_BLOCK : null;
+  return `${base}${acceptance ? `\n\n${acceptance}` : ''}${progressBlock ? `\n\n${progressBlock}` : ''}\n\n${DISCIPLINE_BLOCK}\n\n${VISUAL_ACCEPTANCE_BLOCK}`;
 }
 
 /** 派发优先级排序 SQL 片段：urgent 最高；序由 shared PRIORITIES 派生（单一事实源），越靠前 rank 越小 */
@@ -322,6 +348,8 @@ export function dispatchNext(db: Database.Database, agentId: number, exclude: Re
     max_budget_usd: next.max_budget_usd ?? undefined,
     auto_commit_push: next.auto_commit_push === 1,
     ...(attachments.length > 0 ? { attachments } : {}),
+    // T-γ 伴随会话：绑定会话任务下发 chat_id（chat_progress 帧回传寻址）；未绑定省略
+    ...(next.chat_session_id !== null ? { chat_id: next.chat_session_id } : {}),
   };
 }
 
@@ -332,8 +360,10 @@ function byPublicId(db: Database.Database, publicId: string, userId?: number): T
   return task;
 }
 
-/** started：仅 assigned→running（对账分支由 reconcile 服务单独处理） */
-export function handleStarted(db: Database.Database, publicId: string, sessionId: string): ServiceResult {
+/** started：仅 assigned→running（对账分支由 reconcile 服务单独处理）。
+ *  T-γ 固定事件：绑定会话任务落「开始执行」进度消息（runner 侧时机——CLI 会话就绪即报，
+ *  与 chat_progress 里程碑同管道；progress 返回供 gateway 推 chat.event） */
+export function handleStarted(db: Database.Database, publicId: string, sessionId: string): ServiceResult<{ progress: ChatMessageRow | null }> {
   const task = byPublicId(db, publicId);
   if (!task) return { ok: false, code: 'not_found' };
   if (task.status !== 'assigned' || !canTransition(task.status as TaskStatus, 'running')) {
@@ -341,15 +371,19 @@ export function handleStarted(db: Database.Database, publicId: string, sessionId
   }
   updateTaskStatus(db, task.id, task.user_id, ['assigned'], 'running');
   db.prepare('UPDATE tasks SET session_id = ? WHERE id = ?').run(sessionId, task.id);
-  return { ok: true };
+  const progress = recordTaskProgress(db, task, 'started', `任务 ${publicId} 开始执行`);
+  return { ok: true, progress };
 }
 
-/** complete：running/waiting_confirm→done（waiting_confirm 收 complete=问题作废）；终止态守卫 */
+/** complete：running/waiting_confirm→done（waiting_confirm 收 complete=问题作废）；终止态守卫。
+ *  T-γ 收尾时序：完成进度消息（附 result_summary 摘要）先落库——会话仍 active——
+ *  随后才转 converted（保证收尾摘要在归档会话内可见，重进会话可读）。
+ *  T-δ：终态取消 pending 注入（queued→dropped，随任务结束作废）。 */
 export function handleComplete(
   db: Database.Database,
   publicId: string,
   payload: { session_id: string; result: string; cost_usd?: number; model_usage?: Record<string, unknown>; num_turns?: number; diff?: string; commits?: Array<{ sha: string; message: string }> },
-): ServiceResult {
+): ServiceResult<{ progress: ChatMessageRow | null; droppedInjects: ChatMessageRow[] }> {
   const task = byPublicId(db, publicId);
   if (!task) return { ok: false, code: 'not_found' };
   if (isTerminal(task.status as TaskStatus) || !canTransition(task.status as TaskStatus, 'done')) {
@@ -367,22 +401,33 @@ export function handleComplete(
     payload.commits ? JSON.stringify(payload.commits) : null,
     task.id,
   );
+  // T-γ 固定事件（complete，hub 侧终态收尾）：先落库（会话仍 active）、后转 converted
+  const progress = recordTaskProgress(db, task, 'complete', `任务完成：${payload.result.slice(0, PROGRESS_SUMMARY_MAX)}`);
+  // T-δ 终态取消 pending 注入（先于会话转 converted——dropped 行随 chat.event 下行可见）
+  const droppedInjects = dropQueuedInjects(db, task.chat_session_id);
   // 会话伴随收尾（T-β）：绑定会话 → converted（归档只读+接续入口；仅 active 行生效）
   convertChatSession(db, task.chat_session_id);
   // 系统通知：任务完成 → 属主通知中心（与状态迁移同路径，通知必达）
   createTaskNotification(db, { user_id: task.user_id, task_id: task.id, type: 'task_done', detail: payload.result });
-  return { ok: true };
+  return { ok: true, progress, droppedInjects };
 }
 
-/** fail：非终止态→failed（reason 入 error 列） */
-export function handleFail(db: Database.Database, publicId: string, reason: string, detail?: string): ServiceResult {
+/** fail：非终止态→failed（reason 入 error 列）。
+ *  T-γ 固定事件（failed，hub 侧终态收尾）：出错摘要先落库、后转 converted（同 handleComplete 时序）。
+ *  T-δ：终态取消 pending 注入（同 handleComplete）。 */
+export function handleFail(db: Database.Database, publicId: string, reason: string, detail?: string): ServiceResult<{ progress: ChatMessageRow | null; droppedInjects: ChatMessageRow[] }> {
   const task = byPublicId(db, publicId);
   if (!task) return { ok: false, code: 'not_found' };
   if (isTerminal(task.status as TaskStatus) || !canTransition(task.status as TaskStatus, 'failed')) {
     return { ok: false, code: 'terminal_state' };
   }
   updateTaskStatus(db, task.id, task.user_id, [task.status], 'failed');
-  db.prepare('UPDATE tasks SET error = ? WHERE id = ?').run(detail ? `${reason}: ${detail}` : reason, task.id);
+  const failText = detail ? `${reason}: ${detail}` : reason;
+  db.prepare('UPDATE tasks SET error = ? WHERE id = ?').run(failText, task.id);
+  // T-γ 固定事件（failed）：先落库、后转 converted
+  const progress = recordTaskProgress(db, task, 'failed', `任务失败：${failText.slice(0, PROGRESS_SUMMARY_MAX)}`);
+  // T-δ 终态取消 pending 注入
+  const droppedInjects = dropQueuedInjects(db, task.chat_session_id);
   // 会话伴随收尾（T-β）：绑定会话 → converted（同 handleComplete）
   convertChatSession(db, task.chat_session_id);
   // 系统通知：任务失败 → 属主通知中心（body=失败原因摘录）
@@ -390,22 +435,32 @@ export function handleFail(db: Database.Database, publicId: string, reason: stri
     user_id: task.user_id,
     task_id: task.id,
     type: 'task_failed',
-    detail: detail ? `${reason}: ${detail}` : reason,
+    detail: failText,
   });
-  return { ok: true };
+  return { ok: true, progress, droppedInjects };
 }
 
 /** cancel：可取消集合→cancelled；返回 wasRunning/agent_id 供 WS 层发 cancel 帧。
  *  会话软解绑（T-β）：绑定会话回 active（可聊、可改需求再转化）；任务行保留 chat_session_id
- *  引用——重排队时若会话仍 active 且未被其他任务占用则恢复绑定（伴随上下文延续） */
-export function cancelTask(db: Database.Database, publicId: string, userId: number): ServiceResult<{ wasRunning: boolean; agent_id: number | null }> {
+ *  引用——重排队时若会话仍 active 且未被其他任务占用则恢复绑定（伴随上下文延续）。
+ *  T-δ：终态取消 pending 注入（任务取消即作废，重排队后如仍需要可重新确认新消息）。 */
+export function cancelTask(
+  db: Database.Database,
+  publicId: string,
+  userId: number,
+): ServiceResult<{ wasRunning: boolean; agent_id: number | null; progress: ChatMessageRow | null; droppedInjects: ChatMessageRow[] }> {
   const task = byPublicId(db, publicId, userId);
   if (!task) return { ok: false, code: 'not_found' };
   if (!canCancel(task.status as TaskStatus)) return { ok: false, code: 'not_cancellable' };
   updateTaskStatus(db, task.id, task.user_id, [task.status], 'cancelled');
   // 会话软解绑回 active（T-β；正常伴随期会话本就 active——防御性收尾 converted 态）
   reactivateChatSession(db, task.chat_session_id);
-  return { ok: true, wasRunning: task.status === 'running', agent_id: task.agent_id };
+  // T-γ 固定事件（cancelled，hub 侧——取消终态由 hub 先置、runner 帧无法回传；
+  // pending 未派发即取消等 runner 缺位场景同样覆盖）
+  const progress = recordTaskProgress(db, task, 'cancelled', `任务 ${publicId} 已取消`);
+  // T-δ 终态取消 pending 注入
+  const droppedInjects = dropQueuedInjects(db, task.chat_session_id);
+  return { ok: true, wasRunning: task.status === 'running', agent_id: task.agent_id, progress, droppedInjects };
 }
 
 /**

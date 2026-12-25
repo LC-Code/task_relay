@@ -70,10 +70,16 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_chat_sessions_user ON chat_sessions(user_id, status);
 
--- 聊天消息：role=user/agent/system；kind=message（常规对话）/summarize_request（总结请求元回合）/summary（总结结果元回合）；
+-- 聊天消息：role=user/agent/system；kind=message（常规对话）/summarize_request（总结请求元回合）/summary（总结结果元回合）/
+-- task_progress（T-γ 任务进度：任务线程向伴随会话回传的里程碑/收尾消息，纯下行不占回合）；
 -- status 跟踪 Agent 回合：pending 等待回复 → replied/failed（error 存原因）；懒过期由服务层按 created_at 判定；
 -- attachments_json=用户随消息上传的图片元数据数组 [{id,filename,mime_type,size}]（uploads 表引用；
 -- 「从对话生成」建任务时转写为任务 screenshot 附件——完整转存；存量库经 PRAGMA 列迁移补列）
+-- milestone=任务进度里程碑（CHAT_MILESTONES：started/complete/failed/cancelled；仅 kind=task_progress 行，
+-- 其余 NULL；存量库经 PRAGMA 列迁移补列）
+-- inject_state=执行中指令注入生命周期（T-δ CHAT_INJECT_STATES：judging/confirm/queued/injected/dropped/
+-- ignored；仅伴随会话绑定非终态任务期间的用户行携带，其余 NULL）；verdict_json=判定回合产物
+-- {"verdict","reason","suggestion?"}（inject_state>=confirm 行携带）；存量库经 PRAGMA 列迁移补列
 CREATE TABLE IF NOT EXISTS chat_messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   chat_session_id INTEGER NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
@@ -83,6 +89,9 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   status TEXT NOT NULL DEFAULT 'replied',
   error TEXT,
   attachments_json TEXT,
+  milestone TEXT,
+  inject_state TEXT,
+  verdict_json TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(chat_session_id, id);

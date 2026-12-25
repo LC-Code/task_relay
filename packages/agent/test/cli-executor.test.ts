@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cliQuery, resolveClaudeCli } from '../src/cli-executor';
+import type { SteerWiring } from '../src/inject-bridge';
 
 function fakeBinary(dir: string, body: string, name = 'fake-claude'): string {
   const bin = join(dir, name);
@@ -162,5 +163,122 @@ describe('resolveClaudeCli', () => {
     expect(resolveClaudeCli('/nonexistent/x')).toBe('/nonexistent/x');
     const fallback = resolveClaudeCli();
     expect(typeof fallback).toBe('string');
+  });
+});
+
+/* ---------- T-δ 双向 stdin（--input-format=stream-json：注入按回合边界生效） ---------- */
+
+describe('cliQuery 注入通道（T-δ：stream-json 双向 stdin）', () => {
+  /** 假 CLI（真实契约近似）：stdin 每 NDJSON user 行开一个新回合——产出 assistant + result；
+   *  stdin 保持打开直到 end（进程退出仅发生在 stdin 关闭后——回合边界温和生效的实证） */
+  const streamEchoBin = (dir: string, opts: { argvFile?: string; stdinLog?: string }): string =>
+    fakeBinary(
+      dir,
+      [
+        `const fs = require('node:fs');`,
+        opts.argvFile ? `fs.writeFileSync(${JSON.stringify(opts.argvFile)}, JSON.stringify(process.argv.slice(2)));` : ``,
+        `let buf = ''; let n = 0;`,
+        `process.stdin.on('data', (d) => {`,
+        `  buf += String(d);`,
+        `  let i;`,
+        `  while ((i = buf.indexOf('\\n')) >= 0) {`,
+        `    const line = buf.slice(0, i); buf = buf.slice(i + 1);`,
+        `    if (!line.trim()) continue;`,
+        opts.stdinLog ? `    fs.appendFileSync(${JSON.stringify(opts.stdinLog)}, line + '\\n');` : ``,
+        `    n += 1;`,
+        `    process.stdout.write(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: '第' + n + '条已执行' }] } }) + '\\n');`,
+        `    process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', result: 'ok' + n, total_cost_usd: 0.1 }) + '\\n');`,
+        `  }`,
+        `});`,
+        `process.stdin.on('end', () => process.exit(0));`,
+      ]
+        .filter((l) => l.length > 0)
+        .join('\n'),
+    );
+
+  it('steer 存在 → argv 加 --input-format=stream-json；初始 prompt 以 NDJSON user 行写入且不关 stdin', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tr-cli-'));
+    const argvFile = join(dir, 'argv.txt');
+    const stdinLog = join(dir, 'stdin.log');
+    const bin = streamEchoBin(dir, { argvFile, stdinLog });
+    let detachCalls = 0;
+    let write: ((c: string) => boolean) | undefined;
+    let end: (() => void) | undefined;
+    const steer: SteerWiring = {
+      onReady: (w, e) => {
+        write = w;
+        end = e;
+      },
+      onEnd: () => {
+        detachCalls += 1;
+      },
+    };
+    const it = cliQuery({ prompt: '初始任务', cwd: dir, binary: bin, steer })[Symbol.asyncIterator]();
+    const r1 = await it.next(); // assistant（第 1 条）
+    const r2 = await it.next(); // result ok1
+    expect(r1.value).toMatchObject({ type: 'assistant' });
+    expect(r2.value).toMatchObject({ type: 'result', subtype: 'success' });
+    expect(write).toBeDefined();
+    expect(end).toBeDefined();
+    const argv = JSON.parse(readFileSync(argvFile, 'utf8')) as string[];
+    expect(argv).toContain('-p');
+    expect(argv).toContain('--input-format=stream-json');
+    expect(argv).toContain('--output-format=stream-json');
+    // 终局收尾（runner 语义）：endInput → stdin.end → 进程退出 → done
+    end?.();
+    const rDone = await it.next();
+    expect(rDone.done).toBe(true);
+    expect(detachCalls).toBeGreaterThanOrEqual(1); // 进程退出 → steer.onEnd（桥卸载写入函数；幂等可多次）
+    const lines = readFileSync(stdinLog, 'utf8').split('\n').filter((l) => l.trim());
+    expect(lines).toEqual([JSON.stringify({ type: 'user', message: { role: 'user', content: '初始任务' } })]);
+  });
+
+  it('注入写入 → 同一 CLI 会话第二回合（回合边界温和生效：不打断在跑回合）；内容原样入流（包装在桥层）', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tr-cli-'));
+    const stdinLog = join(dir, 'stdin.log');
+    const bin = streamEchoBin(dir, { stdinLog });
+    let write: ((c: string) => boolean) | undefined;
+    let end: (() => void) | undefined;
+    const steer: SteerWiring = {
+      onReady: (w, e) => {
+        write = w;
+        end = e;
+      },
+      onEnd: () => undefined,
+    };
+    const it = cliQuery({ prompt: '初始任务', cwd: dir, binary: bin, steer })[Symbol.asyncIterator]();
+    const assistant1 = (await it.next()).value as { message: { content: Array<{ type: string; text: string }> } };
+    expect(assistant1.message.content[0].text).toBe('第1条已执行');
+    await it.next(); // result ok1（runner 侧由 takePendingWrites 判定续跑——非终局）
+    expect(write?.('请补充测试覆盖')).toBe(true);
+    const assistant2 = (await it.next()).value as { message: { content: Array<{ type: string; text: string }> } };
+    expect(assistant2.message.content[0].text).toBe('第2条已执行'); // 注入了第二回合（同一 CLI 会话延续）
+    const result2 = (await it.next()).value as { subtype: string; result: string };
+    expect(result2).toMatchObject({ subtype: 'success', result: 'ok2' });
+    end?.();
+    expect((await it.next()).done).toBe(true);
+    const lines = readFileSync(stdinLog, 'utf8').split('\n').filter((l) => l.trim());
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toBe(JSON.stringify({ type: 'user', message: { role: 'user', content: '请补充测试覆盖' } }));
+  });
+
+  it('stdin 已关闭 → 写入返回 false（EPIPE/销毁场景；桥转持有待下一轮 run 续传）', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tr-cli-'));
+    const bin = streamEchoBin(dir, {});
+    let write: ((c: string) => boolean) | undefined;
+    let end: (() => void) | undefined;
+    const steer: SteerWiring = {
+      onReady: (w, e) => {
+        write = w;
+        end = e;
+      },
+      onEnd: () => undefined,
+    };
+    const it = cliQuery({ prompt: '初始', cwd: dir, binary: bin, steer })[Symbol.asyncIterator]();
+    await it.next();
+    await it.next();
+    end?.();
+    await it.next(); // done（进程退出）
+    expect(write?.('迟到的注入')).toBe(false);
   });
 });

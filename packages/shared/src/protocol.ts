@@ -3,12 +3,16 @@ import {
   ARTIFACT_KINDS,
   CHAT_FAIL_REASONS,
   CHAT_IMAGE_MAX_PER_MSG,
+  CHAT_MILESTONES,
+  CHAT_PROGRESS_MAX_LEN,
+  CHAT_TEXT_MAX,
   EXECUTOR_TYPES,
   FAIL_REASONS,
   IGNORED_REASONS,
   LIMITS,
   PRIORITIES,
   PUBLIC_ID_RE,
+  TASK_INJECT_ACK_STATES,
   TASK_STATUSES,
   TEXT_MAX,
   DIFF_MAX,
@@ -179,6 +183,36 @@ export const ChatFailSchema = z
   })
   .strict();
 
+/** Agent→Hub：伴随会话任务进度（T-γ）：{chat_id, task_id, content, milestone?}——不耦合 message_id
+ *  （进度=任务侧自发产出，非对某条用户消息的应答）。Hub 校验 agent 归属 + 任务↔会话绑定 + 配额
+ *  后落库 chat_messages(kind=task_progress, role=system) 并经 chat.event 推会话属主；
+ *  纯下行：不触发 chat_assign 回合、不占会话 busy。milestone 仅固定事件（started 等），
+ *  内容里程碑（探索完成等）由 agent 以一句话自述（无枚举）。 */
+export const ChatProgressSchema = z
+  .object({
+    type: z.literal('chat_progress'),
+    chat_id: z.number().int().min(1),
+    task_id: PublicId,
+    content: z.string().min(1).max(CHAT_PROGRESS_MAX_LEN),
+    milestone: z.enum(CHAT_MILESTONES).optional(),
+  })
+  .strict();
+
+/* ---------- 执行中用户指令注入（T-δ：判定确认后回合边界注入任务 CLI 会话） ---------- */
+
+/** Agent→Hub：注入状态回执。queued=已持有待写入（等回合边界/下一轮 run；hub 侧仍为 queued）；
+ *  injected=已写入任务 CLI 会话 stdin（下一回合边界生效）；dropped=不可注入（无活动执行/
+ *  写入失败，reason 人读原因）。hub 幂等处理（重复/迟到回执安全：状态只前进不后退）。 */
+export const TaskInjectAckSchema = z
+  .object({
+    type: z.literal('task_inject_ack'),
+    task_id: PublicId,
+    message_id: z.number().int().min(1),
+    state: z.enum(TASK_INJECT_ACK_STATES),
+    reason: z.string().max(500).optional(),
+  })
+  .strict();
+
 /* ---------- 升级通道帧（docs/agent-upgrade.md §6；hub 基线 = 自己下发 tarball 的 VERSION） ---------- */
 
 /** Agent→Hub：升级受理（开始 drain；§10 门禁：停领新活/聊天 busy/等待在跑工作退出） */
@@ -224,6 +258,8 @@ export const AGENT_UP_FRAME = z.discriminatedUnion('type', [
   ReconcileFrameSchema,
   ChatReplySchema,
   ChatFailSchema,
+  ChatProgressSchema,
+  TaskInjectAckSchema,
   UpgradeAcceptedSchema,
   UpgradeDeferredSchema,
   UpgradeDoneSchema,
@@ -265,6 +301,22 @@ export const AssignSchema = z
     auto_commit_push: z.boolean().optional(),
     /** 任务图片附件（用户随任务上传/粘贴的截图；Agent 下载后以本地路径烘入执行） */
     attachments: z.array(TaskAttachmentSchema).max(50).optional(),
+    /** 伴随会话内部 id（T-γ）：任务绑定聊天会话时下发——Agent 回传 chat_progress 帧寻址用；
+     *  未绑定任务省略（Agent 零 chat_progress 行为） */
+    chat_id: z.number().int().min(1).optional(),
+  })
+  .strict();
+
+/** Hub→Agent：执行中用户指令注入（T-δ）。用户在伴随会话确认注入后下发——message_id =
+ *  chat_messages.id（留痕寻址）；content=注入文本（agent 侧包【用户注入】语境块写入任务
+ *  正在执行的同一 CLI 会话 stdin，回合边界温和生效，不做 interrupt）。断线对账：hub 在
+ *  agent hello 重连时对 queued 注入重发本帧（agent 按 message_id 幂等去重+重报 ack）。 */
+export const TaskInjectSchema = z
+  .object({
+    type: z.literal('task_inject'),
+    task_id: PublicId,
+    message_id: z.number().int().min(1),
+    content: z.string().min(1).max(CHAT_TEXT_MAX),
   })
   .strict();
 
@@ -314,6 +366,7 @@ export const AGENT_DOWN_FRAME = z.discriminatedUnion('type', [
   HelloOkSchema,
   AssignSchema,
   ChatAssignSchema,
+  TaskInjectSchema,
   CancelSchema,
   AnswerSchema,
   PongSchema,
