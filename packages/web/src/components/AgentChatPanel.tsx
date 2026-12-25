@@ -23,9 +23,10 @@ export type { ChatSummarySettled } from './chatSummary';
 
 /**
  * 总结展示视图（T-83 对话框场景，父层单源下发）：running=总结进行中（聊天流尾部 loading
- * 提示气泡）；done=成功（「已回填标题与描述」提示 + 创建信息 Markdown 卡：标题/描述渲染、
- * 一键复制、重新生成入口）；error=失败（错误提示 + 重试入口）。
- * undefined = 无总结流（会话中心等场景零渲染，保持既有形态）。
+ * 提示气泡）；done=成功（「任务创建信息已生成」提示 + 创建信息 Markdown 卡：标题/描述渲染、
+ * 一键复制、重新生成入口——入口仅随 onRegenerateSummary 下发，会话中心只读形态不传即无）；
+ * error=失败（错误提示 + 重试入口）。三态互斥（一次只显一条）且水平居中（T-92，不再误认用户气泡）。
+ * undefined = 无总结流（零渲染）；会话中心打开有摘要的会话时父层下发 done 视图（只读卡，T-92）。
  */
 export type ChatSummaryView =
   | { phase: 'running' }
@@ -78,7 +79,8 @@ export interface AgentChatPanelProps {
    *  绑定后父层不再传——与「已发起沟通即锁定」语义一致（绑定会话不可更换）。
    *  disabled=true（项目未选）时置灰 + disabledTitle 悬停指引 */
   draftPickAction?: { label: string; onClick: () => void; disabled?: boolean; disabledTitle?: string };
-  /** 总结展示视图（T-83）：undefined = 无总结流（会话中心等场景零渲染） */
+  /** 总结展示视图（T-83）：undefined = 无总结流零渲染；会话中心打开有摘要的会话时
+   *  父层下发 {phase:'done'} 渲染只读创建信息卡（T-92，不传 onRegenerateSummary 即无重新生成入口） */
   summaryView?: ChatSummaryView;
   /** 重新生成总结（创建信息卡「↻ 重新生成」/ 失败提示重试入口；父层 handleSummarize） */
   onRegenerateSummary?: () => void;
@@ -617,7 +619,7 @@ export function AgentChatPanel({
           <>
             <div className="chat-summary-hint is-done" data-testid="chat-summary-done" role="status">
               <Icon name="circle-check" size={13} />
-              已回填标题与描述
+              任务创建信息已生成
             </div>
             <div className="chat-summary-card" data-testid="chat-summary-card">
               <div className="chat-summary-head">

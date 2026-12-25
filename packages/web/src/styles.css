@@ -1661,9 +1661,10 @@ input[type='radio'] {
 }
 
 /* 总结元回合展示（T-83）：聊天流尾部的状态气泡（进行中=accent 呼吸动画 / 成功=ok / 失败=warn
-   带重试入口）与「任务创建信息」卡（标题+描述 Markdown 渲染、一键复制、重新生成按钮） */
+   带重试入口）与「任务创建信息」卡（标题+描述 Markdown 渲染、一键复制、重新生成按钮）。
+   三态气泡水平居中（T-92）：原 flex-end 贴右误认用户消息气泡 */
 .chat-summary-hint {
-  align-self: flex-end;
+  align-self: center;
   display: flex;
   align-items: center;
   gap: 6px;

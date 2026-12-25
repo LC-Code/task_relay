@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ChatsPage } from '../../src/pages/ChatsPage';
@@ -119,6 +119,9 @@ function harness(state: State): { calls: FakeCall[] } {
     if (call.method === 'POST' && call.path === '/api/tasks') {
       state.taskBody = call.body as Record<string, unknown>;
       const publicId = state.createdTaskId ?? 'T-99';
+      // 模拟 hub 绑定语义：建任务后会话携绑定任务引用（GET :id 即返回）——
+      // 会话中心对话框关闭后 refreshSelected 重取详情时本地/服务端引用一致
+      state.detail = { ...state.detail, task: { public_id: publicId, status: 'pending' } };
       return { status: 201, body: { task: task({ public_id: publicId, project_id: 1 }) } };
     }
     return { status: 404, body: { error: 'not_found' } };
@@ -337,6 +340,56 @@ describe('ChatsPage（会话中心）', () => {
     // 新任务页导航 + 对话框关闭
     await waitFor(() => expect(window.location.hash).toBe('#/task/T-99'));
     await waitFor(() => expect(screen.queryByTestId('followup-dialog')).toBeNull());
+  });
+
+  it('打开有已存摘要的会话 → 只读任务创建信息卡（标题+描述+复制可用，无重新生成入口；T-92）', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const summary = { title: '报表导出', description: '支持 CSV 导出' };
+    const state: State = {
+      items: [item({ id: 7, status: 'converted', preview: '已转化的讨论', summary })],
+      detail: sess({ id: 7, status: 'converted', summary }),
+      messages: [msg({ id: 70, role: 'agent', content: '方案已确认' })],
+      deleted: [],
+      createdProjects: [],
+      sentFirst: [],
+    };
+    harness(state);
+    await waitFor(() => expect(screen.getByTestId('chats-item-7')).toBeInTheDocument());
+    await user.click(screen.getByTestId('chats-item-7'));
+    // 只读卡：标题直显 + 描述渲染 + 完成提示单条（生成中不叠加）
+    await waitFor(() => expect(screen.getByTestId('chat-summary-card')).toBeInTheDocument());
+    expect(screen.getByTestId('chat-summary-title')).toHaveTextContent('报表导出');
+    expect(screen.getByTestId('chat-summary-desc')).toHaveTextContent('支持 CSV 导出');
+    expect(screen.getByTestId('chat-summary-done')).toHaveTextContent('任务创建信息已生成');
+    expect(screen.queryByTestId('chat-summary-running')).toBeNull();
+    // 只读：重新生成入口保留在建任务对话框，会话中心不渲染
+    expect(screen.queryByTestId('chat-summary-regen')).toBeNull();
+    // 复制按钮可用：源文本 = 标题 + 空行 + 描述
+    await user.click(screen.getByTestId('chat-summary-copy'));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('报表导出\n\n支持 CSV 导出'));
+    await waitFor(() => expect(screen.getByTestId('chat-summary-copy')).toHaveTextContent('已复制'));
+  });
+
+  it('打开无摘要的会话 → 面板零总结渲染（无卡片无提示气泡）', async () => {
+    const user = userEvent.setup();
+    const state: State = {
+      items: [item({ id: 8, preview: '聊聊' })],
+      detail: sess({ id: 8 }),
+      messages: [msg({ id: 80, role: 'user', content: '随便聊聊' })],
+      deleted: [],
+      createdProjects: [],
+      sentFirst: [],
+    };
+    harness(state);
+    await waitFor(() => expect(screen.getByTestId('chats-item-8')).toBeInTheDocument());
+    await user.click(screen.getByTestId('chats-item-8'));
+    await waitFor(() => expect(screen.getByTestId('chat-panel')).toBeInTheDocument());
+    expect(screen.queryByTestId('chat-summary-card')).toBeNull();
+    expect(screen.queryByTestId('chat-summary-done')).toBeNull();
+    expect(screen.queryByTestId('chat-summary-running')).toBeNull();
+    expect(screen.queryByTestId('chat-summary-error')).toBeNull();
   });
 });
 

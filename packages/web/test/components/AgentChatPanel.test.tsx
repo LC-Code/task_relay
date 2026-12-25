@@ -655,7 +655,9 @@ describe('AgentChatPanel × 总结展示（T-83 summaryView）', () => {
     const writeText = vi.fn(async () => undefined);
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
     renderPanel({ summaryView: { phase: 'done', summary: DONE_SUMMARY } });
-    await waitFor(() => expect(screen.getByTestId('chat-summary-done')).toHaveTextContent('已回填标题与描述'));
+    await waitFor(() => expect(screen.getByTestId('chat-summary-done')).toHaveTextContent('任务创建信息已生成'));
+    // 状态行互斥（T-92）：done 态生成中气泡不叠加显示
+    expect(screen.queryByTestId('chat-summary-running')).toBeNull();
     expect(screen.getByTestId('chat-summary-card')).toBeInTheDocument();
     expect(screen.getByTestId('chat-summary-title')).toHaveTextContent('导出 CSV 报表');
     expect(screen.getByTestId('chat-summary-desc').querySelectorAll('li')).toHaveLength(2);

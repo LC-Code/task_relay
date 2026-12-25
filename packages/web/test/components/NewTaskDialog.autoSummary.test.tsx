@@ -126,7 +126,7 @@ describe('NewTaskDialog 桌面端「转为任务」自动总结（T-83）', () =
     // 终态：表单回填（桌面端不再需要手动点「从对话生成」）+ 成功气泡 + 创建信息卡
     await waitFor(() => expect(screen.getByLabelText('标题')).toHaveValue(SUMMARY.title));
     expect(screen.getByLabelText('描述')).toHaveValue(SUMMARY.description);
-    await waitFor(() => expect(screen.getByTestId('chat-summary-done')).toHaveTextContent('已回填标题与描述'));
+    await waitFor(() => expect(screen.getByTestId('chat-summary-done')).toHaveTextContent('任务创建信息已生成'));
     const card = screen.getByTestId('chat-summary-card');
     expect(card).toBeInTheDocument();
     expect(screen.getByTestId('chat-summary-title')).toHaveTextContent(SUMMARY.title);
@@ -195,7 +195,7 @@ describe('NewTaskDialog 桌面端「转为任务」自动总结（T-83）', () =
     await waitFor(() => expect(h.state.summarizeCalls).toBe(1));
     // 重新生成期间回到 loading 气泡（覆盖卡片与成功提示）
     await waitFor(() => expect(screen.getByTestId('chat-summary-running')).toBeInTheDocument());
-    await waitFor(() => expect(screen.getByTestId('chat-summary-done')).toHaveTextContent('已回填标题与描述'));
+    await waitFor(() => expect(screen.getByTestId('chat-summary-done')).toHaveTextContent('任务创建信息已生成'));
   });
 
   it('桌面「从对话生成」按钮保留（草稿手动流）：手动发起 → 同样出成功气泡与创建信息卡', async () => {
@@ -214,7 +214,7 @@ describe('NewTaskDialog 桌面端「转为任务」自动总结（T-83）', () =
     expect(row).toBeInTheDocument();
     await user.click(screen.getByTestId('task-chat-summarize'));
     await waitFor(() => expect(screen.getByTestId('chat-summary-running')).toBeInTheDocument());
-    await waitFor(() => expect(screen.getByTestId('chat-summary-done')).toHaveTextContent('已回填标题与描述'));
+    await waitFor(() => expect(screen.getByTestId('chat-summary-done')).toHaveTextContent('任务创建信息已生成'));
     expect(screen.getByTestId('chat-summary-title')).toHaveTextContent(SUMMARY.title);
     expect(h.state.summarizeCalls).toBe(1);
   });

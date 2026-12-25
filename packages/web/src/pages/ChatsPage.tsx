@@ -152,11 +152,24 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
     }
   };
 
+  /** 重取选中会话完整行（T-92）：建任务对话框关闭后同步服务端已存摘要——对话框内生成的
+   *  总结回写面板只读卡（不重选会话也可见；取消创建不丢已生成摘要的展示） */
+  const refreshSelected = useCallback((): void => {
+    if (selectedId === null) return;
+    client
+      .getChatSession(selectedId)
+      .then((res) => {
+        if (aliveRef.current) setSelected(res.session);
+      })
+      .catch(() => undefined);
+  }, [client, selectedId]);
+
   /** 建任务成功（active 一步转任务）：会话保持 active 成为新任务的伴随频道（T-β）→
    *  刷新列表 + 本地绑定引用更新为新任务（pending），面板仍可继续沟通补充需求 */
   const handleCreated = (publicId: string): void => {
     setCreateOpen(false);
     setSelected((prev) => (prev ? { ...prev, task: { public_id: publicId, status: 'pending' } } : prev));
+    refreshSelected();
     load();
   };
 
@@ -297,6 +310,10 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
   //  converted（绑定任务已终态归档）→ 只读 + 绑定任务链接 + 「接续任务」；closed → 只读无操作。
   //  接续链条（T-80）：task_chain=历史绑定任务按 followup_of 串接（链尾=当前绑定）；≥2 渲染
   //  链条（当前高亮/历史可点，ChatSessionChain），单绑定沿用原单任务链接
+  // 已存摘要 → 只读创建信息卡（T-92）：会话中心打开有摘要的会话时下发 done 视图
+  //  （提示气泡 + 标题/描述/复制卡）；不传 onRegenerateSummary → 无重新生成入口（只读，
+  //  重新生成/回填保留在建任务对话框，入口不重复）；无摘要 undefined = 面板零总结渲染
+  const storedSummaryView = selected?.summary ? { phase: 'done' as const, summary: selected.summary } : undefined;
   const boundTask = selected?.task ?? null;
   const accompanyTask =
     selected !== null && selected.status === 'active' && boundTask !== null && !isTerminal(boundTask.status) ? boundTask : null;
@@ -526,6 +543,7 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
               session={selected}
               client={client}
               pollIntervalMs={2_000}
+              summaryView={storedSummaryView}
             />
           </div>
         ) : (
@@ -617,6 +635,7 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
                   client={client}
                   pollIntervalMs={2_000}
                   onClose={closeSession}
+                  summaryView={storedSummaryView}
                 />
               </>
             ) : (
@@ -631,7 +650,10 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
           projects={projects}
           initialChatSession={selected}
           defaultProjectId={selected.project_id}
-          onClose={() => setCreateOpen(false)}
+          onClose={() => {
+            setCreateOpen(false);
+            refreshSelected();
+          }}
           onCreated={handleCreated}
         />
       ) : null}

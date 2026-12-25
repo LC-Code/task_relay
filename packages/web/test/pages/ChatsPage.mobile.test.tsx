@@ -50,7 +50,7 @@ interface HarnessState {
 }
 
 function harness(opts: HarnessOpts = {}): { calls: FakeCall[]; state: HarnessState } {
-  const detail = opts.detail ?? sess({ id: 11 });
+  let detail = opts.detail ?? sess({ id: 11 });
   const state: HarnessState = { summarizeCalls: 0, taskBody: null, createdProjects: [], sentFirst: [] };
   const { calls } = fakeApi((call) => {
     if (call.method === 'GET' && call.path === '/api/auth/me') {
@@ -76,6 +76,8 @@ function harness(opts: HarnessOpts = {}): { calls: FakeCall[]; state: HarnessSta
     }
     if (call.method === 'POST' && call.path === '/api/tasks') {
       state.taskBody = call.body as Record<string, unknown>;
+      // 模拟 hub 绑定语义：建任务后会话携绑定任务引用（GET :id 即返回，T-92 refreshSelected 同源）
+      detail = { ...detail, task: { public_id: 'T-99', status: 'pending' } };
       return { status: 201, body: { task: task({ public_id: 'T-99' }) } };
     }
     // 接续任务（converted 会话「接续任务」入口）：源任务详情
