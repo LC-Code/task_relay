@@ -106,6 +106,48 @@ describe('SideNav 三段布局：中部项目过滤区 + 底部用户面板入�
   });
 });
 
+describe('SideNav 项目父子树（T-95 方案 B）', () => {
+  const PROJECTS = [project({ id: 1, name: 'taskRelay', color: '#22c55e' }), project({ id: 2, name: 'Raisethink_TaskRelay', color: '#8b5cf6' })];
+
+  it('组父节点（全部项目）无头像；叶子行带头像（字母=首字符、底色=color）', () => {
+    renderNav({ projects: PROJECTS, selectedProjectId: null });
+    const section = within(screen.getByTestId('sidenav')).getByTestId('sidenav-projects');
+    const allLabel = within(section).getByTestId('project-filter-all');
+    expect(allLabel.closest('.tree-group-row')?.querySelector('.entity-avatar')).toBeNull();
+    // 头像数量 = 叶子项目数（组父节点不占头像）
+    expect(section.querySelectorAll('.entity-avatar')).toHaveLength(PROJECTS.length);
+    const avatar = within(section).getByTestId('project-avatar-1');
+    expect(avatar).toHaveTextContent('T');
+    expect(avatar).toHaveStyle({ background: 'rgb(34, 197, 94)' });
+  });
+
+  it('点组父箭头折叠子列表：叶子消失、组名回全部入口保留；再点恢复', async () => {
+    const user = userEvent.setup();
+    renderNav({ projects: PROJECTS, selectedProjectId: null });
+    const section = within(screen.getByTestId('sidenav')).getByTestId('sidenav-projects');
+    const caret = within(section).getByTestId('tree-caret-all');
+    expect(caret).toHaveAttribute('aria-expanded', 'true');
+
+    await user.click(caret);
+    expect(caret).toHaveAttribute('aria-expanded', 'false');
+    expect(within(section).queryByTestId('project-filter-1')).toBeNull();
+    expect(within(section).getByTestId('project-filter-all')).toBeInTheDocument();
+
+    await user.click(caret);
+    expect(within(section).getByTestId('project-filter-1')).toBeVisible();
+  });
+
+  it('点组父箭头不触发筛选回调（箭头=折叠、文字=选全部，交互分离）', async () => {
+    const user = userEvent.setup();
+    const onSelectProject = vi.fn();
+    renderNav({ projects: PROJECTS, selectedProjectId: null, onSelectProject });
+    await user.click(within(screen.getByTestId('sidenav-projects')).getByTestId('tree-caret-all'));
+    expect(onSelectProject).not.toHaveBeenCalled();
+    await user.click(within(screen.getByTestId('sidenav-projects')).getByTestId('project-filter-all'));
+    expect(onSelectProject).toHaveBeenCalledWith(null);
+  });
+});
+
 describe('SideNav 项目区折叠组（记住上次状态）', () => {
   const PROJECTS = [project({ id: 1, name: 'proj-a' }), project({ id: 2, name: 'fusion' })];
   const STORAGE_KEY = 'taskrelay.sidenav.projectsCollapsed';

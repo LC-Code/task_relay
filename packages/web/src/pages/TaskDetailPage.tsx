@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type ReactElement } from 'react';
 import { Icon } from '../components/Icon';
+import { EntityAvatar } from '../components/EntityAvatar';
 import { canCancel, isTerminal, nextStatuses, type TaskStatus } from '@taskrelay/shared';
 import { ApiError } from '../api/client';
 import { PRIORITY_LABELS, STATUS_LABELS } from '../constants';
@@ -335,8 +336,16 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
         {/* 属性行：优先级/项目/Agent/接续自/创建→完成（耗时） */}
         <div className="detail-meta">
           <span className="meta-item">优先级：{PRIORITY_LABELS[task.priority]}</span>
-          <span className="meta-item">项目：{projectName}</span>
-          {agentName ? <span className="meta-item">Agent：{agentName}</span> : null}
+          <span className="meta-item">
+            <EntityAvatar name={projectName} testId="meta-project-avatar" />
+            项目：{projectName}
+          </span>
+          {agentName ? (
+            <span className="meta-item">
+              <EntityAvatar name={agentName} testId="meta-agent-avatar" />
+              Agent：{agentName}
+            </span>
+          ) : null}
           {followupParent ? (
             <button
               type="button"

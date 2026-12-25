@@ -54,6 +54,13 @@ describe('AgentsPage', () => {
     expect(row).toHaveTextContent('3');
   });
 
+  it('名称列带首字母圆点头像（T-95：字母=首字符大写）', async () => {
+    renderAgents(agentsRoutes());
+    const row = await screen.findByTestId('agent-row-10');
+    const avatar = within(row).getByTestId('agent-avatar-10');
+    expect(avatar).toHaveTextContent('A'); // agent-one → A
+  });
+
   it('创建表单在弹窗内：默认隐藏，点击「创建 Agent」后出现', async () => {
     const user = userEvent.setup();
     renderAgents(agentsRoutes());

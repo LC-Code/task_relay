@@ -43,6 +43,14 @@ function renderProjects(props: Partial<Parameters<typeof ProjectsPage>[0]> = {})
 }
 
 describe('ProjectsPage', () => {
+  it('名称列带项目头像（T-95：字母=首字符、底色=color 字段）', async () => {
+    renderProjects();
+    const row = await screen.findByTestId('project-row-1');
+    const avatar = within(row).getByTestId('project-avatar-1');
+    expect(avatar).toHaveTextContent('P'); // proj-a → P
+    expect(avatar).toHaveStyle({ background: 'rgb(34, 197, 94)' }); // fixture color #22c55e
+  });
+
   it('列表渲染项目（名称/仓库路径/基线分支）', async () => {
     renderProjects();
     const row = await screen.findByTestId('project-row-1');

@@ -52,6 +52,17 @@ describe('BoardPage 泳道映射', () => {
     expect(laneDone).toHaveTextContent('暂无任务');
   });
 
+  it('项目分组头与便签 Agent 行带首字母圆点头像（T-95）', async () => {
+    renderBoard(boardRoutes([task({ public_id: 'T-2', status: 'assigned', project_id: 1, agent_id: 10 })]));
+    await waitFor(() => expect(screen.getByTestId('task-T-2')).toBeInTheDocument());
+    const groupLabel = screen.getByTestId('board-group-p1').querySelector('.group-label') as HTMLElement;
+    const groupAvatar = groupLabel.querySelector('.entity-avatar') as HTMLElement;
+    expect(groupAvatar).toHaveTextContent('P'); // proj-a → P
+    expect(groupAvatar).toHaveStyle({ background: 'rgb(34, 197, 94)' });
+    const card = screen.getByTestId('task-T-2');
+    expect(within(card).getByTestId('card-agent-avatar')).toHaveTextContent('A'); // agent-one → A
+  });
+
   it('状态 → 泳道：pending=待认领；assigned/running=执行中；waiting_confirm=待确认；done=交付；failed/cancelled/interrupted=终止', async () => {
     const tasks = [
       task({ public_id: 'T-1', status: 'pending', project_id: 1 }),

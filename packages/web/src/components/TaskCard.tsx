@@ -1,5 +1,6 @@
 import { Fragment, type CSSProperties, type ReactElement } from 'react';
 import { Icon } from './Icon';
+import { EntityAvatar } from './EntityAvatar';
 import { canCancel, isTerminal } from '@taskrelay/shared';
 import { taskTimeInfo } from '../format';
 import type { Task } from '../api/types';
@@ -80,6 +81,7 @@ export function TaskCard({
         </div>
         <div className="task-line" data-testid="card-agent" title={`所属 Agent：${agentName ?? '未指派'}`}>
           <span className="task-line-key">Agent</span>
+          {agentName ? <EntityAvatar name={agentName} testId="card-agent-avatar" className="task-line-avatar" /> : null}
           <span className="task-line-val">{agentName ?? '未指派'}</span>
         </div>
         {showChain ? (

@@ -6,7 +6,7 @@ import { AuthProvider } from '../../src/state/auth';
 import { ApiClient } from '../../src/api/client';
 import { SocketProvider } from '../../src/ws/context';
 import { fakeApi, routeTable, type FakeRouteResult } from '../helpers/fakeApi';
-import { message, project, questionMessage, task } from '../helpers/fixtures';
+import { agent, message, project, questionMessage, task } from '../helpers/fixtures';
 
 /**
  * 任务详情阅读体验重构（设计定稿 docs/design-task-detail-revamp.md）：
@@ -14,11 +14,18 @@ import { message, project, questionMessage, task } from '../helpers/fixtures';
  * 里程碑时间线（确认问答节点 + 终态收尾）、信息卡（成本/tokens/轮次/session）。
  */
 
-function renderDetail(taskOver: Partial<ReturnType<typeof task>>, over: { messages?: ReturnType<typeof message>[]; projects?: ReturnType<typeof project>[] } = {}) {
+function renderDetail(
+  taskOver: Partial<ReturnType<typeof task>>,
+  over: {
+    messages?: ReturnType<typeof message>[];
+    projects?: ReturnType<typeof project>[];
+    agents?: ReturnType<typeof agent>[];
+  } = {},
+) {
   const routes: Record<string, FakeRouteResult> = {
     'GET /api/tasks/T-1': { body: { task: task({ public_id: 'T-1', ...taskOver }), messages: over.messages ?? [], artifacts: [] } },
     'GET /api/tasks/T-1/events': { body: { events: [] } },
-    'GET /api/agents': { body: { agents: [] } },
+    'GET /api/agents': { body: { agents: over.agents ?? [] } },
     'GET /api/projects': { body: { projects: over.projects ?? [project()] } },
   };
   fakeApi(routeTable(routes));
@@ -34,6 +41,13 @@ function renderDetail(taskOver: Partial<ReturnType<typeof task>>, over: { messag
 describe('TaskDetailPage 阅读体验重构（双栏/属性行/里程碑）', () => {
   beforeEach(() => {
     localStorage.clear();
+  });
+
+  it('属性行项目/Agent meta 项带首字母圆点头像（T-95）', async () => {
+    renderDetail({ status: 'running', agent_id: 10 }, { agents: [agent({ id: 10, name: 'agent-one' })] });
+    await screen.findByTestId('detail-columns');
+    expect(screen.getByTestId('meta-project-avatar')).toHaveTextContent('P'); // proj-a → P
+    expect(screen.getByTestId('meta-agent-avatar')).toHaveTextContent('A'); // agent-one → A
   });
 
   it('标题栏（T-67）：返回看板常驻 + 编号/标题 + 状态徽标 + 动作组同栏，点击返回看板', async () => {

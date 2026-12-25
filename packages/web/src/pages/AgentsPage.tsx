@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactElement } from 'react';
 import { Icon } from '../components/Icon';
+import { EntityAvatar } from '../components/EntityAvatar';
 import { BackButton } from '../components/mobile/BackButton';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { ApiError } from '../api/client';
@@ -331,7 +332,12 @@ export function AgentsPage(): ReactElement {
         <tbody>
           {agents.map((a) => (
             <tr key={a.id} data-testid={`agent-row-${a.id}`}>
-              <td data-label="名称">{a.name}</td>
+              <td data-label="名称">
+                <span className="entity-cell">
+                  <EntityAvatar name={a.name} testId={`agent-avatar-${a.id}`} />
+                  {a.name}
+                </span>
+              </td>
               <td data-label="Key 掩码">
                 <code>{a.key_mask}</code>{' '}
                 <button type="button" data-testid={`agent-reset-${a.id}`} onClick={() => setResetTarget(a)}>

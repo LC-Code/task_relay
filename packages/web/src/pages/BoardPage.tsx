@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactElement } from 'react';
 import { Icon } from '../components/Icon';
+import { EntityAvatar } from '../components/EntityAvatar';
 import { laneOf } from '@taskrelay/shared';
 import { ApiError } from '../api/client';
 import { LANE_DESC, LANE_LABELS, LANE_ORDER } from '../constants';
@@ -301,7 +302,7 @@ export function BoardPage({ selectedProjectId = null, onSelectProject }: BoardPa
                     style={{ '--group-color': g.color } as CSSProperties}
                   >
                     <span className="group-label">
-                      <span className="color-dot" style={{ background: g.color }} aria-hidden />
+                      <EntityAvatar name={g.label} color={g.color} className="group-label-avatar" />
                       {g.label}
                     </span>
                     {g.ts.map((t) => (

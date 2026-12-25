@@ -1,5 +1,6 @@
 import { useState, type ReactElement } from 'react';
 import { Icon } from './Icon';
+import { ProjectTree, buildDefaultProjectTree } from './ProjectTree';
 import { UserPanel } from './UserPanel';
 import { WsStatusIndicator } from './WsStatusIndicator';
 import { getDefaultClient, type ApiClient } from '../api/client';
@@ -147,30 +148,15 @@ export function SideNav({
               <p className="hint sidenav-projects-hint">加载项目…</p>
             ) : (
               <>
-                <button
-                  type="button"
-                  data-testid="project-filter-all"
-                  className={showAllSelected ? 'sidenav-project active' : 'sidenav-project'}
-                  aria-pressed={showAllSelected}
-                  onClick={() => onSelectProject?.(null)}
-                >
-                  <span className="project-dot project-dot-all" aria-hidden="true" />
-                  <span className="sidenav-project-name">全部项目</span>
-                </button>
-                {projects.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    data-testid={`project-filter-${p.id}`}
-                    className={selectedProjectId === p.id ? 'sidenav-project group-child active' : 'sidenav-project group-child'}
-                    aria-pressed={selectedProjectId === p.id}
-                    title={p.name}
-                    onClick={() => onSelectProject?.(p.id)}
-                  >
-                    <span className="project-dot" style={{ background: p.color }} aria-hidden="true" />
-                    <span className="sidenav-project-name">{p.name}</span>
-                  </button>
-                ))}
+                {/* 父子树（T-95 方案 B）：「全部项目」组父节点（下箭头+文字、无头像）→ 项目叶子行 */}
+                <ProjectTree
+                  nodes={buildDefaultProjectTree(projects, {
+                    onSelectLabel: () => onSelectProject?.(null),
+                    labelActive: showAllSelected,
+                  })}
+                  selectedProjectId={selectedProjectId ?? null}
+                  onSelectProject={onSelectProject}
+                />
                 {projects.length === 0 ? <p className="hint sidenav-projects-hint">暂无项目</p> : null}
               </>
             )}

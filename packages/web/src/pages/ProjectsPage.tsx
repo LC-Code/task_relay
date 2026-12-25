@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactElement } from 'react';
 import { Icon } from '../components/Icon';
+import { EntityAvatar } from '../components/EntityAvatar';
 import { BackButton } from '../components/mobile/BackButton';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { ApiError } from '../api/client';
@@ -193,8 +194,10 @@ export function ProjectsPage({ onProjectsChanged }: ProjectsPageProps): ReactEle
           {projects.map((p) => (
             <tr key={p.id} data-testid={`project-row-${p.id}`}>
               <td data-label="名称">
-                <span className="color-dot" style={{ background: p.color }} aria-hidden />
-                {p.name}
+                <span className="entity-cell">
+                  <EntityAvatar name={p.name} color={p.color} testId={`project-avatar-${p.id}`} />
+                  {p.name}
+                </span>
               </td>
               <td data-label="仓库路径">
                 <code>{p.repo_path}</code>
