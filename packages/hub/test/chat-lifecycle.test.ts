@@ -240,7 +240,9 @@ describe('服务层：requeue（cancelled→pending 复活 + 会话可用性 + �
     toRunning(tI);
     updateTaskStatus(hub.db, tI, idA, ['running'], 'interrupted');
     expect(requeueTask(hub.db, taskRow(tI).public_id as string, idA)).toEqual({ ok: true });
-1    expect(taskRow(tI).status).toBe('pending'); // interrupted→1pending 同任务回队1
+    expect(taskRow(tI).status).toBe('pending'); // interrupted→pending 同任务回队
+    expect(taskRow(tI).chat_session_id).toBe(sidI); // 会话空闲 → 同样恢复绑定（与 cancelled 同形）
+  });
 
   it('会话被其他非终态任务占用 → 清引用无伴随重跑；会话已关 → 同样清引用', () => {
     const sidOcc = mkSessionRow();
@@ -261,11 +263,87 @@ describe('服务层：requeue（cancelled→pending 复活 + 会话可用性 + �
     expect(taskRow(t2).chat_session_id).toBeNull(); // 已关 → 无伴随重跑
   });
 
+  it('占用语义边界：自身 interrupted 不计占用（可恢复绑定），他任务 interrupted 仍占用（清引用）', () => {
+    // 自身 interrupted + 会话空闲 → 恢复绑定（与 cancelled 同形；占用计数排除自身）
+    const sidSelf = mkSessionRow();
+    const tSelf = mkBoundTask(sidSelf, '打断自恢复');
+    toRunning(tSelf);
+    updateTaskStatus(hub.db, tSelf, idA, ['running'], 'interrupted');
+    expect(requeueTask(hub.db, taskRow(tSelf).public_id as string, idA)).toEqual({ ok: true });
+    expect(taskRow(tSelf).chat_session_id).toBe(sidSelf);
+
+    // 他任务 interrupted 占用会话 → 重排队清引用（interrupted 非终止态，占语义不变）
+    const sidOcc = mkSessionRow();
+    const tOther = mkBoundTask(sidOcc, '打断占用者');
+    toRunning(tOther);
+    updateTaskStatus(hub.db, tOther, idA, ['running'], 'interrupted');
+    const tRe = mkBoundTask(sidOcc, '被打占重跑');
+    toRunning(tRe);
+    updateTaskStatus(hub.db, tRe, idA, ['running'], 'cancelled');
+    expect(requeueTask(hub.db, taskRow(tRe).public_id as string, idA)).toEqual({ ok: true });
+    expect(taskRow(tRe).chat_session_id).toBeNull(); // 他任务 interrupted 仍算占用
+  });
+
   it('旧失败用例防御：done/running requeue 仍拒（bad_transition 不变）', () => {
     const sid = mkSessionRow();
     const t = mkBoundTask(sid, '拒绝重排');
     toRunning(t);
     updateTaskStatus(hub.db, t, idA, ['running'], 'done');
     expect(requeueTask(hub.db, taskRow(t).public_id as string, idA)).toEqual({ ok: false, code: 'bad_transition' });
+  });
+});
+
+describe('REST：DELETE 结束守卫（绑定期禁用人工结束）', () => {
+  it('非终态绑定 → 409 chat_session_bound；取消软解绑后可关；converted → 409 session_not_active', async () => {
+    // 绑定期（pending 引用 = 非终态占用）→ 禁用人工结束
+    const sid = mkSessionRow();
+    const t = mkBoundTask(sid, '绑定守卫任务');
+    const bound = await app.inject({ method: 'DELETE', url: `/api/chat/sessions/${sid}`, headers: auth(tokA) });
+    expect(bound.statusCode).toBe(409);
+    expect(bound.json()).toEqual({ error: 'chat_session_bound' });
+
+    // 取消 → 软解绑释放占用 → 人工弃置可用（closed 幂等语义见 chat-rest）
+    updateTaskStatus(hub.db, t, idA, ['pending'], 'cancelled');
+    const freed = await app.inject({ method: 'DELETE', url: `/api/chat/sessions/${sid}`, headers: auth(tokA) });
+    expect(freed.statusCode).toBe(204);
+    expect(sessStatus(sid)).toBe('closed');
+
+    // converted（已转化归档）→ 不可人工弃置（接续入口保留在归档态）
+    const sidC = mkSessionRow();
+    const tc = mkBoundTask(sidC, '归档守卫任务');
+    toRunning(tc);
+    expect(handleComplete(hub.db, taskRow(tc).public_id as string, { session_id: 'cli', result: 'r' })).toEqual({ ok: true });
+    expect(sessStatus(sidC)).toBe('converted');
+    const conv = await app.inject({ method: 'DELETE', url: `/api/chat/sessions/${sidC}`, headers: auth(tokA) });
+    expect(conv.statusCode).toBe(409);
+    expect(conv.json()).toEqual({ error: 'session_not_active' });
+  });
+});
+
+describe('REST：会话列表 converted 过滤（归档态可检索）', () => {
+  it('status=converted 只回 converted 行（含绑定任务引用）；active 过滤不含已归档', async () => {
+    const sidActive = mkSessionRow(); // 留 active 对照
+    const sidConv = mkSessionRow();
+    const t = mkBoundTask(sidConv, '归档过滤任务');
+    toRunning(t);
+    expect(handleComplete(hub.db, taskRow(t).public_id as string, { session_id: 'cli', result: 'r' })).toEqual({ ok: true });
+    expect(sessStatus(sidConv)).toBe('converted');
+
+    const conv = await app.inject({ method: 'GET', url: '/api/chat/sessions?status=converted', headers: auth(tokA) });
+    expect(conv.statusCode).toBe(200);
+    const convRows = conv.json().sessions as Array<{ id: number; status: string; task: { public_id: string } | null }>;
+    expect(convRows.length).toBeGreaterThanOrEqual(1);
+    expect(convRows.every((r) => r.status === 'converted')).toBe(true);
+    expect(convRows.find((r) => r.id === sidConv)?.task?.public_id).toBe(taskRow(t).public_id); // 互链引用
+
+    const act = await app.inject({
+      method: 'GET',
+      url: `/api/chat/sessions?status=active&project_id=${projA.id}`,
+      headers: auth(tokA),
+    });
+    expect(act.statusCode).toBe(200);
+    const activeIds = (act.json().sessions as Array<{ id: number }>).map((r) => r.id);
+    expect(activeIds).toContain(sidActive);
+    expect(activeIds).not.toContain(sidConv);
   });
 });

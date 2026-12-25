@@ -282,6 +282,10 @@
   守卫/summarize 放行范围/列表三态过滤+task 引用/会话中心三态操作/末尾 T-β 全生命周期要点）、
   architecture.md（§3 tasks.chat_session_id 注释+chat_sessions 三态注释+cancelled→pending
   复活边行、§4.1 tasks/chat 端点补转化/重新排队/三态）、task_list.md 本条目
+- [x] 收尾（超时重派）：chat-lifecycle.test.ts 被截断的 requeue interrupted 用例重建 + 补 REST
+  DELETE 结束守卫/列表 converted 过滤两 describe；修 countActiveBoundTasks 占用判定漏排除
+  自身——重排队 interrupted 任务时把自己计成占用者导致伴随绑定被误清（新增 excludeTaskId：
+  仅 requeue 排除自身，转化/DELETE 守卫的「他任务 interrupted 仍占用」语义不变，边界用例锁定）
 
 ## 里程碑验收
 - M1（P0-P1）：Hub 启动；主表/对账全分支/守卫/IDOR(body 引用)/审计/DST 测试全绿

@@ -450,10 +450,10 @@ export function requeueTask(db: Database.Database, publicId: string, userId: num
   if (!canTransition(task.status as TaskStatus, 'pending')) return { ok: false, code: 'bad_transition' };
   if (task.chat_session_id !== null) {
     const chat = db.prepare('SELECT * FROM chat_sessions WHERE id = ?').get(task.chat_session_id) as ChatSessionRow | undefined;
-    if (chat && chat.status === 'active' && countActiveBoundTasks(db, chat.id) === 0) {
-      // 保留绑定（伴随上下文延续）：自身取消/打断态不计入非终态占用集，=== 0 即无他任务绑定
+    if (chat && chat.status === 'active' && countActiveBoundTasks(db, chat.id, task.id) === 0) {
+      // 保留绑定（伴随上下文延续）：计数排除自身（cancelled/interrupted 自身不计占用），=== 0 即无他任务绑定
     } else {
-      // 会话被其他任务占用（非终态绑定）/已关（人工弃置）/已转化（他任务终态归档）→ 清引用无伴随重跑
+      // 会话被其他非终态任务占用（含他任务 interrupted）/已关（人工弃置）/已转化（他任务终态归档）→ 清引用无伴随重跑
       db.prepare('UPDATE tasks SET chat_session_id = NULL WHERE id = ?').run(task.id);
     }
   }

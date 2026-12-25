@@ -248,11 +248,19 @@ export function hasActivePendingTurn(db: Database.Database, chatSessionId: numbe
 /** 会话非终态绑定任务计数（T-β 占用判定）：chat_session_id 指向该会话且状态非终止态
  *  （pending/assigned/running/waiting_confirm/interrupted）的任务行数——伴随之源：
  *  转化建任务（0 才可转化）、DELETE 结束守卫（>0 拒 409 chat_session_bound）、
- *  重排队恢复绑定判据（0 才可恢复） */
-export function countActiveBoundTasks(db: Database.Database, chatSessionId: number): number {
+ *  重排队恢复绑定判据（0 才可恢复）。
+ *  excludeTaskId：重排队路径排除任务自身（cancelled/interrupted 自身不计占用——
+ *  「未被其他任务占用」语义），其余调用点不传（其他 interrupted 任务仍算占用） */
+export function countActiveBoundTasks(db: Database.Database, chatSessionId: number, excludeTaskId?: number): number {
+  const TERMINAL_SQL = "status NOT IN ('done','failed','cancelled')";
+  if (excludeTaskId === undefined) {
+    return (db
+      .prepare(`SELECT COUNT(*) AS n FROM tasks WHERE chat_session_id = ? AND ${TERMINAL_SQL}`)
+      .get(chatSessionId) as { n: number }).n;
+  }
   return (db
-    .prepare("SELECT COUNT(*) AS n FROM tasks WHERE chat_session_id = ? AND status NOT IN ('done','failed','cancelled')")
-    .get(chatSessionId) as { n: number }).n;
+    .prepare(`SELECT COUNT(*) AS n FROM tasks WHERE chat_session_id = ? AND id != ? AND ${TERMINAL_SQL}`)
+    .get(chatSessionId, excludeTaskId) as { n: number }).n;
 }
 
 /* ---------- 会话列表（T-63 会话中心：按项目浏览历史会话） ---------- */
