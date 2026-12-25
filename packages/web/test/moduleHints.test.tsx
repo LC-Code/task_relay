@@ -315,11 +315,11 @@ describe('任务详情分区说明', () => {
     // 全对话化：成果为对话流末条消息，原成果区及其说明移除
     expect(screen.queryByTestId('result-section')).toBeNull();
     expect(screen.queryByText(/回传的成果/)).toBeNull();
-    // 对话流区说明
-    expect(container.querySelector('.task-conversation .field-hint')).toBeInTheDocument();
-    // 对话流：可见标题 + 说明
+    // 对话流区说明（T-78：说明折叠为 ⓘ 悬浮提示，不再常驻 .field-hint）
+    expect(container.querySelector('.task-conversation .field-hint')).toBeNull();
+    // 对话流：可见标题 + ⓘ 悬浮提示（title 属性携带完整说明）
     expect(screen.getByText('对话')).toBeInTheDocument();
-    expect(hintIncludes(container, '补充指令')).toBe(true);
+    expect(screen.getByTestId('conv-info').getAttribute('title')).toContain('补充指令');
     // 动作图例：done → 归档/接续
     const legend = container.querySelector('.detail-actions-hint');
     expect(legend).toBeInTheDocument();

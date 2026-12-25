@@ -6,6 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { EventsPanel } from '../../src/components/EventsPanel';
+import { formatChatTime } from '../../src/format';
 import type { NormalizedTaskEvent } from '../../src/ws/useTaskEvents';
 
 function renderPanel(events: NormalizedTaskEvent[]): void {
@@ -13,18 +14,20 @@ function renderPanel(events: NormalizedTaskEvent[]): void {
 }
 
 describe('EventsPanel · 时区回归（T-61）', () => {
-  it('进度气泡头部时间：无标记 UTC 串按 UTC 时刻本地化显示（东八区不再早 8h）', () => {
+  it('进度气泡头部时间：无标记 UTC 串按 UTC 时刻解析显示中文短格式（东八区不再早 8h）', () => {
     renderPanel([{ seq: 3, type: 'text', payload: { text: '开始执行' }, createdAt: '2026-12-23 17:21:58' }]);
     expect(screen.getByTestId('event-3').querySelector('.msg-time')?.textContent).toBe(
-      new Date(Date.parse('2026-12-23T17:21:58Z')).toLocaleString(),
+      formatChatTime('2026-12-23 17:21:58'),
     );
   });
 
-  it('WS 实时事件（ISO Z 串）原样解析——与 REST 口径统一', () => {
+  it('WS 实时事件（ISO Z 串）原样解析——与 REST 口径统一（同一时刻显示一致）', () => {
     renderPanel([{ seq: 4, type: 'text', payload: { text: '继续' }, createdAt: '2026-12-23T09:21:58.000Z' }]);
     expect(screen.getByTestId('event-4').querySelector('.msg-time')?.textContent).toBe(
-      new Date(Date.parse('2026-12-23T09:21:58.000Z')).toLocaleString(),
+      formatChatTime('2026-12-23T09:21:58.000Z'),
     );
+    // 口径统一：REST 无标记 UTC 串与 WS ISO Z 串同一时刻 → 同一显示（T-78 前为 toLocaleString，同口径）
+    expect(formatChatTime('2026-12-23 09:21:58')).toBe(formatChatTime('2026-12-23T09:21:58.000Z'));
   });
 
   it('createdAt 缺失 → 排序键沉底（+∞），气泡不渲染时间', () => {

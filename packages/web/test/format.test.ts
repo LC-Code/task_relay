@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatBytes, formatDateTime, formatDuration, formatRelativeTime, parseDbTimestamp, parseJsonSafe, taskTimeInfo } from '../src/format';
+import { formatBytes, formatChatTime, formatDateTime, formatDuration, formatRelativeTime, parseDbTimestamp, parseJsonSafe, taskTimeInfo } from '../src/format';
 import { task } from './helpers/fixtures';
 
 describe('parseDbTimestamp', () => {
@@ -126,6 +126,37 @@ describe('formatDateTime', () => {
   });
   it('空格分隔 UTC → 按 UTC 时刻本地化（不再把 UTC 墙钟当本地时间显示）', () => {
     expect(formatDateTime('2026-12-18 01:02:03')).toBe(new Date(Date.parse('2026-12-18T01:02:03Z')).toLocaleString());
+  });
+});
+
+describe('formatChatTime（T-78 对话中文短时间）', () => {
+  // 基准 now = 本地 2026-12-25 12:00；isoOf 以本地时区构造 → UTC ISO（formatChatTime 解析回本地，往返时区无关）
+  const now = new Date(2026, 11, 25, 12, 0, 0).getTime();
+  const isoOf = (m: number, d: number, hh: number, mm: number): string => new Date(2026, m - 1, d, hh, mm).toISOString();
+
+  it('今天 → 「今天 HH:mm」', () => {
+    expect(formatChatTime(isoOf(12, 25, 9, 5), now)).toBe('今天 09:05');
+  });
+  it('昨天 → 「昨天 HH:mm」', () => {
+    expect(formatChatTime(isoOf(12, 24, 23, 59), now)).toBe('昨天 23:59');
+  });
+  it('今年更早 → 「M/D HH:mm」', () => {
+    expect(formatChatTime(isoOf(12, 1, 8, 3), now)).toBe('12/1 08:03');
+  });
+  it('跨年 → 「YYYY/M/D HH:mm」', () => {
+    const lastYear = new Date(2025, 11, 30, 8, 3).toISOString();
+    expect(formatChatTime(lastYear, now)).toBe('2025/12/30 08:03');
+  });
+  it('未来时刻（客户端时钟偏差）按今天兜底', () => {
+    expect(formatChatTime(isoOf(12, 26, 8, 3), now)).toBe('今天 08:03');
+  });
+  it('分钟/小时补零', () => {
+    expect(formatChatTime(isoOf(12, 25, 16, 3), now)).toBe('今天 16:03');
+  });
+  it('null / 非法 → 「—」', () => {
+    expect(formatChatTime(null, now)).toBe('—');
+    expect(formatChatTime(undefined, now)).toBe('—');
+    expect(formatChatTime('not-a-date', now)).toBe('—');
   });
 });
 

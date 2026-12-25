@@ -68,6 +68,26 @@ export function formatDateTime(iso: string | null | undefined): string {
   return new Date(t).toLocaleString();
 }
 
+/**
+ * 对话流中文短时间（T-78 对话紧凑化）：今天/昨天 → 「今天 HH:mm」/「昨天 HH:mm」；
+ * 今年其余 → 「M/D HH:mm」；跨年 → 「YYYY/M/D HH:mm」。替换英文 locale 长格式，
+ * 组首时间戳用中文习惯短格式。经 parseDbTimestamp 解析（SQLite 无时区标记串按 UTC）；
+ * 无效 → '—'；未来时刻（客户端时钟偏差）按「今天」兜底。
+ */
+export function formatChatTime(iso: string | null | undefined, nowMs: number = Date.now()): string {
+  const t = parseDbTimestamp(iso);
+  if (Number.isNaN(t)) return '—';
+  const d = new Date(t);
+  const now = new Date(nowMs);
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const dayStart = (x: Date): number => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((dayStart(now) - dayStart(d)) / 86_400_000);
+  if (days <= 0) return `今天 ${hm}`;
+  if (days === 1) return `昨天 ${hm}`;
+  const md = `${d.getMonth() + 1}/${d.getDate()}`;
+  return d.getFullYear() === now.getFullYear() ? `${md} ${hm}` : `${d.getFullYear()}/${md} ${hm}`;
+}
+
 /** 相对时间档位上限（天）：超过即回退本地日期，避免「365 天前」这类无信息量表述 */
 const RELATIVE_DAYS_MAX = 30;
 

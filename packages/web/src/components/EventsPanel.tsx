@@ -1,5 +1,5 @@
 import { useMemo, type ReactElement } from 'react';
-import { formatDateTime, parseDbTimestamp } from '../format';
+import { formatChatTime, parseDbTimestamp } from '../format';
 import { Markdown } from './Markdown';
 import type { NormalizedTaskEvent } from '../ws/useTaskEvents';
 import { groupLabel, summarizeProgress, type ProgressGroup } from './progress';
@@ -10,9 +10,9 @@ export interface ProgressBubbleProps {
   at?: number;
 }
 
-/** 进度气泡头部时间：有限 ms 才渲染（+∞ 沉底条目无时间可显） */
+/** 进度气泡头部时间：有限 ms 才渲染（+∞ 沉底条目无时间可显）；中文短格式（T-78） */
 function timeLabel(at: number | undefined): string | undefined {
-  return at !== undefined && Number.isFinite(at) ? formatDateTime(new Date(at).toISOString()) : undefined;
+  return at !== undefined && Number.isFinite(at) ? formatChatTime(new Date(at).toISOString()) : undefined;
 }
 
 /**

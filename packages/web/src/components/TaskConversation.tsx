@@ -4,7 +4,7 @@ import { isInlineArtifact } from './ArtifactsGallery';
 import { DiffCommitsPanel, parseDiffFiles } from './DiffCommitsPanel';
 import { ImageLightbox, type LightboxImage } from './ImageLightbox';
 import { Markdown } from './Markdown';
-import { formatDateTime, parseDbTimestamp, parseJsonSafe } from '../format';
+import { formatChatTime, formatDateTime, parseDbTimestamp, parseJsonSafe } from '../format';
 import { errorDisplay } from '../errorDisplay';
 import { summarizeProgress, type ProgressGroup } from './progress';
 import { MessageBubble } from './MessageThread';
@@ -67,6 +67,85 @@ function taskOutcomeExists(task: Task): boolean {
   return Boolean(task.result_summary || task.error || task.diff_snapshot) || (Array.isArray(commits) && commits.length > 0);
 }
 
+/** 对话组（T-78 紧凑化）：连续同角色普通气泡合并，组头只显示一次角色+中文短时间 */
+export interface ConversationGroup {
+  author: 'user' | 'agent' | 'system';
+  items: ConversationItem[];
+}
+
+/** 渲染块 = 对话组（同角色气泡序列）或独立条目（进度/结果卡） */
+export type ConversationBlock = ConversationGroup | ConversationItem;
+
+/**
+ * 条目 → 对话角色：首条任务消息=我 / 效果图按其 author / 任务消息按 author_type；
+ * 进度与结果卡为独立块（线框 v3：进度/提问/结果卡样式独立保留），返回 null 不参与合并。
+ */
+function authorOf(it: ConversationItem): 'user' | 'agent' | 'system' | null {
+  switch (it.kind) {
+    case 'prompt':
+      return 'user';
+    case 'image':
+      return it.author;
+    case 'message':
+      return it.message.author_type;
+    default:
+      return null;
+  }
+}
+
+/** 条目时间源（组头短时间显示）：任务消息=created_at / 图=产物 created_at / 消息=消息 created_at */
+function isoOfItem(it: ConversationItem, task: Task): string | null | undefined {
+  switch (it.kind) {
+    case 'prompt':
+      return task.created_at;
+    case 'image':
+      return it.artifact.created_at;
+    case 'message':
+      return it.message.created_at;
+    default:
+      return undefined;
+  }
+}
+
+/** 条目稳定 key（组 key 取组首条目 key） */
+function itemKey(it: ConversationItem): string {
+  switch (it.kind) {
+    case 'prompt':
+      return 'task-prompt';
+    case 'image':
+      return `img-${it.artifact.id}`;
+    case 'message':
+      return `msg-${it.message.id}`;
+    case 'progress':
+      return `event-${it.group.seq}`;
+    case 'result':
+      return 'task-result';
+  }
+}
+
+/**
+ * 相邻同角色普通气泡（prompt/image/message）合并为对话组（T-78）：组头只显示一次角色+时间，
+ * 组内紧贴；进度/结果卡为独立块并打断合并序列（不同角色同样打断）。
+ * 返回序保持原 items 时间序，组与独立条目混排。
+ */
+export function groupConversationItems(items: ConversationItem[]): ConversationBlock[] {
+  const blocks: ConversationBlock[] = [];
+  let current: ConversationGroup | null = null;
+  for (const it of items) {
+    const author = authorOf(it);
+    if (author === null) {
+      current = null;
+      blocks.push(it);
+    } else if (current && current.author === author) {
+      current.items.push(it);
+    } else {
+      current = { author, items: [it] };
+      blocks.push(current);
+    }
+  }
+  return blocks;
+}
+
 /**
  * 合并任务消息/效果图/消息/进度分组为按时间序的对话流（稳定排序：同刻按 任务消息→图→消息→进度→结果 插入序）。
  * 首条任务消息 = task.description（用户原文）+ 参考图附图，created_at 缺失时 -∞ 抢占流首；
@@ -96,7 +175,8 @@ export function buildConversationItems(
 }
 
 /** 首条任务消息（用户气泡）：任务描述原文保留换行（纯文本，不接 Markdown——用户随手写的 #/- 不意外渲染），
- *  超 PROMPT_COLLAPSE_LINES 行折叠并提供「展开全文」；参考图作气泡附图（点击灯箱放大）。 */
+ *  超 PROMPT_COLLAPSE_LINES 行折叠并提供「展开全文」；参考图作气泡附图（点击灯箱放大）。
+ *  角色与时间由所在对话组组头显示（T-78 组内气泡无头）；气泡 title 悬浮可见完整时间。 */
 function TaskPromptBubble({
   task,
   images,
@@ -113,11 +193,12 @@ function TaskPromptBubble({
   const overLimit = lines.length > PROMPT_COLLAPSE_LINES;
   const visibleText = overLimit && !expanded ? lines.slice(0, PROMPT_COLLAPSE_LINES).join('\n') : (task.description ?? '');
   return (
-    <div className="msg msg-user kind-task-prompt" data-testid="msg-task-prompt" data-author="user">
-      <div className="msg-head">
-        <span className="msg-author">我</span>
-        <span className="msg-time">{formatDateTime(task.created_at)}</span>
-      </div>
+    <div
+      className="msg msg-user kind-task-prompt"
+      data-testid="msg-task-prompt"
+      data-author="user"
+      title={formatDateTime(task.created_at)}
+    >
       {task.description ? <div className="msg-content msg-prompt-text">{visibleText}</div> : null}
       {overLimit ? (
         <button type="button" className="msg-expand" data-testid="prompt-expand" onClick={() => setExpanded((v) => !v)}>
@@ -175,7 +256,7 @@ function TaskResultBubble({ task }: { task: Task }): ReactElement {
     >
       <div className="msg-head">
         <span className="msg-author">Agent</span>
-        {task.finished_at ? <span className="msg-time">{formatDateTime(task.finished_at)}</span> : null}
+        {task.finished_at ? <span className="msg-time">{formatChatTime(task.finished_at)}</span> : null}
       </div>
       {err ? (
         <div className="msg-error" data-testid="result-error">
@@ -208,7 +289,9 @@ function TaskResultBubble({ task }: { task: Task }): ReactElement {
  * 任务对话流（T-45 起进度并入对话；详情页全对话化后为页面主体唯一动线）——
  * 两个对话角色（我=右侧 / Agent=左侧 / 系统注记=居中），一场完整对话：
  * 首条任务消息（我，描述+参考图）→ 实时进度/消息/效果图 → 末条结果消息（Agent，摘要+错误+变更卡）。
- * 写入框固定在对话底部（终止态移除）；progress-stats 统计行保留。
+ * T-78 紧凑化：相邻同角色气泡合并为对话组（组头只显示一次角色+中文短时间，组内紧贴同宽、
+ * 逐条完整时间 hover）；进度/结果卡独立成块并打断合并序列；标题行说明折叠为 ⓘ 悬浮提示。
+ * 写入框固定在对话底部（终止态移除、撑满卡宽）；progress-stats 统计行保留。
  * 气泡原语复用 MessageBubble / ProgressBubble（与独立区块形态共用渲染）。
  */
 export function TaskConversation({
@@ -234,6 +317,59 @@ export function TaskConversation({
     () => buildConversationItems(task, messages, events, referenceImages, effectImages),
     [task, messages, events, referenceImages, effectImages],
   );
+  /** 相邻同角色气泡合并为对话组（T-78），进度/结果卡独立成块 */
+  const blocks = useMemo(() => groupConversationItems(items), [items]);
+
+  /** 单条目渲染：组内（inGroup）气泡一律无头（角色+时间由组头显示一次），气泡 title 悬浮完整时间 */
+  const renderItem = (it: ConversationItem, inGroup: boolean): ReactElement => {
+    if (it.kind === 'prompt') {
+      return (
+        <TaskPromptBubble key="task-prompt" task={task} images={referenceImages} imgUrls={imgUrls} onImageClick={openLightbox} />
+      );
+    }
+    if (it.kind === 'result') {
+      return <TaskResultBubble key="task-result" task={task} />;
+    }
+    if (it.kind === 'image') {
+      const a = it.artifact;
+      return (
+        <div
+          key={`img-${a.id}`}
+          className={`msg msg-${it.author} kind-image`}
+          data-testid={`msg-img-${a.id}`}
+          data-author={it.author}
+          title={formatDateTime(a.created_at)}
+        >
+          {imgUrls[a.id] !== undefined ? (
+            <button
+              type="button"
+              className="conv-img-btn"
+              aria-label={`放大查看 ${a.filename}`}
+              onClick={() => openLightbox(a)}
+            >
+              <img className="conv-img" role="img" data-testid={`artifact-img-${a.id}`} src={imgUrls[a.id]} alt={a.filename} />
+            </button>
+          ) : (
+            <span className="hint">预览加载中…</span>
+          )}
+        </div>
+      );
+    }
+    if (it.kind === 'message') {
+      return (
+        <MessageBubble
+          key={it.message.id}
+          message={it.message}
+          terminal={terminal}
+          busy={busy}
+          onAnswer={onAnswer}
+          hideHead={inGroup}
+          timeTitle={formatDateTime(it.message.created_at)}
+        />
+      );
+    }
+    return <ProgressBubble key={it.group.seq} group={it.group} at={it.at} />;
+  };
 
   // 对话图预览（首条消息附图 + 效果图）：认证取回 blob → objectURL（与附件画廊同机制；下载端点需 Authorization 头）
   const conversationImages = useMemo(() => [...referenceImages, ...effectImages], [referenceImages, effectImages]);
@@ -280,12 +416,18 @@ export function TaskConversation({
   // 第三方 conform 契约（wsReconnect.tp）：实时进度容器 testid 保留为 events-panel；T-45 起进度气泡并入对话流
   return (
     <section className="task-conversation" data-testid="events-panel" aria-label="对话">
-      <h3>对话</h3>
-      {/* 分区说明（T-40/T-45）：对话流内容与读法 */}
-      <p className="field-hint">
-        这场对话即任务全程：任务内容为首条消息，执行进度与效果图按时间序跟进，结果与变更为末条 Agent
-        消息；执行期间可发消息向 Agent 补充指令；Agent 提问时点选选项或在下方输入框答复
-      </p>
+      {/* 标题行只留一行「对话」，分区说明折叠为 ⓘ 悬浮提示（T-78：教学文案不再常驻占纵向空间） */}
+      <h3>
+        对话
+        <span
+          className="conv-info"
+          data-testid="conv-info"
+          aria-label="对话区说明"
+          title="这场对话即任务全程：任务内容为首条消息，执行进度与效果图按时间序跟进，结果与变更为末条 Agent 消息；执行期间可发消息向 Agent 补充指令；Agent 提问时点选选项或在下方输入框答复"
+        >
+          i
+        </span>
+      </h3>
       {loading ? <p className="hint">加载进度…</p> : null}
       {error ? <p className="form-error">进度加载失败：{error}</p> : null}
       {!loading && !error && events.length > 0 ? (
@@ -297,59 +439,25 @@ export function TaskConversation({
 
       <div className="message-thread" data-testid="message-thread">
         {items.length === 0 ? <p className="empty">暂无消息</p> : null}
-        {items.map((it) => {
-          if (it.kind === 'prompt') {
-            return (
-              <TaskPromptBubble
-                key="task-prompt"
-                task={task}
-                images={referenceImages}
-                imgUrls={imgUrls}
-                onImageClick={openLightbox}
-              />
-            );
-          }
-          if (it.kind === 'result') {
-            return <TaskResultBubble key="task-result" task={task} />;
-          }
-          if (it.kind === 'image') {
-            const a = it.artifact;
+        {blocks.map((block) => {
+          if ('items' in block) {
             return (
               <div
-                key={`img-${a.id}`}
-                className={`msg msg-${it.author} kind-image`}
-                data-testid={`msg-img-${a.id}`}
-                data-author={it.author}
+                key={`grp-${itemKey(block.items[0])}`}
+                className={`msg-group group-${block.author}`}
+                data-testid={`msg-group-${itemKey(block.items[0])}`}
               >
-                <div className="msg-head">
-                  <span className="msg-author">{it.author === 'user' ? '我' : 'Agent'}</span>
-                  <span className="msg-time">{formatDateTime(a.created_at)}</span>
+                <div className="group-head">
+                  <span className="msg-author">
+                    {block.author === 'system' ? '系统' : block.author === 'user' ? '我' : 'Agent'}
+                  </span>
+                  <span className="msg-time">{formatChatTime(isoOfItem(block.items[0], task))}</span>
                 </div>
-                {imgUrls[a.id] !== undefined ? (
-                  <button
-                    type="button"
-                    className="conv-img-btn"
-                    aria-label={`放大查看 ${a.filename}`}
-                    onClick={() => openLightbox(a)}
-                  >
-                    <img
-                      className="conv-img"
-                      role="img"
-                      data-testid={`artifact-img-${a.id}`}
-                      src={imgUrls[a.id]}
-                      alt={a.filename}
-                    />
-                  </button>
-                ) : (
-                  <span className="hint">预览加载中…</span>
-                )}
+                <div className="group-body">{block.items.map((it) => renderItem(it, true))}</div>
               </div>
             );
           }
-          if (it.kind === 'message') {
-            return <MessageBubble key={it.message.id} message={it.message} terminal={terminal} busy={busy} onAnswer={onAnswer} />;
-          }
-          return <ProgressBubble key={it.group.seq} group={it.group} at={it.at} />;
+          return renderItem(block, false);
         })}
       </div>
 

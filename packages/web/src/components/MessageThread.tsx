@@ -22,6 +22,10 @@ export interface MessageBubbleProps {
   /** 发送进行中：选项禁点（防并发答复） */
   busy: boolean;
   onAnswer: (message: Message, option: string) => Promise<void>;
+  /** 对话组内非组首条目：不渲染角色/时间头（角色+时间只在组首显示一次，T-78） */
+  hideHead?: boolean;
+  /** 悬浮提示（组内逐条时间 hover 显示）；设置时套在气泡根节点 title */
+  timeTitle?: string;
 }
 
 /**
@@ -32,16 +36,23 @@ export interface MessageBubbleProps {
  * 页面不直接消费本组件与 MessageThread：任务详情走 TaskConversation 对话流合并渲染，
  * 二者保留作为消息气泡原语与第三方审计入口。
  */
-export function MessageBubble({ message, terminal, busy, onAnswer }: MessageBubbleProps): ReactElement {
+export function MessageBubble({ message, terminal, busy, onAnswer, hideHead = false, timeTitle }: MessageBubbleProps): ReactElement {
   const m = message;
   const answered = answeredOf(m);
   const options = optionsOf(m);
   return (
-    <div className={`msg msg-${m.author_type} kind-${m.kind}`} data-testid={`msg-${m.id}`} data-author={m.author_type}>
-      <div className="msg-head">
-        <span className="msg-author">{m.author_type === 'system' ? '系统' : m.author_type === 'user' ? '我' : 'Agent'}</span>
-        <span className="msg-time">{formatDateTime(m.created_at)}</span>
-      </div>
+    <div
+      className={`msg msg-${m.author_type} kind-${m.kind}`}
+      data-testid={`msg-${m.id}`}
+      data-author={m.author_type}
+      title={timeTitle}
+    >
+      {hideHead ? null : (
+        <div className="msg-head">
+          <span className="msg-author">{m.author_type === 'system' ? '系统' : m.author_type === 'user' ? '我' : 'Agent'}</span>
+          <span className="msg-time">{formatDateTime(m.created_at)}</span>
+        </div>
+      )}
       {m.author_type === 'agent' ? (
         <Markdown content={m.content} className="msg-content msg-md" />
       ) : (

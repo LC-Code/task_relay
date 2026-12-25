@@ -6,7 +6,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { TaskConversation, buildConversationItems, type TaskConversationProps } from '../../src/components/TaskConversation';
+import { TaskConversation, buildConversationItems, groupConversationItems, type TaskConversationProps } from '../../src/components/TaskConversation';
+import { formatChatTime } from '../../src/format';
 import { fakeApi } from '../helpers/fakeApi';
 import { artifact, message, task as taskFixture } from '../helpers/fixtures';
 
@@ -236,6 +237,92 @@ describe('TaskConversation', () => {
     expect(screen.getByTestId('msg-600')).toHaveAttribute('data-author', 'agent');
   });
 
+  describe('对话组（T-78 紧凑化）', () => {
+    it('groupConversationItems：相邻同角色合并为一组，不同角色打断，进度/结果卡独立且打断序列', () => {
+      const items = buildConversationItems(
+        taskFixture({
+          description: '任务描述',
+          result_summary: '结果',
+          created_at: '2026-12-18T06:00:00.000Z',
+          finished_at: '2026-12-18T11:00:00.000Z',
+        }),
+        [
+          message({ id: 501, author_type: 'agent', content: 'a1', created_at: '2026-12-18T08:00:00.000Z' }),
+          message({ id: 502, author_type: 'agent', content: 'a2', created_at: '2026-12-18T08:01:00.000Z' }),
+          message({ id: 503, author_type: 'user', content: 'u1', created_at: '2026-12-18T08:02:00.000Z' }),
+          message({ id: 504, author_type: 'agent', content: 'a3', created_at: '2026-12-18T08:03:00.000Z' }),
+        ],
+        [{ seq: 9, type: 'text', payload: { text: '进度' }, createdAt: '2026-12-18T08:02:30.000Z' }],
+        [],
+        [],
+      );
+      const blocks = groupConversationItems(items);
+      const shape = blocks.map((b) => ('items' in b ? `group:${b.author}(${b.items.length})` : b.kind));
+      expect(shape).toEqual([
+        'group:user(1)', // 首条任务消息
+        'group:agent(2)', // a1 + a2 相邻同角色合并
+        'group:user(1)', // u1
+        'progress', // 独立块，打断 agent 序列
+        'group:agent(1)', // a3（被打断后各自成组）
+        'result', // 结果卡独立
+      ]);
+    });
+
+    it('连续同角色消息渲染为单组：组头角色+中文短时间只显示一次，组内气泡无头', () => {
+      renderConversation({
+        task: taskFixture({ description: null }),
+        messages: [
+          message({ id: 701, author_type: 'agent', content: '第一条', created_at: '2026-12-18T08:00:00.000Z' }),
+          message({ id: 702, author_type: 'agent', content: '第二条', created_at: '2026-12-18T08:05:00.000Z' }),
+        ],
+      });
+      const group = screen.getByTestId('msg-group-msg-701');
+      expect(group.classList.contains('group-agent')).toBe(true);
+      // 组头只一处角色+时间
+      expect(group.querySelectorAll('.group-head')).toHaveLength(1);
+      expect(group.querySelector('.group-head .msg-author')?.textContent).toBe('Agent');
+      expect(group.querySelector('.group-head .msg-time')?.textContent).toBe(formatChatTime('2026-12-18T08:00:00.000Z'));
+      // 组内气泡无 msg-head（角色+时间不逐条重复）
+      expect(group.querySelectorAll('.msg-head')).toHaveLength(0);
+      expect(within(group).getByTestId('msg-701').textContent).toContain('第一条');
+      expect(within(group).getByTestId('msg-702').textContent).toContain('第二条');
+      // 组内逐条时间 hover：气泡 title 带完整时间
+      expect(within(group).getByTestId('msg-702').getAttribute('title')).toBe(
+        new Date(Date.parse('2026-12-18T08:05:00.000Z')).toLocaleString(),
+      );
+    });
+
+    it('单条也成组（组头承担角色+时间）；用户组右对齐类', () => {
+      renderConversation({
+        task: taskFixture({ description: null }),
+        messages: [message({ id: 703, author_type: 'user', content: '补充指令', created_at: '2026-12-18T08:00:00.000Z' })],
+      });
+      const group = screen.getByTestId('msg-group-msg-703');
+      expect(group.classList.contains('group-user')).toBe(true);
+      expect(group.querySelector('.group-head .msg-author')?.textContent).toBe('我');
+      expect(group.querySelectorAll('.msg-head')).toHaveLength(0);
+    });
+
+    it('组头时间用中文短格式；时间缺失显示 —', () => {
+      renderConversation({
+        task: taskFixture({ description: '描述', created_at: undefined }),
+        messages: [message({ id: 704, author_type: 'agent', content: '无时间', created_at: undefined })],
+      });
+      const group = screen.getByTestId('msg-group-task-prompt');
+      expect(group.querySelector('.group-head .msg-time')?.textContent).toBe('—');
+    });
+  });
+
+  describe('标题行说明折叠（T-78）', () => {
+    it('标题行只留「对话」+ ⓘ 悬浮提示；原常驻说明段移除', () => {
+      renderConversation({});
+      expect(screen.getByTestId('conv-info')).toBeInTheDocument();
+      expect(screen.getByTestId('conv-info').getAttribute('title')).toContain('这场对话即任务全程');
+      expect(screen.getByTestId('conv-info').getAttribute('title')).toContain('补充指令');
+      expect(document.querySelector('.task-conversation .field-hint')).toBeNull();
+    });
+  });
+
   it('空对话占位提示', () => {
     renderConversation({ task: taskFixture({ description: null }) });
     expect(within(screen.getByTestId('message-thread')).getByText('暂无消息')).toBeInTheDocument();
@@ -300,14 +387,12 @@ describe('TaskConversation', () => {
       ]);
     });
 
-    it('进度气泡头部时间：无标记 UTC 串按 UTC 时刻本地化显示（东八区次日 01:21，不再显示 17:21）', () => {
+    it('进度气泡头部时间：无标记 UTC 串按 UTC 时刻解析显示中文短格式（东八区次日 01:21，不再显示 17:21）', () => {
       renderConversation({
         task: taskFixture({ description: null }),
         events: [{ seq: 9, type: 'text', payload: { text: '执行中' }, createdAt: '2026-12-23 17:21:58' }],
       });
-      expect(screen.getByTestId('event-9').querySelector('.msg-time')?.textContent).toBe(
-        new Date(Date.parse('2026-12-23T17:21:58Z')).toLocaleString(),
-      );
+      expect(screen.getByTestId('event-9').querySelector('.msg-time')?.textContent).toBe(formatChatTime('2026-12-23 17:21:58'));
     });
 
     it('首条任务消息与效果图排序：无标记 UTC 串按真实时刻落位并显示', async () => {
@@ -323,10 +408,9 @@ describe('TaskConversation', () => {
       // 排序：任务消息(10:00Z，含参考图附图) → 消息(12:00Z) → 效果图(18:00Z)
       expect(prompt.compareDocumentPosition(userMsg) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(userMsg.compareDocumentPosition(effect) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      // 显示：首条任务消息气泡头时间 = created_at 的 UTC 时刻本地化显示
-      expect(prompt.querySelector('.msg-time')?.textContent).toBe(
-        new Date(Date.parse('2026-12-23T10:00:00Z')).toLocaleString(),
-      );
+      // 显示：首条任务消息在用户对话组，组头时间 = created_at 的 UTC 时刻中文短格式（T-78 组头承担时间显示）
+      const group = screen.getByTestId('msg-group-task-prompt');
+      expect(group.querySelector('.group-head .msg-time')?.textContent).toBe(formatChatTime('2026-12-23 10:00:00'));
     });
   });
 });
