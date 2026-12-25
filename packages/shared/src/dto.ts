@@ -330,3 +330,61 @@ export const ChatSessionsResponseSchema = z
     sessions: z.array(ChatSessionListItemSchema).max(CHAT_SESSION_LIST_LIMIT),
   })
   .strict();
+
+/**
+ * 任务列表行 schema（T-90 列表瘦身，协议单一事实源）：GET /api/tasks 列表行返回的轻字段集合。
+ * 排除 6 个重文本列（见 TASK_LIST_EXCLUDED_COLUMNS）——看板便签/归档页只读轻字段；
+ * 重列仅详情接口 GET /api/tasks/:id 返回全行（live_diff 兜底与 diff 展示不受影响）。
+ * description 保留（编辑对话框预填依赖，体量小）。
+ * hub listTasks 的显式列选择 = TASK_LIST_ROW_COLUMNS（由本 schema shape 派生），列集与契约同源防漂移。
+ */
+export const TaskListRowSchema = z
+  .object({
+    id: z.number().int(),
+    public_id: PublicId,
+    user_id: z.number().int(),
+    project_id: z.number().int(),
+    agent_id: z.number().int().nullable(),
+    schedule_id: z.number().int().nullable(),
+    followup_of: z.number().int().nullable(),
+    parent_source: z.number().int().nullable(),
+    chat_session_id: z.number().int().nullable(),
+    kind: z.string(),
+    title: z.string(),
+    description: z.string().nullable(),
+    priority: z.enum(PRIORITIES),
+    status: z.enum(TASK_STATUSES),
+    permission_mode: z.string().nullable(),
+    timeout_s: z.number().int().nullable(),
+    max_budget_usd: z.number().nullable(),
+    auto_commit_push: z.number().int(),
+    session_id: z.string().nullable(),
+    tokens_in: z.number().int().nullable(),
+    tokens_out: z.number().int().nullable(),
+    cost_usd: z.number().nullable(),
+    num_turns: z.number().int().nullable(),
+    live_diff_truncated: z.number().int().nullable(),
+    live_diff_at: z.string().nullable(),
+    archived_at: z.string().nullable(),
+    starred_at: z.string().nullable(),
+    created_at: z.string(),
+    assigned_at: z.string().nullable(),
+    requeue_attempts: z.number().int(),
+    started_at: z.string().nullable(),
+    finished_at: z.string().nullable(),
+  })
+  .strict();
+export type TaskListRow = z.infer<typeof TaskListRowSchema>;
+
+/** 列表行排除的重文本列（T-90）：详情接口 GET /api/tasks/:id 仍返回全行 */
+export const TASK_LIST_EXCLUDED_COLUMNS = [
+  'result_summary',
+  'error',
+  'model_usage_json',
+  'diff_snapshot',
+  'commits_json',
+  'live_diff',
+] as const;
+
+/** SQL 显式列选择清单（hub repositories.listTasks）：由 schema shape 派生，列集与契约单一事实源 */
+export const TASK_LIST_ROW_COLUMNS: readonly string[] = Object.keys(TaskListRowSchema.shape);

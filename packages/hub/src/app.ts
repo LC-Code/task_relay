@@ -2,6 +2,7 @@ import Fastify, { type FastifyBaseLogger, type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
+import compress from '@fastify/compress';
 import type Database from 'better-sqlite3';
 import { authRoutes, type EmailBuckets } from './auth/routes.js';
 import { wsGateway, wsHub, type GatewayOptions } from './ws/gateway.js';
@@ -44,6 +45,9 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   await app.register(cors, { origin: opts.corsOrigins ?? false });
   await app.register(multipart, { limits: { fileSize: 20 * 1024 * 1024 } });
   await app.register(rateLimit, { max: 120, timeWindow: '1 minute' });
+  // T-90 gzip 压缩：hub 进程内压缩覆盖全部部署形态（生产 Caddy 边缘配置不在仓库，
+  // 只改 nginx 容器 gzip 到不了浏览器）；threshold 1KB 以下小响应不压（省 CPU）
+  await app.register(compress, { threshold: 1024 });
 
   app.decorate('db', opts.db);
   app.decorate('dataDir', opts.dataDir ?? process.env.HUB_DATA_DIR ?? './data');

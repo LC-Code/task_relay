@@ -11,7 +11,7 @@ interface ModelUsageEntry {
 }
 
 /** model_usage_json 汇总：输入/输出 tokens（cache 读写计入输入侧） */
-export function summarizeTokens(modelUsageJson: string | null): { inTok: number; outTok: number } {
+export function summarizeTokens(modelUsageJson: string | null | undefined): { inTok: number; outTok: number } {
   const parsed = parseJsonSafe<Record<string, ModelUsageEntry>>(modelUsageJson, null);
   if (!parsed || typeof parsed !== 'object') return { inTok: 0, outTok: 0 };
   let inTok = 0;

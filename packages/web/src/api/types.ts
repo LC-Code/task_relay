@@ -88,15 +88,17 @@ export interface Task {
   max_budget_usd: number | null;
   auto_commit_push: number;
   session_id: string | null;
-  result_summary: string | null;
-  error: string | null;
+  /** T-90 列表瘦身：GET /api/tasks 列表行不再含重文本列（缺失=undefined）；
+   *  详情接口 GET /api/tasks/:id 返回全行（重列必在）。消费方一律按可缺失容错 */
+  result_summary?: string | null;
+  error?: string | null;
   tokens_in: number | null;
   tokens_out: number | null;
   cost_usd: number | null;
   num_turns: number | null;
-  model_usage_json: string | null;
-  diff_snapshot: string | null;
-  commits_json: string | null;
+  model_usage_json?: string | null;
+  diff_snapshot?: string | null;
+  commits_json?: string | null;
   /** 执行中实时 diff 快照（T-79 乙）：agent 周期上行最新态，终态清空（以 diff_snapshot 为准）；
    *  旧 hub 缺列容错 */
   live_diff?: string | null;

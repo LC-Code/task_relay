@@ -236,6 +236,8 @@ export class ApiClient {
   /* ---------- tasks ---------- */
 
   /** 任务列表；缺省不发参数=排除归档（看板语义）。archived=true → 仅归档任务（归档区）。
+   *  T-90 瘦身：列表行不含重文本列（result_summary/error/model_usage_json/diff_snapshot/
+   *  commits_json/live_diff，Task 中为可选字段）；重列走详情接口 GET /api/tasks/:id。
    *  hub 侧已显式映射 'true'/'false' 字符串；false 与缺省同义（排除归档），故仅在 true 时发参数 */
   async listTasks(opts: { archived?: boolean } = {}): Promise<Task[]> {
     const query = new URLSearchParams();

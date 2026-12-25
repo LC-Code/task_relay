@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import type { TaskChainNode, TaskStatus } from '@taskrelay/shared';
+import { TASK_LIST_ROW_COLUMNS, type TaskChainNode, type TaskListRow, type TaskStatus } from '@taskrelay/shared';
 import {
   type AgentRow,
   type ArtifactRow,
@@ -298,7 +298,7 @@ export interface TaskListFilters {
   limit?: number;
 }
 
-export function listTasks(db: Database.Database, userId: number, filters: TaskListFilters): TaskRow[] {
+export function listTasks(db: Database.Database, userId: number, filters: TaskListFilters): TaskListRow[] {
   const where: string[] = ['user_id = ?'];
   const params: unknown[] = [userId];
   if (filters.status) {
@@ -316,9 +316,11 @@ export function listTasks(db: Database.Database, userId: number, filters: TaskLi
   where.push(filters.archived ? 'archived_at IS NOT NULL' : 'archived_at IS NULL');
   const limit = filters.limit ?? 200;
   params.push(limit);
+  // T-90 列表瘦身：显式轻列选择（列集单一事实源 = shared TaskListRowSchema.shape），
+  // 重文本列仅详情接口返回；看板/归档载荷与任务数解耦
   return db
-    .prepare(`SELECT * FROM tasks WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT ?`)
-    .all(...params) as TaskRow[];
+    .prepare(`SELECT ${TASK_LIST_ROW_COLUMNS.join(', ')} FROM tasks WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT ?`)
+    .all(...params) as TaskListRow[];
 }
 
 /**  assign 派发/认领写入 agent_id + assigned_at（由 taskService 在主表校验后调用） */
