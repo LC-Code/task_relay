@@ -31,6 +31,7 @@ import { loadEnvFile } from './env-file.js';
 import { ActiveStateStore, type ActiveTaskState } from './active-state.js';
 import { readAgentVersion } from './version.js';
 import { buildRunningDeclaration } from './hello-state.js';
+import { resolveForceScope } from './force-scope.js';
 
 async function main(): Promise<void> {
   const cfgPath = process.argv[2] ?? `${process.env.HOME ?? ''}/.taskrelay/config.json`;
@@ -255,6 +256,27 @@ async function main(): Promise<void> {
     }
   };
 
+  /** 活动任务 id（非 chat）：与 hello running_tasks 申报同源（runningExecutions ∪ questionTasks）——
+   *  强制升级回滚兜底范围（孤儿对账修复：持久化残留活动状态不进回滚范围，见 force-scope.ts） */
+  const liveTaskIds = (): string[] => [...new Set([...runningExecutions, ...questionTasks])].filter((k) => !k.startsWith('chat-'));
+
+  /** 任务本地活动状态清理（全部活动 Map + 落盘）——强制升级回滚完成后成对清理：任务在 hub 侧已
+   *  终止态，残留活动状态会致 answer 路径陈旧接续 run / 下次强制升级重复回滚（T-49 孤儿事故复发路径） */
+  const purgeActiveState = (taskId: string): void => {
+    activeWorkdirs.delete(taskId);
+    activeSessions.delete(taskId);
+    activeBaselines.delete(taskId);
+    activeBaselineCommits.delete(taskId);
+    questionTasks.delete(taskId);
+    taskChatIds.delete(taskId);
+    taskInjectors.delete(taskId);
+    syncActiveState();
+  };
+
+  /** interruptAll 时冻结的回滚范围（rollbackInterrupted 消费——回滚时 executor 已退出、
+   *  runningExecutions 已空，活动范围必须在中断时刻定格；消费即清零防跨帧串用） */
+  let forceRollbackScope: string[] | null = null;
+
   /** 回滚结果写任务线程事件（详情页时间线 = 回滚状态数据源；status 事件 payload.text 直读） */
   const sendRollbackEvent = (taskId: string, phase: 'rollback_done' | 'rollback_failed' | 'rollback_skipped', text: string): void => {
     conn.send({ type: 'event_batch', task_id: taskId, events: [{ seq: nextEventSeq(taskId), type: 'status', payload: { phase, text } }] });
@@ -288,20 +310,39 @@ async function main(): Promise<void> {
     busyChatCount: () => [...runningExecutions].filter((k) => k.startsWith('chat-')).length,
     interruptAll: (tasks?: string[]) => {
       // §8.1 中断在跑 executor（任务 + 聊天轮次）；同步捕获回滚上下文（先于 executor 退出清理）。
-      // 范围精确制（§8）：帧 tasks = hub 被取消任务集；缺省捕获全部活动任务（兜底）
-      const scope = tasks && tasks.length > 0 ? tasks : [...activeWorkdirs.keys()];
-      for (const taskId of scope) captureInterrupted(taskId);
+      // 范围对账（2026-12-26 孤儿执行态事故修复，force-scope.ts）：帧 tasks = hub 被取消任务集
+      // （精确制）；兜底 = 仅活动申报源（runningExecutions ∪ questionTasks，与 hello 申报同源）——
+      // 持久化残留（active-tasks.json）绝不进回滚范围，孤儿条目就地清理（hub 确认零活动任务 ⇒
+      // 残留条目必为终止态孤儿：zombie_interrupt 不通知 agent / daemon 重启遗留 / 终态清理漏网）
+      const res = resolveForceScope(tasks, liveTaskIds(), activeWorkdirs.keys());
+      forceRollbackScope = res.scope;
+      if (res.source === 'live-fallback') {
+        console.error(`[taskrelay-agent] upgrade: force frame carries no task scope; rollback scope = live executions/questions [${res.scope.join(', ') || 'none'}]`);
+        if (res.stale.length > 0) {
+          console.error(`[taskrelay-agent] upgrade: stale persisted active state (hub-unknown orphan; pruned, NOT rolled back): ${res.stale.join(', ')}`);
+          for (const taskId of res.stale) purgeActiveState(taskId);
+        }
+      }
+      for (const taskId of res.scope) captureInterrupted(taskId);
       for (const controller of aborts.values()) controller.abort();
     },
     rollbackInterrupted: async (tasks?: string[]): Promise<InterruptedRollbackResult[]> => {
-      // 范围 = 帧 tasks（被取消任务集）；缺省 = 已捕获清单。范围内任务无上下文（force 帧迟到、
-      // executor 已退出且状态已清理）→ 报失败（通道侧中止升级，§8.4 安全语义：宁可不上也不漏滚）
-      const scope = tasks && tasks.length > 0 ? tasks : [...interruptedContexts.keys()];
+      // 范围 = 帧 tasks（被取消任务集）；兜底 = interruptAll 冻结的范围（中断时刻的活动申报源——
+      // 回滚时 executor 已退出、runningExecutions 已空，不可再解析）。范围内任务无上下文（force
+      // 帧迟到、executor 已退出且状态已清理）→ 报失败（通道侧中止升级，§8.4：宁可不上也不漏滚）
+      const scope = tasks && tasks.length > 0 ? tasks : (forceRollbackScope ?? []);
+      forceRollbackScope = null; // 消费即清零（防残留串用下一帧）
       const out: InterruptedRollbackResult[] = [];
       for (const taskId of scope) {
         if (!interruptedContexts.has(taskId)) captureInterrupted(taskId); // 帧略迟但 executor 未清理 → 实时补捕获
-        if (interruptedContexts.has(taskId)) out.push(await rollbackFromContext(taskId));
-        else out.push({ taskId, ok: false, summary: `任务 ${taskId} 无回滚上下文（执行器已退出且状态已清理），回滚失败` });
+        if (interruptedContexts.has(taskId)) {
+          out.push(await rollbackFromContext(taskId));
+          // §8 对账：被回滚任务在 hub 侧已终止态 → 就地清理本地活动状态（与 cancel+rollback 清理成对；
+          // 防下次强制升级重复回滚 / answer 路径陈旧接续 run——T-49 孤儿事故复发路径）
+          purgeActiveState(taskId);
+        } else {
+          out.push({ taskId, ok: false, summary: `任务 ${taskId} 无回滚上下文（执行器已退出且状态已清理），回滚失败` });
+        }
       }
       return out;
     },

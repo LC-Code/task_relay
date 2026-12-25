@@ -268,7 +268,14 @@ export class UpgradeChannel {
           this.sendFailed('rollback', `rollback failed: ${failed.map((f) => f.summary).join('; ')}`, false);
           return;
         }
-        this.deps.log(`force upgrade: ${results.length} interrupted task(s) rolled back`);
+        // 可观测性（2026-12-26 孤儿执行态事故）：回滚日志附任务 id、逐项结果与范围来源——
+        // 旧版仅计数（"N interrupted task(s) rolled back"），无法定位回滚了哪个任务、范围从哪来
+        const scopeSource = p.tasks && p.tasks.length > 0 ? 'frame-tasks' : 'live-fallback';
+        if (results.length === 0) {
+          this.deps.log(`force upgrade: no task(s) to roll back (scope=${scopeSource}: nothing interrupted)`);
+        } else {
+          this.deps.log(`force upgrade: ${results.length} interrupted task(s) rolled back [scope=${scopeSource}]: ${results.map((r) => `${r.taskId} → ${r.summary}`).join('; ')}`);
+        }
       } else if (this.deps.isBusy()) {
         // §10 drain 门禁：等待全部在跑任务进程 + 在跑聊天轮次退出（默认无限等待）
         const running = this.deps.busyRunning();

@@ -107,6 +107,21 @@ done 的抗崩溃顺序；清盘失败只记日志不翻整局，残留文件由
 
 强制期间在跑的聊天轮次同样中断（对话历史在 hub 侧零丢失，升级完成后用户可继续提问）。
 
+**回滚范围对账（2026-12-26 孤儿执行态事故修复）**：帧 `tasks` = hub 被取消任务集（§8.2 查询
+running/waiting_confirm，零命中 → 空集 → agent 侧视为缺省）。agent 回滚范围裁定（`force-scope.ts`）：
+
+- 帧 `tasks` 非空 → 范围 = 帧 tasks（精确制，范围外持久化条目不扫不滚）；
+- 帧 `tasks` 缺省/空 → 范围 = **活动申报源**（runningExecutions ∪ questionTasks，与 hello
+  `running_tasks` 三源申报同源，过滤 chat- 轮次）——**active-tasks.json 持久化残留绝不是回滚
+  范围源**：盘上在活动但非活动的条目 = hub 不知的孤儿（zombie_interrupt 只推用户不通知 agent /
+  daemon 重启遗留 / 终态清理漏网），排除出回滚范围并就地清理（日志 `stale persisted active
+  state ... pruned, NOT rolled back` 附 id）；
+- 回滚完成的每个任务就地清理本地活动状态（与 §9 cancel+rollback 清理成对——防下次强制升级
+  重复回滚 / answer 路径陈旧接续 run；事故中 T-49 两次被强制升级重复"回滚"即此复发路径）；
+- **可观测性**：回滚日志附任务 id、逐项结果与范围来源（`force upgrade: N interrupted task(s)
+  rolled back [scope=frame-tasks|live-fallback]: <id> → <摘要>; …`；零对象 → `no task(s) to
+  roll back (scope=…)`）——旧版仅计数，无法定位回滚了哪个任务（本次事故的排查障碍）。
+
 ## 9. 看板拓展：取消并回滚 ★用户拓展决策
 
 价值：回滚机制不依赖升级通道、独立可用——用户发现任务跑偏，一键取消 + 工作区恢复到执行前状态。

@@ -68,7 +68,7 @@ interface Harness {
   stagedRoot: string;
 }
 
-function mkHarness(opts: { fetchStatus?: number; badSha?: boolean; restartOk?: boolean; rollbackOk?: boolean } = {}): Harness {
+function mkHarness(opts: { fetchStatus?: number; badSha?: boolean; restartOk?: boolean; rollbackOk?: boolean; rollbackEmpty?: boolean } = {}): Harness {
   const { npmRoot, stagedRoot } = mkTrees();
   const confDir = mkdtempSync(join(rootDir, 'conf-'));
   const frames: FrameRec[] = [];
@@ -97,7 +97,7 @@ function mkHarness(opts: { fetchStatus?: number; badSha?: boolean; restartOk?: b
     },
     rollbackInterrupted: async (tasks?: string[]) => {
       scoped.rollback.push(tasks);
-      if (interrupted === 0) return [];
+      if (interrupted === 0 || opts.rollbackEmpty) return [];
       return [{ taskId: 'T-1', ok: opts.rollbackOk !== false, summary: opts.rollbackOk === false ? '回滚失败：冲突' : '已回滚' }];
     },
     fetchImpl: (async () => new Response(opts.badSha ? Buffer.from('tampered') : TgzBytes, { status: opts.fetchStatus ?? 200 })) as unknown as typeof fetch,
@@ -252,6 +252,29 @@ describe('强制升级闭环（§8）', () => {
     const h2 = mkHarness();
     await h2.channel.onUpgradeFrame({ version: '0.4.0', src: '/install/agent-src.tgz', sha256: TgzSha });
     expect(h2.scoped.interrupt).toEqual([]);
+  });
+
+  it('帧 tasks 空数组 → 不持久化、undefined 透传（hub 零取消 → 兜底范围裁定归 agent 侧 force-scope）', async () => {
+    const h = mkHarness();
+    await h.channel.onUpgradeFrame({ version: '0.4.0', src: '/install/agent-src.tgz', sha256: TgzSha, force: true, tasks: [] });
+    expect(h.scoped.interrupt).toEqual([undefined]);
+    expect(h.scoped.rollback).toEqual([undefined]);
+    expect(h.restarts.count).toBe(1); // 零回滚对象不拦升级
+  });
+
+  it('回滚日志可观测性：附任务 id、逐项结果与范围来源（2026-12-26 孤儿事故——旧版仅计数无法定位）', async () => {
+    const h = mkHarness();
+    await h.channel.onUpgradeFrame({ version: '0.4.0', src: '/install/agent-src.tgz', sha256: TgzSha, force: true });
+    const log = h.logs.find((l) => l.includes('rolled back'));
+    expect(log).toContain('T-1');
+    expect(log).toContain('已回滚');
+    expect(log).toContain('scope=live-fallback');
+  });
+
+  it('零回滚对象 → 「no task(s) to roll back」附范围来源（如实零，不再歧义计数）', async () => {
+    const h = mkHarness({ rollbackEmpty: true });
+    await h.channel.onUpgradeFrame({ version: '0.4.0', src: '/install/agent-src.tgz', sha256: TgzSha, force: true });
+    expect(h.logs.some((l) => l.includes('no task(s) to roll back') && l.includes('scope=live-fallback'))).toBe(true);
   });
 
   it('回滚失败 → 中止升级 failed{rollback}；不换包不重启；pending 清除；旧代码继续运行', async () => {
