@@ -83,7 +83,11 @@ describe('DiffDetailModal（T-98 变更详情弹窗）', () => {
     vi.useFakeTimers();
     const api = fakeApi(routeTable({ 'GET /api/tasks/T-9/diff': { status: 500, body: { error: 'boom' } } }));
     render(<DiffDetailModal publicId="T-9" client={new ApiClient()} onClose={vi.fn()} />);
-    await vi.advanceTimersByTimeAsync(0);
+    // fetch→setState 跨多跳 await，单次 advance(0) 偶发冲刷不足 → 有界推进直至错误态渲染
+    // （每次推进 ≤1ms，远低于 10s 轮询间隔，不会污染下方「下一周期重试」的调用计数断言）
+    for (let i = 0; i < 20 && !screen.queryByTestId('diff-detail-error'); i += 1) {
+      await vi.advanceTimersByTimeAsync(1);
+    }
     expect(screen.getByTestId('diff-detail-error')).toHaveTextContent('拉取失败');
     await vi.advanceTimersByTimeAsync(10_000);
     expect(diffCalls(api.calls)).toBe(2);
