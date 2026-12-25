@@ -147,6 +147,11 @@ cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web
   测试/release-check 质量门在驱动端打标签前做）。**标签先行**：`git tag release-<agentVER>+<短SHA>
   <发布提交> && git push origin <标签>`（与容器 VERSION 一致、每次发版唯一），脚本默认取最近创建的
   `release-*` 标签，`TAG=<ref>` 覆盖。详见 `docs/deploy-allinone.md` §9。
+- **分支晋升模型（2026-12-26 起）**：main=开发集成（Agent 自动推进，不受发版约束）；staging=已过
+  质量门的确切提交（门禁跑通后 `git push origin staging:<已测SHA>` 对齐，main 后续冒进不影响）；
+  production=发版点（发版时 `git push origin production:staging` **快进** → 在 production 顶端
+  打标签 → 服务器照旧按标签构建）。指针晋升无合并提交、直线历史不破坏；脚本落后警告对照
+  `origin/production`。发版前提不变：工作区干净（未提交内容进不了 `git archive` 快照）。
 - 两种形态别混：`deploy/docker-compose.yml`（hub 8080 + web 8081 两容器）是**开发/测试**形态；
   **部署/发布**一律走 all-in-one（`Dockerfile.allinone`，单容器 nginx 8082 = 静态 + /api 反代，
   runbook 见 `docs/deploy-allinone.md`，生产服务器即此形态）。

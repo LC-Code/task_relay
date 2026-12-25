@@ -85,10 +85,13 @@ git rev-parse -q --verify "${RELEASE_REF}^{commit}" >/dev/null \
   || die "发布 ref 不存在: $RELEASE_REF（先 git fetch origin --tags 再试）"
 RELEASE_SHA="$(git rev-parse "${RELEASE_REF}^{commit}")"
 RELEASE_SHORT="$(git rev-parse --short "$RELEASE_SHA")"
-# 标签落后 origin/main 仅警告不阻断（允许有意发布旧 ref，如回滚重发/hotfix）
-BEHIND="$(git rev-list --count "${RELEASE_SHA}..origin/main" 2>/dev/null || echo 0)"
+# 标签落后生产分支仅警告不阻断（允许有意发布旧 ref，如回滚重发/hotfix）；
+# 对照基准缺省 origin/production（发版只认生产分支晋升），不存在则退回 origin/main
+BEHIND_BASE="origin/main"
+git rev-parse -q --verify origin/production >/dev/null 2>&1 && BEHIND_BASE="origin/production"
+BEHIND="$(git rev-list --count "${RELEASE_SHA}..${BEHIND_BASE}" 2>/dev/null || echo 0)"
 if [ "$BEHIND" != "0" ]; then
-  log "    WARN: $RELEASE_REF 落后 origin/main $BEHIND 个提交——若非有意（漏打标签），请先给 origin/main 打标签"
+  log "    WARN: $RELEASE_REF 落后 $BEHIND_BASE $BEHIND 个提交——若非有意（漏晋升 production），请先快进 production 再打标签"
 fi
 log "    发布 ref: $RELEASE_REF → $(git log --oneline -1 "$RELEASE_SHA")"
 rm -rf "$EXPORT_DIR" && mkdir -p "$EXPORT_DIR"
