@@ -628,3 +628,80 @@ describe('AgentChatPanel 指令注入（T-δ）', () => {
     expect(screen.queryByTestId('chat-inject-status-9')).toBeNull();
   });
 });
+
+describe('AgentChatPanel × 总结展示（T-83 summaryView）', () => {
+  const DONE_SUMMARY = { title: '导出 CSV 报表', description: '- 目标：一键导出\n- 范围：任务列表' };
+
+  it('summaryView 缺省（undefined）→ 零总结渲染（会话中心等复用形态保持不变）', async () => {
+    renderPanel({});
+    await screen.findByTestId('chat-panel');
+    expect(screen.queryByTestId('chat-summary-running')).toBeNull();
+    expect(screen.queryByTestId('chat-summary-done')).toBeNull();
+    expect(screen.queryByTestId('chat-summary-card')).toBeNull();
+    expect(screen.queryByTestId('chat-summary-error')).toBeNull();
+  });
+
+  it('running → 聊天流尾部 loading 气泡（进行中文案）；无卡片无成功/失败提示', async () => {
+    renderPanel({ summaryView: { phase: 'running' } });
+    await waitFor(() => expect(screen.getByTestId('chat-summary-running')).toHaveTextContent('正在总结对话，生成任务创建信息'));
+    expect(screen.queryByTestId('chat-summary-card')).toBeNull();
+    expect(screen.queryByTestId('chat-summary-done')).toBeNull();
+    expect(screen.queryByTestId('chat-summary-error')).toBeNull();
+  });
+
+  it('done → 成功提示气泡 + 创建信息卡：标题直显、描述经 Markdown 列表渲染、复制按钮', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    renderPanel({ summaryView: { phase: 'done', summary: DONE_SUMMARY } });
+    await waitFor(() => expect(screen.getByTestId('chat-summary-done')).toHaveTextContent('已回填标题与描述'));
+    expect(screen.getByTestId('chat-summary-card')).toBeInTheDocument();
+    expect(screen.getByTestId('chat-summary-title')).toHaveTextContent('导出 CSV 报表');
+    expect(screen.getByTestId('chat-summary-desc').querySelectorAll('li')).toHaveLength(2);
+    // 一键复制：源文本 = 标题 + 空行 + 描述（markdown 源码原样）；成功反馈「已复制」
+    await user.click(screen.getByTestId('chat-summary-copy'));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('导出 CSV 报表\n\n- 目标：一键导出\n- 范围：任务列表'));
+    await waitFor(() => expect(screen.getByTestId('chat-summary-copy')).toHaveTextContent('已复制'));
+  });
+
+  it('复制失败（clipboard API 拒绝）→ 按钮反馈「复制失败」', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn(async () => {
+      throw new Error('denied');
+    });
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    renderPanel({ summaryView: { phase: 'done', summary: { title: 't', description: 'd' } } });
+    await user.click(await screen.findByTestId('chat-summary-copy'));
+    await waitFor(() => expect(screen.getByTestId('chat-summary-copy')).toHaveTextContent('复制失败'));
+  });
+
+  it('done + onRegenerateSummary → 卡内「重新生成」按钮点击回调父层；无回调时不渲染按钮', async () => {
+    const user = userEvent.setup();
+    const onRegenerateSummary = vi.fn();
+    const { unmount } = renderPanel({ summaryView: { phase: 'done', summary: DONE_SUMMARY }, onRegenerateSummary });
+    await user.click(await screen.findByTestId('chat-summary-regen'));
+    expect(onRegenerateSummary).toHaveBeenCalledOnce();
+    unmount();
+    // 无回调（可选 prop）：卡片照常渲染，按钮缺席
+    renderPanel({ summaryView: { phase: 'done', summary: DONE_SUMMARY } });
+    await screen.findByTestId('chat-summary-card');
+    expect(screen.queryByTestId('chat-summary-regen')).toBeNull();
+  });
+
+  it('error → 错误提示气泡（role=alert）+ 重试入口（点击回调父层重新生成）', async () => {
+    const user = userEvent.setup();
+    const onRegenerateSummary = vi.fn();
+    renderPanel({ summaryView: { phase: 'error', error: 'Agent 响应超时' }, onRegenerateSummary });
+    const hint = await screen.findByTestId('chat-summary-error');
+    expect(hint).toHaveAttribute('role', 'alert');
+    expect(hint).toHaveTextContent('Agent 响应超时');
+    await user.click(screen.getByTestId('chat-summary-retry'));
+    expect(onRegenerateSummary).toHaveBeenCalledOnce();
+  });
+
+  it('error 无 onRegenerateSummary → 仅错误文案（无重试按钮）', async () => {
+    renderPanel({ summaryView: { phase: 'error', error: '总结解析失败' } });
+    await screen.findByTestId('chat-summary-error');
+    expect(screen.queryByTestId('chat-summary-retry')).toBeNull();
+  });
+});

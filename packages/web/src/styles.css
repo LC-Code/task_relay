@@ -1634,6 +1634,110 @@ input[type='radio'] {
   text-decoration: underline;
 }
 
+/* 总结元回合展示（T-83）：聊天流尾部的状态气泡（进行中=accent 呼吸动画 / 成功=ok / 失败=warn
+   带重试入口）与「任务创建信息」卡（标题+描述 Markdown 渲染、一键复制、重新生成按钮） */
+.chat-summary-hint {
+  align-self: flex-end;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 92%;
+  padding: 5px 12px;
+  border-radius: 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: break-word;
+}
+.chat-summary-hint.is-running {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid #0ea5e966;
+}
+.chat-summary-hint.is-running .ic {
+  animation: chat-pulse 1.4s ease-in-out infinite;
+}
+.chat-summary-hint.is-done {
+  color: var(--ok);
+  background: #4ade8020;
+  border: 1px solid #4ade8044;
+}
+.chat-summary-hint.is-error {
+  color: var(--warn);
+  background: #fbbf241f;
+  border: 1px solid #fbbf2444;
+}
+.chat-summary-retry,
+.chat-summary-regen {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--accent);
+  font-size: 11px;
+  cursor: pointer;
+}
+.chat-summary-retry:hover,
+.chat-summary-regen:hover {
+  border-color: var(--accent);
+}
+.chat-summary-card {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid #0ea5e966;
+  background: var(--panel-2);
+  min-width: 0;
+}
+.chat-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.chat-summary-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.chat-summary-copy {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.chat-summary-copy:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.chat-summary-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.5;
+  overflow-wrap: break-word;
+}
+.chat-summary-desc {
+  font-size: 12px;
+  line-height: 1.6;
+}
+.chat-summary-regen {
+  align-self: flex-end;
+}
+
 /* 指令注入（T-δ）：判定卡片（confirm 态——需人工确认的动作卡，warn 强调区别于进度卡）与
    生命周期徽章行（judging/queued/injected/dropped/ignored——用户消息气泡下方的窄状态行） */
 .chat-inject-card {

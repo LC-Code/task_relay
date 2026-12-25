@@ -3,10 +3,10 @@ import { Icon } from './Icon';
 import { isTerminal, PRIORITIES, type Priority } from '@taskrelay/shared';
 import { ApiClient, ApiError, getDefaultClient } from '../api/client';
 import { CHAT_ERROR_LABELS, chatErrorText, PRIORITY_LABELS } from '../constants';
-import type { ChatSession, Project } from '../api/types';
+import type { ChatSession, ChatSummary, Project } from '../api/types';
 import { Modal } from './Modal';
 import { Select } from './Select';
-import { AgentChatPanel } from './AgentChatPanel';
+import { AgentChatPanel, type ChatSummaryView } from './AgentChatPanel';
 import { SessionPickerModal } from './SessionPickerModal';
 import { detectChatSummarySettlement, type ChatSummarySettled } from './chatSummary';
 import { useIsMobile } from '../hooks/useIsMobile';
@@ -92,8 +92,10 @@ interface DialogImage {
  * 成为任务伴随频道（T-β）。
  * 移动端（≤640px）：不渲染内嵌 aside 与「从对话生成」行——「聊一聊」跳 #/chats?new=<项目>
  * 新建会话表单（预选当前项目）并关闭对话框；已绑定会话（转为任务注入）「继续沟通」跳
- * #/chats/:id；「转为任务」（initialChatSession 注入）由挂载自动总结回填（已有 summary 直接
- * 回填），总结终态由对话框自身轮询判定（chatSummary.ts 共源）。
+ * #/chats/:id。
+ * 「转为任务」（initialChatSession 注入，T-83 起桌面/移动一致）：挂载即自动总结回填
+ * （已有 summary 直接回填不重复请求），总结终态由对话框自身轮询判定（chatSummary.ts 共源）；
+ * 桌面端聊天流尾部同步渲染总结状态气泡与创建信息卡（summaryView → AgentChatPanel）。
  * T-63 会话中心：关闭对话框不删会话——active 会话随时在「会话」页找回续聊，「转为任务」
  * 一步直达（转出后成为该任务的伴随频道）；结束 = 会话页显式操作（T-α 起服务端 24h 懒回收
  * 已移除，空会话不再产生）。
@@ -143,6 +145,8 @@ export function NewTaskDialog({
   const [summarizing, setSummarizing] = useState(false);
   const [summaryError, setSummaryError] = useState<string | null>(null);
   const [summaryNote, setSummaryNote] = useState<string | null>(null);
+  // 最近一次成功总结产物（T-83 创建信息卡展示源；注入会话已带 summary 时挂载即有值）
+  const [lastSummary, setLastSummary] = useState<ChatSummary | null>(initialChatSession?.summary ?? null);
   // 草稿态轻提示：同项目已有 active 会话 → 面板顶部指引去会话中心（null = 未知/不显示）
   const [existingActives, setExistingActives] = useState<number | null>(null);
   // 选择已有会话弹窗（T-81）：草稿态「改用已有会话」入口打开；选中即绑定（chatSession 回写）
@@ -398,13 +402,15 @@ export function NewTaskDialog({
     }
   };
 
-  /** 总结终态（面板回调）：成功 → 覆盖回填标题/描述；失败 → 按钮上方错误提示可重试 */
+  /** 总结终态（面板回调）：成功 → 覆盖回填标题/描述 + 记录产物（T-83 创建信息卡展示源）；
+   *  失败 → 按钮上方错误提示可重试 */
   const handleSummarySettled = (result: ChatSummarySettled): void => {
     setSummarizing(false);
     setSummarizeFromId(null);
     if (result.ok) {
       setTitle(result.summary.title);
       setDescription(result.summary.description);
+      setLastSummary(result.summary);
       setSummaryNote('已回填标题与描述，可继续修改');
       setSummaryError(null);
     } else {
@@ -445,11 +451,12 @@ export function NewTaskDialog({
     };
   }, [isMobile, api, panelSession, summarizeFromId, chatPollIntervalMs]);
 
-  /** 移动端「转为任务」（initialChatSession 注入）：挂载即自动总结回填——无「从对话生成」
-   *  按钮（该行移动端不渲染），一键闭环：已有 summary 直接回填，否则发起总结请求等终态 */
+  /** 「转为任务」（initialChatSession 注入，桌面/移动一致 T-83）：挂载即自动总结回填——
+   *  桌面端与移动端去掉手动点击（原 !isMobile 限制移除）：已有 summary 直接回填不重复请求，
+   *  否则发起总结请求等终态；失败保留「从对话生成」按钮（桌面表单行 / 聊天流错误提示重试） */
   const autoSummarizedRef = useRef(false);
   useEffect(() => {
-    if (!isMobile || !initialChatSession || autoSummarizedRef.current) return;
+    if (!initialChatSession || autoSummarizedRef.current) return;
     autoSummarizedRef.current = true;
     if (initialChatSession.summary) {
       setTitle(initialChatSession.summary.title);
@@ -460,7 +467,7 @@ export function NewTaskDialog({
     void handleSummarize();
     // 有意一次性挂载语义：仅 initialChatSession 注入时触发，后续渲染不重复发起
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isMobile, initialChatSession]);
+  }, [initialChatSession]);
 
   const submit = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
@@ -533,6 +540,20 @@ export function NewTaskDialog({
     return undefined;
   })();
 
+  /** 总结展示视图（T-83，下发聊天面板单源渲染）：仅绑定会话（panelSession 非 null）有总结流；
+   *  running 优先（进行中覆盖成功/失败历史——重新生成即回到加载态），失败次之（保留重试入口），
+   *  有产物即展示创建信息卡；undefined（含草稿态/会话中心复用形态）= 面板零总结渲染 */
+  const summaryView: ChatSummaryView | undefined =
+    panelSession === null
+      ? undefined
+      : summarizing
+        ? { phase: 'running' }
+        : summaryError !== null
+          ? { phase: 'error', error: summaryError }
+          : lastSummary !== null
+            ? { phase: 'done', summary: lastSummary }
+            : undefined;
+
   return (
     <>
     <Modal
@@ -572,6 +593,8 @@ export function NewTaskDialog({
                   }
                 : undefined
             }
+            summaryView={summaryView}
+            onRegenerateSummary={() => void handleSummarize()}
           />
         ) : undefined
       }
