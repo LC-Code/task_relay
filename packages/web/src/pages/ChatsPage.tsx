@@ -40,10 +40,11 @@ const SEARCH_DEBOUNCE_MS = 300;
  *  active=进行中——未绑定任务时永活可「转为任务」（一步直达，不必先结束；busy 回合
  *  Hub 409 turn_in_progress）；绑定非终态任务后成为该任务的伴随频道，可继续聊补充需求，
  *  但「结束会话」禁用（Hub 409 chat_session_bound）、「转为任务」也被 Hub 拒（occupied）。
- *  converted=已转化——绑定任务 done/failed 后归档，只读 + 接续链条 + 「接续任务」入口
- *  （T-80 接续继承：对话框默认复用本会话——首条消息原子复活 converted→active 并绑定接续任务，
- *  沟通记录全量继承；closed/被占用等降级场景由对话框徽章提示）。closed=已结束——人工显式弃置，
- *  只读无转化入口。
+ *  converted=已转化——绑定任务 done/failed 后归档，但输入解禁：直接发首条消息即复活续聊
+ *  （T-94，首条走复活端点原子 converted→active+落首条+派发 Agent，续聊走普通通道；复活≠绑定）
+ *  + 接续链条 + 「接续任务」入口（T-80 接续继承：对话框默认复用本会话——首条消息原子复活
+ *  converted→active 并绑定接续任务，沟通记录全量继承；closed/被占用等降级场景由对话框徽章提示）。
+ *  closed=已结束——人工显式弃置，只读无转化入口（不复活）。
  * 新建会话：页头「新建会话」→ 项目 + 主题表单 → 建会话并以主题作为第一条用户消息发出，
  * 随即打开新会话（首句被拒如表单错误指引保留，重试只补发不重复建会话）。
  * 布局：左列会话列表（active 优先 + 时间倒序），右列选中会话面板（复用 AgentChatPanel，
@@ -150,6 +151,17 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
     } finally {
       setEnding(false);
     }
+  };
+
+  /** converted 会话直接发消息即复活（T-94）：面板复活态首条消息经此走复活端点
+   *  （converted→active+落首条+派发 Agent 原子完成）→ 回写 active 会话：详情栏徽章与操作行
+   *  平滑转 active 形态、列表轮询同步徽章；续聊走普通消息通道（面板自动退出复活态）。
+   *  复活≠绑定：想绑定任务仍走「接续任务」入口；closed 不传本回调（只读不复活） */
+  const handleReviveSend = async (content: string, imageIds?: number[]): Promise<void> => {
+    if (selected === null) return;
+    const res = await client.reviveChatSession(selected.id, content, imageIds);
+    setSelected(res.session);
+    load();
   };
 
   /** 重取选中会话完整行（T-92）：建任务对话框关闭后同步服务端已存摘要——对话框内生成的
@@ -462,7 +474,7 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
       {/* 页面级模块说明（T-63；T-69 移动端不再展示） */}
       {isMobile ? null : (
         <p className="page-desc" data-testid="chats-page-desc">
-          需求沟通会话中心：点「新建会话」选项目、填主题（主题作为第一条消息开启沟通，可附截图）、开始沟通；进行中的会话可随时回来继续聊（关闭新建任务对话框不会丢失），也可直接「转为任务」——转出后成为该任务的伴随频道，任务存续期间可继续沟通补充需求；随任务完成归档的会话（已转化）只读留档、可接续新任务；已结束的会话只读留档。
+          需求沟通会话中心：点「新建会话」选项目、填主题（主题作为第一条消息开启沟通，可附截图）、开始沟通；进行中的会话可随时回来继续聊（关闭新建任务对话框不会丢失），也可直接「转为任务」——转出后成为该任务的伴随频道，任务存续期间可继续沟通补充需求；随任务完成归档的会话（已转化）直接发消息即复活续聊、也可接续新任务；已结束的会话只读留档。
         </p>
       )}
       {error ? (
@@ -544,6 +556,8 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
               client={client}
               pollIntervalMs={2_000}
               summaryView={storedSummaryView}
+              reviveOnFirstSend={selected.status === 'converted'}
+              onFirstSend={handleReviveSend}
             />
           </div>
         ) : (
@@ -565,6 +579,12 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
                   <span className="hint">
                     {projectName(selected.project_id)} · {formatDateTime(selected.updated_at)}
                   </span>
+                  {/* converted 复活指引（T-94）：输入已解禁，首条消息经复活端点续聊 */}
+                  {selected.status === 'converted' ? (
+                    <span className="hint" data-testid="chats-revive-hint">
+                      发送消息直接复活会话续聊（复活≠绑定，绑定任务走「接续任务」）
+                    </span>
+                  ) : null}
                   <span className="chats-detail-actions">
                     {selected.status === 'active' ? (
                       accompanyTask ? (
@@ -636,6 +656,8 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
                   pollIntervalMs={2_000}
                   onClose={closeSession}
                   summaryView={storedSummaryView}
+                  reviveOnFirstSend={selected.status === 'converted'}
+                  onFirstSend={handleReviveSend}
                 />
               </>
             ) : (

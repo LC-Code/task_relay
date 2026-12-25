@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { NewTaskDialog, type FollowupSourceInfo } from '../../src/components/NewTaskDialog';
@@ -54,6 +54,8 @@ interface HarnessState {
   /** 源会话历史消息 */
   messages: ChatMessage[];
   revived: boolean;
+  /** POST /revive 调用次数（T-94 回归断言：复活只发生一次） */
+  reviveCount: number;
   /** POST /revive 请求体 */
   reviveBody: Record<string, unknown> | null;
   /** POST /:id/messages 请求体 */
@@ -75,6 +77,7 @@ function harness(): { calls: ReturnType<typeof fakeApi>['calls']; state: Harness
       msg({ id: 14, role: 'agent', content: '两阶段做' }),
     ],
     revived: false,
+    reviveCount: 0,
     reviveBody: null,
     postBody: null,
     createBody: null,
@@ -88,10 +91,15 @@ function harness(): { calls: ReturnType<typeof fakeApi>['calls']; state: Harness
     if (call.method === 'GET' && /^\/api\/chat\/sessions\/(\d+)$/.test(call.path)) {
       const id = Number(call.path.split('/').pop());
       if (id === 404) return { status: 404, body: { error: 'not_found' } }; // 拉取失败注入（静默降级）
-      return { status: 200, body: { session: state.sess, messages: state.messages, last_id: state.messages.at(-1)?.id ?? null } };
+      // 复活后首条 pending 收敛为 replied（模拟 Agent 回复经轮询到达——pending 气泡阻塞续发守卫）
+      const messages = state.revived
+        ? state.messages.map((m) => (m.status === 'pending' ? { ...m, status: 'replied' as const } : m))
+        : state.messages;
+      return { status: 200, body: { session: state.sess, messages, last_id: messages.at(-1)?.id ?? null } };
     }
     if (call.method === 'POST' && /^\/api\/chat\/sessions\/(\d+)\/revive$/.test(call.path)) {
       state.revived = true;
+      state.reviveCount += 1;
       state.reviveBody = call.body as Record<string, unknown>;
       const m = msg({ id: 20, role: 'user', content: String((call.body as { content?: string }).content ?? ''), status: 'pending' });
       state.messages = [...state.messages, m];
@@ -159,6 +167,21 @@ describe('NewTaskDialog × 接续聊天继承（T-80）', () => {
     await user.type(screen.getByTestId('task-title'), '接续任务标题');
     await user.click(screen.getByTestId('task-create-submit'));
     await waitFor(() => expect(state.taskBody).toMatchObject({ followup_of: 'T-9', chat_session_id: 7 }));
+  });
+
+  it('复活成功后续发第二条消息 → 走普通消息端点（不再误入复活端点，T-94 回归）', async () => {
+    const user = userEvent.setup();
+    const { state } = harness();
+    renderFollowup();
+    await openChatAndSend(user, '接续：加导出');
+    await waitFor(() => expect(state.reviveCount).toBe(1));
+    // 复活成功 → 会话 active 自动退出复活态：第二条消息走普通消息端点
+    await user.type(screen.getByTestId('chat-input'), '对就是这样');
+    await waitFor(() => expect(screen.getByTestId('chat-send')).toBeEnabled()); // 首条 sending/pending 收尾
+    await user.click(screen.getByTestId('chat-send'));
+    await waitFor(() => expect(state.postBody).toMatchObject({ content: '对就是这样' }));
+    // 复活端点只被调一次（续发不再 409 session_not_active）
+    expect(state.reviveCount).toBe(1);
   });
 
   it('源会话 active 空闲 → 复用（不复活）：徽章同绿；首条消息普通发送；提交携带会话 id', async () => {
@@ -246,5 +269,39 @@ describe('AgentChatPanel × 复活草稿态（T-80）', () => {
     await user.type(screen.getByTestId('chat-input'), '复活首条');
     await user.click(screen.getByTestId('chat-send'));
     await waitFor(() => expect(sent).toEqual(['复活首条']));
+  });
+
+  it('复活成功（父层回写 active 会话）→ 自动退出复活态：续发走普通端点、不再经 onFirstSend（T-94）', async () => {
+    const user = userEvent.setup();
+    const conv = session({ status: 'converted' });
+    const active: ChatSession = { ...conv, status: 'active' };
+    const posts: string[] = [];
+    // 会话状态可变：轮询初值 converted（复活态成立）；复活回调内切 active（父层回写同源）
+    const state: { sess: ChatSession } = { sess: conv };
+    fakeApi((call) => {
+      if (call.method === 'GET' && call.path.split('?')[0] === '/api/chat/sessions/7') {
+        return { status: 200, body: { session: state.sess, messages: [], last_id: null } };
+      }
+      if (call.method === 'POST' && call.path === '/api/chat/sessions/7/messages') {
+        const content = String((call.body as { content?: string }).content ?? '');
+        posts.push(content);
+        return { status: 201, body: { message: msg({ id: 21, content }) } };
+      }
+      return { status: 404, body: { error: 'not_found' } };
+    });
+    const onFirstSend = vi.fn().mockImplementation(async () => {
+      state.sess = active;
+    });
+    const { rerender } = render(<AgentChatPanel session={conv} pollIntervalMs={POLL_MS} reviveOnFirstSend onFirstSend={onFirstSend} />);
+    await user.type(screen.getByTestId('chat-input'), '复活首条');
+    await user.click(screen.getByTestId('chat-send'));
+    await waitFor(() => expect(onFirstSend).toHaveBeenCalledWith('复活首条', undefined));
+    // 父层复活成功后以同 id active 会话回写 → 面板自动退出复活态
+    rerender(<AgentChatPanel session={active} pollIntervalMs={POLL_MS} reviveOnFirstSend onFirstSend={onFirstSend} />);
+    await user.type(screen.getByTestId('chat-input'), '第二条');
+    await waitFor(() => expect(screen.getByTestId('chat-send')).toBeEnabled()); // 首条 sending 收尾
+    await user.click(screen.getByTestId('chat-send'));
+    await waitFor(() => expect(posts).toEqual(['第二条']));
+    expect(onFirstSend).toHaveBeenCalledTimes(1); // 复活回调不再被调
   });
 });

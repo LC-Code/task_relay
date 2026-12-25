@@ -70,7 +70,9 @@ export interface AgentChatPanelProps {
   hasExistingActive?: boolean;
   /** 复活草稿态（T-80 接续复活）：会话非空（converted 归档）但首条消息改走 onFirstSend
    *  （父层调复活端点：converted→active+落首条原子完成）——历史消息照常轮询展示、输入可发；
-   *  成功后父层以复活后的 active 会话更新 session，本组件同 id 平滑转为绑定态 */
+   *  成功后父层以复活后的 active 会话更新 session，本组件同 id 平滑转为绑定态。
+   *  T-94：复活态判定纳入会话状态——会话一旦 active（父层回写/轮询校准）自动退出复活态，
+   *  后续消息走普通消息端点（不再误走复活端点 → Hub 409 session_not_active） */
   reviveOnFirstSend?: boolean;
   /** 头部徽章（T-80 接续聊天继承/降级提示）：tone=reuse 绿「将复用源会话」/ new 灰蓝「新建会话」；
    *  title 悬停展开完整原因。缺省不渲染（会话中心等场景无此语义） */
@@ -144,8 +146,11 @@ export function AgentChatPanel({
   const draft = session === null;
   const draftNoProject = draft && draftProjectId === null;
   // 复活草稿态（T-80）：会话非空（converted 归档）但首条消息改走 onFirstSend（父层复活端点）——
-  // 只读守卫按可发处理（历史照常展示，输入/选图可用）；成功后父层更新 session 为 active 平滑转绑定态
-  const reviveMode = reviveOnFirstSend && session !== null;
+  // 只读守卫按可发处理（历史照常展示，输入/选图可用）；成功后父层更新 session 为 active 平滑转绑定态。
+  // T-94：判定纳入会话状态（sess 优先——父层回写与轮询校准双源镜像）——复活成功后自动退出复活态，
+  // 后续消息改走普通消息端点；否则续发仍走复活端点 → Hub 只放行 converted → 409 session_not_active
+  const effectiveStatus = sess?.status ?? session?.status ?? null;
+  const reviveMode = reviveOnFirstSend && session !== null && effectiveStatus !== 'active';
   const sessionId = session?.id ?? null;
   // 图片收发：待发送队列/上传/粘贴管线在共用 hook（useChatImages，与「新建会话」表单同源）；
   // 气泡缩略图 URL / 灯箱为本组件局部态。粘贴守卫：只读会话（converted/closed）不可收图；

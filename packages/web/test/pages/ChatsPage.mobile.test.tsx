@@ -234,7 +234,8 @@ describe('ChatsPage 移动端（列表 ↔ 全屏对话）', () => {
     await screen.findByTestId('chats-list');
     await user.click(screen.getByTestId('chats-item-13'));
     await screen.findByTestId('chats-mobile-detail');
-    await waitFor(() => expect(screen.getByTestId('chat-input')).toBeDisabled()); // converted 只读
+    // converted 输入解禁（T-94 直接发消息即复活续聊）
+    await waitFor(() => expect(screen.getByTestId('chat-input')).not.toBeDisabled());
     expect(screen.queryByTestId('chats-to-task')).toBeNull();
     expect(screen.queryByTestId('chats-end')).toBeNull();
 

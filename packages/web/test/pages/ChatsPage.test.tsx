@@ -312,10 +312,10 @@ describe('ChatsPage（会话中心）', () => {
     const { calls } = harness(state);
     await waitFor(() => expect(screen.getByTestId('chats-item-4')).toBeInTheDocument());
     await user.click(screen.getByTestId('chats-item-4'));
-    // 徽章「已转化」+ 只读 + 绑定任务链接与接续入口
+    // 徽章「已转化」+ 输入解禁（T-94 直接发消息即复活）+ 绑定任务链接与接续入口
     await waitFor(() => expect(screen.getByTestId('chats-status-4')).toHaveTextContent('已转化'));
     await waitFor(() => expect(screen.getByTestId('chat-panel')).toBeInTheDocument());
-    expect(screen.getByTestId('chat-input')).toBeDisabled();
+    expect(screen.getByTestId('chat-input')).not.toBeDisabled();
     expect(screen.getByTestId('chats-bound-task')).toHaveTextContent('T-9');
     expect(screen.queryByTestId('chats-end')).toBeNull();
     expect(screen.queryByTestId('chats-to-task')).toBeNull();
