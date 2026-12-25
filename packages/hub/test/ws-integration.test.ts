@@ -691,7 +691,7 @@ describe('task_inject 注入通道（T-δ）', () => {
     expect(confirmApi.statusCode).toBe(200);
     expect(confirmApi.json().message.inject_state).toBe('queued');
     const injectFrame = await injectP;
-    expect(injectFrame).toMatchObject({ type: 'task_inject', task_id: task.public_id, message_id: assign.message_id, content: '把分页改成 20 条/页' });
+    expect(injectFrame).toMatchObject({ type: 'task_inject', task_id: task.public_id, message_id: assign.message_id, content: expect.stringContaining('把分页改成 20 条/页') });
     const taskMsg = await taskMsgP;
     expect(taskMsg.message).toMatchObject({ kind: 'comment', author_type: 'user' });
     expect(String(taskMsg.message.content)).toContain('把分页改成 20 条/页');

@@ -23,6 +23,7 @@ import {
   buildChatContextBlock,
   buildChatTurnPrompt,
   buildSummarizePrompt,
+  CHAT_LANGUAGE_REMINDER,
   closeChatSession,
   collectChatImageIds,
   createChatSessionForUser,
@@ -303,7 +304,7 @@ describe('postChatMessageForUser', () => {
     expect(String(frame.prompt)).toContain('我想加一个导出功能');
   });
 
-  it('后续轮：会话已有 session_id → 帧携带 resume 且 prompt 为裸消息（无角色块）', () => {
+  it('后续轮：会话已有 session_id → 帧携带 resume 且 prompt 为用户消息 + 语言提醒（无角色块）', () => {
     const { u, p, agent } = stack();
     const sid = mkSession(u.id, p.id);
     db.prepare('UPDATE chat_sessions SET session_id = ? WHERE id = ?').run('cli-sess-1', sid);
@@ -311,7 +312,7 @@ describe('postChatMessageForUser', () => {
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.dispatch.frame.session_id).toBe('cli-sess-1');
-    expect(res.dispatch.frame.prompt).toBe('第二问');
+    expect(res.dispatch.frame.prompt).toBe(`${CHAT_LANGUAGE_REMINDER}\n\n第二问`);
   });
 
   it('归属与状态守卫：他人/不存在会话 → not_found；closed → session_closed；pending 未消 → turn_in_progress', () => {
@@ -911,6 +912,8 @@ describe('buildChatTurnPrompt × 接续源任务上下文', () => {
     expect(prompt).toContain('proj-a');
     expect(prompt).toContain('【用户消息】');
     expect(prompt).toContain('这个接续任务怎么做？');
+    // 首轮语言约束烘在角色块要求第 1 条（T-97）
+    expect(prompt).toContain('1. 用简体中文简洁回复');
   });
 
   it('首轮无源任务 → 角色块保持「创建新任务」（回归：普通新建聊天不变）', () => {
@@ -924,14 +927,23 @@ describe('buildChatTurnPrompt × 接续源任务上下文', () => {
     expect(prompt).not.toContain('源任务上下文');
   });
 
-  it('后续轮（session_id 已有值）→ 有源任务也直发裸消息（resume 已含上下文）', () => {
+  it('后续轮（session_id 已有值）→ 直发用户消息 + 轻量语言提醒（resume 已含上下文；T-97 语言约束不靠首轮记忆延续）', () => {
     const { u, p } = stack();
     const src = mkTask(u.id, p.id, '源');
     const sid = mkSession(u.id, p.id);
     db.prepare('UPDATE chat_sessions SET source_task_id = ?, session_id = ? WHERE id = ?').run(src.id, 'cli-1', sid);
     const session = getChatSessionRow(db, sid, u.id);
     expect(session).not.toBeNull();
-    expect(buildChatTurnPrompt(db, session!, '第二问', getProject(db, p.id, u.id))).toBe('第二问');
+    const prompt = buildChatTurnPrompt(db, session!, '第二问', getProject(db, p.id, u.id));
+    expect(prompt).toBe(`${CHAT_LANGUAGE_REMINDER}\n\n第二问`);
+    expect(prompt).toContain('简体中文');
+    // 带图续轮：提醒收头，其后【附带图片】说明 + 用户消息
+    const withImg = buildChatTurnPrompt(db, session!, '看图说', getProject(db, p.id, u.id), [
+      { id: 1, filename: 'a.png', mime_type: 'image/png', size: 3 },
+    ]);
+    expect(withImg).toContain(`${CHAT_LANGUAGE_REMINDER}\n\n【附带图片】`);
+    expect(withImg).toContain('【附带图片】本条消息附有用户上传的 1 张图片（a.png）');
+    expect(withImg.endsWith('看图说')).toBe(true);
   });
 
   it('描述/结果摘要超长 → 截断 800；字段缺失 → 省略对应行', () => {

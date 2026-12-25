@@ -355,6 +355,21 @@
   第二回合/stdin 关闭后写入 false）+ runner 注入接线（ack injected/回合边界跳过终态/无
   injector 零影响）+ web 判定卡片/注入/忽略/徽章族/错误/前向兼容用例；coverage 达标
   （agent branches 75→78.74）；docs client-connection.md §1.8 T-δ 小节/§6 帧穷举 + CLAUDE.md 速记
+
+## 统一 Agent 回复语言：语言纪律块烘入（2026-12-26；T-97 交付）
+- [x] hub 单点（T-97，协议帧/DTO 零变化、Agent/Web 零改动）：任务线程与需求对话线程的
+  Agent 回复统一简体中文叙述（代码/标识符/文件路径/命令/错误信息原文保留英文，技术名词
+  中英混排可接受，禁止整段英文叙述）。① task-service `LANGUAGE_DISCIPLINE_BLOCK` 置
+  assign prompt 末尾统一追加（探索纪律/可视化验收块同模式；措辞避开 `CHAT_PROGRESS`
+  字面 token——未绑定任务不诱导输出进度行）；② chat-service `buildChatTurnPrompt` 续轮
+  （resume 路径）prepend `CHAT_LANGUAGE_REMINDER` 一行轻提醒（首轮「用简体中文」只烘
+  一次、长会话淡忘问题；带图续轮=提醒→附带图片说明→用户消息）；③ T-δ 注入帧 content
+  尾行附 `TASK_INJECT_LANG_REMINDER`（`buildTaskInjectFrameContent` 确认注入/断线对账
+  重发两处共用同形；任务线程留痕行保持用户原文不附加；判定回合已有约束不动）。
+  测试：assign prompt 含语言块且置末尾、聊天首轮/续轮两路径断言、注入帧含提醒尾行 +
+  留痕行不含提醒、5 处既有精确相等断言同步更新；hub 582 全绿 coverage 94%+，全仓 799
+  绿；一次性 hub E2E（真 hub 进程+WS 协议假 agent，~/taskrelay-verify/e2e-language.mjs）
+  25 断言全过：任务线程/聊天首轮/续轮/注入四路径 prompt 实收验证。
 ## 里程碑验收
 - M1（P0-P1）：Hub 启动；主表/对账全分支/守卫/IDOR(body 引用)/审计/DST 测试全绿
 - M2（P2）：真机 Agent 跑通 SDK 任务（ASK 答复恢复/abort 取消/sandbox 硬门/洁净检查/降级切换）

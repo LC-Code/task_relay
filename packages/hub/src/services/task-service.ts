@@ -252,6 +252,18 @@ export const DISCIPLINE_BLOCK = [
 ].join('\n');
 
 /**
+ * 语言纪律块（T-97）：所有 assign prompt 统一追加（置末尾）——执行上下文以英文为主
+ * （代码/工具输出/系统 prompt），无显式约束时线程回复漂移成英文或中英混排。约束目标：
+ * 线程所有面向用户的文字（中间旁白/result_summary/CHAT_PROGRESS 行/ASK 提问）用简体中文
+ * 叙述；代码、标识符、文件路径、命令、错误信息原文保留英文，技术名词中英混排可接受。
+ */
+export const LANGUAGE_DISCIPLINE_BLOCK = [
+  '【语言纪律 · 平台自动追加】',
+  '任务线程所有面向用户的文字输出——中间旁白、结果摘要（result_summary）、进度标记行、TASK_RELAY_ASK 提问——一律用简体中文叙述；',
+  '代码、标识符、文件路径、命令、错误信息原文保留英文，技术名词中英混排（如「复用 reviveMode 判断」）可接受，但禁止整段英文叙述。',
+].join('\n');
+
+/**
  * 伴随会话进度纪律块（T-γ）：任务绑定聊天会话（chat_session_id 非空）时追加——指示执行方在
  * 关键里程碑以 CHAT_PROGRESS: <一句话> 标记行向伴随会话回传进展（runner 最终输出层解析 →
  * chat_progress 帧 → 会话时间线「任务进度卡片」）。未绑定任务不追加（Agent 零 chat_progress 行为）。
@@ -298,7 +310,8 @@ function buildAcceptanceSamplesBlock(db: Database.Database, task: TaskRow): stri
 }
 
 /** 上下文烘入（接续主机制）：源摘要≤800 + 源线程最近 10 条≤300/条 + 需求沟通记录（建前聊天，如有）
- *  + Hub 级执行记录（排除源任务）；末尾统一追加探索纪律块 + 可视化验收块（T-8：新会话免通读全项目） */
+ *  + Hub 级执行记录（排除源任务）；末尾统一追加探索纪律块 + 可视化验收块 + 语言纪律块
+ *  （T-8：新会话免通读全项目；T-97：线程回复统一简体中文叙述） */
 export function buildAssignPrompt(db: Database.Database, task: TaskRow): string {
   const body = task.description ?? '';
   const refPublicId = task.followup_of ?? task.parent_source;
@@ -329,7 +342,7 @@ export function buildAssignPrompt(db: Database.Database, task: TaskRow): string 
   const acceptance = buildAcceptanceSamplesBlock(db, task);
   // 伴随会话进度纪律块（T-γ）：仅绑定会话的任务追加（否则 Agent 零 chat_progress 行为）
   const progressBlock = task.chat_session_id !== null ? CHAT_PROGRESS_DISCIPLINE_BLOCK : null;
-  return `${base}${acceptance ? `\n\n${acceptance}` : ''}${progressBlock ? `\n\n${progressBlock}` : ''}\n\n${DISCIPLINE_BLOCK}\n\n${VISUAL_ACCEPTANCE_BLOCK}`;
+  return `${base}${acceptance ? `\n\n${acceptance}` : ''}${progressBlock ? `\n\n${progressBlock}` : ''}\n\n${DISCIPLINE_BLOCK}\n\n${VISUAL_ACCEPTANCE_BLOCK}\n\n${LANGUAGE_DISCIPLINE_BLOCK}`;
 }
 
 /** 派发优先级排序 SQL 片段：urgent 最高；序由 shared PRIORITIES 派生（单一事实源），越靠前 rank 越小 */

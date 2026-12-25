@@ -140,8 +140,8 @@ describe('reviveChatSessionWithFirstMessageForUser（T-80 复活+首条原子）
     expect(res.message.content).toBe('接续：加导出功能');
     expect(res.session.session_id).toBe('cli-old');
     expect(res.dispatch.frame).toMatchObject({ type: 'chat_assign', chat_id: sid, message_id: res.message.id, session_id: 'cli-old' });
-    // CLI 会话仍在 → prompt 直发用户消息（resume 沿用既有上下文，buildChatTurnPrompt 首轮块仅在无 resume 时烘）
-    expect(res.dispatch.frame.prompt).toBe('接续：加导出功能');
+    // CLI 会话仍在 → prompt 直发用户消息 + 轻量语言提醒（resume 沿用既有上下文，首轮块仅在无 resume 时烘；T-97 提醒每轮附加）
+    expect(res.dispatch.frame.prompt).toBe(`${chatService.CHAT_LANGUAGE_REMINDER}\n\n接续：加导出功能`);
   });
 
   it('closed / active 会话拒绝复活（session_not_active）；他人会话 404 语义', () => {

@@ -775,8 +775,23 @@ function buildImageNoteBlock(attachments: readonly ChatImageAttachment[]): strin
   return `【附带图片】本条消息附有用户上传的 ${attachments.length} 张图片（${names}）。执行侧已下载到本地路径（见 prompt 开头【参考图片】块），请用 Read 工具逐张查看后再回复；图片是需求讨论的重要依据，回复须结合图片内容。`;
 }
 
+/** 续轮轻量语言提醒（T-97）：首轮「用简体中文」约束烘在角色块里，resume 长会话易淡忘——
+ *  续轮（resume 路径）每轮 prepend 一行提醒，不再依赖首轮记忆延续 */
+export const CHAT_LANGUAGE_REMINDER =
+  '【语言提醒 · 平台自动追加】请用简体中文回复；代码、标识符、文件路径、命令、错误信息原文保留英文，技术名词中英混排可接受。';
+
+/** 注入帧语言提醒尾行（T-97）：task_inject 帧 content 尾部附加一行——Agent 侧 wrapInjectContent
+ *  只加来源头，语言漂移在长任务后半程同样发生；确认注入与断线对账重发两处共用同一 helper 保证同形。
+ *  任务线程留痕行（comment 审计记录）不附加，保持留痕=用户原文。 */
+export const TASK_INJECT_LANG_REMINDER = '（另：请继续用简体中文叙述任务线程回复；代码、标识符、文件路径、命令、错误信息原文保留英文。）';
+
+/** task_inject 帧下行内容：用户原文 + 语言提醒尾行 */
+export function buildTaskInjectFrameContent(content: string): string {
+  return `${content}\n${TASK_INJECT_LANG_REMINDER}`;
+}
+
 /** 首轮烘角色块（需求沟通助手职责与约束）；后续轮次直发用户消息（resume 会话已含上下文；
- *  带图轮次仍 prepend【附带图片】说明——resume 会话不含本轮新图信息）。
+ *  带图轮次仍 prepend【附带图片】说明——resume 会话不含本轮新图信息）+ 轻量语言提醒（T-97）。
  *  接续场景（session.source_task_id 非空且源任务在库）：角色块改「创建接续任务（接续自 T-n『标题』）」
  *  并烘入【源任务上下文】块——Agent 首轮即掌握源任务信息；悬空 id（任务已不存在）防御性回落普通块 */
 export function buildChatTurnPrompt(
@@ -787,7 +802,10 @@ export function buildChatTurnPrompt(
   attachments: readonly ChatImageAttachment[] = [],
 ): string {
   const imageNote = buildImageNoteBlock(attachments);
-  if (session.session_id) return imageNote ? `${imageNote}\n\n${content}` : content;
+  if (session.session_id) {
+    const body = imageNote ? `${imageNote}\n\n${content}` : content;
+    return `${CHAT_LANGUAGE_REMINDER}\n\n${body}`;
+  }
   const projectName = project?.name ?? `#${session.project_id}`;
   const source = session.source_task_id !== null ? getTask(db, session.source_task_id, session.user_id) : null;
   const roleLine = source
@@ -1208,7 +1226,7 @@ export function confirmChatInject(
     message: db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(msg.id) as ChatMessageRow,
     dispatch: {
       agentId: task.agent_id,
-      frame: { type: 'task_inject', task_id: task.public_id, message_id: msg.id, content: msg.content },
+      frame: { type: 'task_inject', task_id: task.public_id, message_id: msg.id, content: buildTaskInjectFrameContent(msg.content) },
     },
     taskMessage:
       taskMessageRow !== undefined ? { taskPublicId: task.public_id, userId: task.user_id, row: taskMessageRow } : undefined,
@@ -1280,5 +1298,5 @@ export function queuedInjectFramesForAgent(db: Database.Database, agentId: numbe
        ORDER BY m.id ASC LIMIT 100`,
     )
     .all(agentId)
-    .map((r) => ({ type: 'task_inject', task_id: (r as { public_id: string }).public_id, message_id: (r as { message_id: number }).message_id, content: (r as { content: string }).content }));
+    .map((r) => ({ type: 'task_inject', task_id: (r as { public_id: string }).public_id, message_id: (r as { message_id: number }).message_id, content: buildTaskInjectFrameContent((r as { content: string }).content) }));
 }

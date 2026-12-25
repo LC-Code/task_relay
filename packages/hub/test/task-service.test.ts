@@ -24,6 +24,7 @@ import {
   handleFail,
   handleLiveDiff,
   handleStarted,
+  LANGUAGE_DISCIPLINE_BLOCK,
   listEventsAfter,
   requeueTask,
 } from '../src/services/task-service.js';
@@ -84,6 +85,10 @@ describe('buildAssignPrompt（上下文烘入）', () => {
     expect(plainPrompt).toContain('可视化验收');
     expect(plainPrompt).toContain('TASK_RELAY_FILE');
     expect(plainPrompt).toContain('.taskrelay/screenshots');
+    // 语言纪律块（T-97）：所有 assign prompt 末尾统一追加（线程回复统一简体中文叙述）
+    expect(plainPrompt).toContain(LANGUAGE_DISCIPLINE_BLOCK);
+    expect(plainPrompt).toContain('简体中文');
+    expect(plainPrompt.indexOf('【语言纪律')).toBeGreaterThan(plainPrompt.indexOf('【可视化验收')); // 语言块置末尾
     const src = mk(u.id, p.id, 'src');
     updateTaskStatus(db, src.id, u.id, ['pending'], 'done');
     db.prepare('UPDATE tasks SET result_summary = ? WHERE id = ?').run('源任务完成总结'.repeat(100), src.id);

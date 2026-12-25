@@ -189,13 +189,22 @@ describe('确认注入/忽略（confirmChatInject：守卫链 + 留痕 + 派发�
     const ok = res as { message: { inject_state: string }; dispatch: { agentId: number; frame: Record<string, unknown> }; taskMessage: { taskPublicId: string; row: { content: string; kind: string; author_type: string; meta_json: string } } };
     expect(ok.message.inject_state).toBe('queued');
     expect(ok.dispatch.agentId).toBe(s.a.agent.id);
-    expect(ok.dispatch.frame).toEqual({ type: 'task_inject', task_id: task.public_id, message_id: mid, content: '把分页改成 20 条/页' });
+    // 帧内容 = 用户原文 + 语言提醒尾行（T-97）；留痕行保持用户原文（不附提醒）
+    expect(ok.dispatch.frame).toEqual({
+      type: 'task_inject',
+      task_id: task.public_id,
+      message_id: mid,
+      content: chatService.buildTaskInjectFrameContent('把分页改成 20 条/页'),
+    });
+    expect(String(ok.dispatch.frame.content)).toContain(chatService.TASK_INJECT_LANG_REMINDER);
+    expect(String(ok.dispatch.frame.content)).toContain('简体中文');
     // 任务线程留痕（messages 表）
     const rows = db.prepare('SELECT * FROM messages WHERE task_id = ?').all(task.id) as Array<{ kind: string; author_type: string; content: string; meta_json: string }>;
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ kind: 'comment', author_type: 'user' });
     expect(rows[0].content).toContain(chatService.TASK_INJECT_MESSAGE_PREFIX);
     expect(rows[0].content).toContain('把分页改成 20 条/页');
+    expect(rows[0].content).not.toContain(chatService.TASK_INJECT_LANG_REMINDER);
     expect(JSON.parse(rows[0].meta_json)).toEqual({ injected: true, chat_session_id: sessionId, chat_message_id: mid });
     expect(ok.taskMessage.taskPublicId).toBe(task.public_id);
   });
@@ -337,7 +346,9 @@ describe('终态取消 pending + 断线对账重发清单', () => {
     const mid = msgAt(sessionId, 'confirm', '对账指令');
     expect(chatService.confirmChatInject(db, s.a.uid, sessionId, mid, 'inject').ok).toBe(true);
     const frames = chatService.queuedInjectFramesForAgent(db, s.a.agent.id);
-    expect(frames).toEqual([{ type: 'task_inject', task_id: task.public_id, message_id: mid, content: '对账指令' }]);
+    expect(frames).toEqual([
+      { type: 'task_inject', task_id: task.public_id, message_id: mid, content: chatService.buildTaskInjectFrameContent('对账指令') },
+    ]);
     // 他 agent 无份；injected 后清单为空
     expect(chatService.queuedInjectFramesForAgent(db, s.b.agent.id)).toEqual([]);
     chatService.handleTaskInjectAck(db, { task_id: task.public_id, message_id: mid, state: 'injected' }, s.a.uid, s.a.p.id, s.a.agent.id);
