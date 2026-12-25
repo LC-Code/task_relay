@@ -5,6 +5,7 @@ import { DiffCommitsPanel, parseDiffFiles } from './DiffCommitsPanel';
 import { ImageLightbox, type LightboxImage } from './ImageLightbox';
 import { Markdown } from './Markdown';
 import { formatDateTime, parseDbTimestamp, parseJsonSafe } from '../format';
+import { errorDisplay } from '../errorDisplay';
 import { summarizeProgress, type ProgressGroup } from './progress';
 import { MessageBubble } from './MessageThread';
 import { ProgressBubble } from './EventsPanel';
@@ -159,6 +160,7 @@ function TaskResultBubble({ task }: { task: Task }): ReactElement {
   const commits = parseJsonSafe<Array<{ sha: string; message: string }>>(task.commits_json, []);
   const commitList = Array.isArray(commits) ? commits : [];
   const fileCount = task.diff_snapshot ? parseDiffFiles(task.diff_snapshot).length : 0;
+  const err = errorDisplay(task.error);
   const hasDiff = Boolean(task.diff_snapshot);
   const hasCommits = commitList.length > 0;
   const counts = [
@@ -175,9 +177,10 @@ function TaskResultBubble({ task }: { task: Task }): ReactElement {
         <span className="msg-author">Agent</span>
         {task.finished_at ? <span className="msg-time">{formatDateTime(task.finished_at)}</span> : null}
       </div>
-      {task.error ? (
+      {err ? (
         <div className="msg-error" data-testid="result-error">
-          错误：{task.error}
+          <div className="msg-error-title">{err.title}</div>
+          {err.body ? <div className="msg-error-body">{err.body}</div> : null}
         </div>
       ) : null}
       {task.result_summary ? (

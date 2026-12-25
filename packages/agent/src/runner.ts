@@ -76,12 +76,25 @@ export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: Runne
   let settled = false;
 
   const sendEvent = (type: string, payload: Record<string, unknown>): void => {
+    lastActivityAt = Date.now();
+    eventCount += 1;
     conn.send({ type: 'event_batch', task_id: assign.task_id, events: [{ seq: seq++, type, payload }] });
   };
 
   const timeoutMs = (assign.timeout_s ?? 0) * 1000;
   let timedOut = false;
   let timer: NodeJS.Timeout | null = null;
+  // 超时诊断上下文（T-73 复盘：fail{timeout} 裸词无上下文，用户无法判断是卡死还是超限截断）
+  let lastActivityAt = 0;
+  let eventCount = 0;
+  const runStartedAt = Date.now();
+  /** 超时 fail 帧的 detail：上限/实际运行/最后活动/事件数——落 hub tasks.error 与失败通知体 */
+  const timeoutDetail = (): string => {
+    const limitS = Math.round(timeoutMs / 1000);
+    const ranS = Math.round((Date.now() - runStartedAt) / 1000);
+    const last = lastActivityAt > 0 ? `，最后活动 ${new Date(lastActivityAt).toISOString()}` : '（无任何事件输出）';
+    return `执行超时：达到 timeout=${limitS}s 上限被截断（实际运行 ${ranS}s${last}，已发 ${eventCount} 个事件）——通常为任务体量超出预估而非卡死；可「接续任务」续跑，或重建任务时调大超时`;
+  };
   if (timeoutMs > 0) {
     timer = setTimeout(() => {
       timedOut = true;
@@ -205,9 +218,12 @@ export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: Runne
       await iterate;
     }
   } catch (err) {
-    if (timedOut || controller.signal.aborted) {
+    if (timedOut) {
       settled = true;
-      conn.send({ type: 'fail', task_id: assign.task_id, reason: 'timeout' });
+      conn.send({ type: 'fail', task_id: assign.task_id, reason: 'timeout', detail: timeoutDetail() });
+    } else if (controller.signal.aborted) {
+      // Hub cancel 触发的 abort：不落 fail（曾误报 timeout，T-73 复盘一并修正）——
+      // settled 保持 false，由下方 cancelled_ack 定终态（终态由 Hub 置 cancelled）
     } else {
       settled = true;
       conn.send({ type: 'fail', task_id: assign.task_id, reason: 'executor_error', detail: err instanceof Error ? err.message : String(err) });
@@ -218,7 +234,7 @@ export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: Runne
 
   // race 分支：abort 先于迭代结束 → 定态（abort 后无 result，不等迭代器；真 SDK 由 abortController 杀子进程）
   if (!settled && timedOut) {
-    conn.send({ type: 'fail', task_id: assign.task_id, reason: 'timeout' });
+    conn.send({ type: 'fail', task_id: assign.task_id, reason: 'timeout', detail: timeoutDetail() });
   } else if (!settled && controller.signal.aborted) {
     // Hub cancel 帧触发的 abort：回 cancelled_ack，不落 fail（终态由 Hub 置 cancelled）
     conn.send({ type: 'cancelled_ack', task_id: assign.task_id, killed: true });

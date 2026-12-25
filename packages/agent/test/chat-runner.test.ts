@@ -179,7 +179,8 @@ describe('runChat 失败路径', () => {
       },
     };
     await runChat(conn, { ...baseFrame, timeout_s: 0.05 }, deps);
-    expect(frames).toEqual([{ type: 'chat_fail', chat_id: 7, message_id: 42, reason: 'timeout' }]);
+    // T-73 复盘：聊天超时同样带人话 detail（重发重试指引）
+    expect(frames).toMatchObject([{ type: 'chat_fail', chat_id: 7, message_id: 42, reason: 'timeout', detail: expect.stringContaining('重发消息重试') }]);
   });
 
   it('超时且生成器抛错 → 仍判 timeout（不因 throw 改判 executor_error）', async () => {

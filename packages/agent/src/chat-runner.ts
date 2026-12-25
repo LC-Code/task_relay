@@ -245,9 +245,9 @@ export async function runChat(conn: ChatConn, frame: ChatAssignFrame, deps: Chat
       }
     }
     // 流正常结束但无 result 消息（异常终止）
-    fail(timedOut ? 'timeout' : 'executor_error', timedOut ? undefined : NO_RESULT);
+    fail(timedOut ? 'timeout' : 'executor_error', timedOut ? '聊天回合超过时限被截断——可重发消息重试（上轮内容已入会话记录）' : NO_RESULT);
   } catch (err) {
-    if (timedOut || controller.signal.aborted) fail('timeout');
+    if (timedOut || controller.signal.aborted) fail('timeout', '聊天回合超过时限被截断——可重发消息重试（上轮内容已入会话记录）');
     else fail('executor_error', err instanceof Error ? err.message : String(err));
   } finally {
     if (timer) clearTimeout(timer);

@@ -2613,6 +2613,14 @@ input[type='radio'] {
   word-break: break-word;
   font-size: 13px;
 }
+.msg-error-title {
+  font-weight: 600;
+}
+.msg-error-body {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
 .kind-result .result-summary {
   margin-top: 6px;
 }

@@ -171,7 +171,7 @@ describe('TaskConversation', () => {
       const result = screen.getByTestId('msg-result');
       expect(result.classList.contains('msg-result-error')).toBe(true);
       const err = within(result).getByTestId('result-error');
-      expect(err).toHaveTextContent('错误：executor crashed');
+      expect(err).toHaveTextContent('executor crashed');
       expect(within(result).queryByTestId('result-summary')).toBeNull();
       expect(within(result).queryByTestId('result-diff-card')).toBeNull();
     });

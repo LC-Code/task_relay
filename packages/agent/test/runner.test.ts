@@ -133,6 +133,10 @@ describe('runTask（SDK 封装：started/事件/标记/complete）', () => {
     await p;
     const fail = deps.sent.find((f) => f.type === 'fail');
     expect(fail).toMatchObject({ task_id: 'T-1', reason: 'timeout' });
+    // T-73 复盘：超时 fail 必带人话 detail（上限/实际运行/事件数），hub 落 error 供 UI 展示
+    expect(String(fail?.detail)).toContain('timeout=0s');
+    expect(String(fail?.detail)).toContain('已发');
+    expect(String(fail?.detail)).toContain('接续任务');
     expect(deps.sent.find((f) => f.type === 'complete')).toBeUndefined();
     expect(capturedController?.signal.aborted).toBe(true);
   });

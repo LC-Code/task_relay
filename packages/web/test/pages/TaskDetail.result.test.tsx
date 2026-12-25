@@ -118,9 +118,9 @@ describe('TaskDetailPage 全对话化（首条任务消息 / 末条结果消息�
     renderDetail({ status: 'failed', result_summary: null, error: 'executor crashed', finished_at: '2026-12-18T09:00:00.000Z' });
     const result = await screen.findByTestId('msg-result');
     expect(result.classList.contains('msg-result-error')).toBe(true);
-    expect(within(result).getByTestId('result-error')).toHaveTextContent('错误：executor crashed');
+    expect(within(result).getByTestId('result-error')).toHaveTextContent('executor crashed');
     // 页面顶部不再重复渲染错误横幅
-    expect(screen.queryByText('错误：executor crashed', { selector: 'p' })).toBeNull();
+    expect(screen.queryByText('executor crashed', { selector: 'p' })).toBeNull();
   });
 
   it('执行中且无成果数据 → 不渲染末条结果消息', async () => {
