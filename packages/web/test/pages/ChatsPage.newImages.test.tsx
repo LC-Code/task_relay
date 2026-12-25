@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { UserEvent } from '@testing-library/user-event';
 import { ChatsPage } from '../../src/pages/ChatsPage';
 import { AuthProvider } from '../../src/state/auth';
 import { ApiClient, TOKEN_KEY } from '../../src/api/client';
@@ -438,5 +439,93 @@ describe('ChatsPage 新建会话 · 图文首条消息（T-84）', () => {
     expect(screen.getByTestId('chats-new-topic')).toHaveValue('');
     expect(screen.getByTestId('chats-new-pending-images').querySelectorAll('.img-tile')).toHaveLength(0);
     expect(screen.getByTestId('chats-new-image-pick')).toBeEnabled(); // 不因残留满队列禁用
+  });
+});
+
+describe('ChatsPage 新建会话 · 待发送图片灯箱（T-87）', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    window.location.hash = '';
+  });
+
+  function baseState(nextUploadId: number): State {
+    return {
+      detail: { id: 1, project_id: 1, status: 'active', session_id: null, summary: null, created_at: '2026-12-23 08:00:00', updated_at: '2026-12-23 09:00:00' },
+      messages: [],
+      items: [],
+      createdProjects: [],
+      createBodies: [],
+      nextUploadId,
+    };
+  }
+
+  /** 两图入队 + 打开新建表单基线 */
+  async function openFormWithTwoImages(state: State): Promise<UserEvent> {
+    const user = userEvent.setup();
+    harness(state);
+    await waitFor(() => expect(screen.getByTestId('chats-new')).toBeInTheDocument());
+    await user.click(screen.getByTestId('chats-new'));
+    await waitFor(() => expect(screen.getByTestId('chats-new-image-input')).toBeInTheDocument());
+    await user.upload(screen.getByTestId('chats-new-image-input'), [pngFile('a.png'), pngFile('b.png', 8)]);
+    await waitFor(() => expect(screen.getByTestId('chats-new-pending-remove-1')).toBeInTheDocument());
+    return user;
+  }
+
+  /** 单图序列断言（ImageLightbox 单图不渲染 counter/翻页箭头）：灯箱开着且当前图在展示 */
+  function expectSingleImageLightbox(): void {
+    expect(screen.getByTestId('chats-new-pending-lightbox')).toBeInTheDocument();
+    expect(screen.getByTestId('chats-new-pending-lightbox-current')).toBeInTheDocument();
+    expect(screen.queryByTestId('chats-new-pending-lightbox-counter')).toBeNull();
+    expect(screen.queryByTestId('chats-new-pending-lightbox-next')).toBeNull();
+  }
+
+  it('点击待发送缩略图 → 灯箱放大（翻页/计数正常）；Escape 与遮罩点击关闭', async () => {
+    const user = await openFormWithTwoImages(baseState(2101));
+    await user.click(screen.getByTestId('chats-new-pending-open-0'));
+    expect(screen.getByTestId('chats-new-pending-lightbox')).toBeInTheDocument();
+    expect(screen.getByTestId('chats-new-pending-lightbox-counter')).toHaveTextContent('1 / 2');
+    await user.click(screen.getByTestId('chats-new-pending-lightbox-next'));
+    expect(screen.getByTestId('chats-new-pending-lightbox-counter')).toHaveTextContent('2 / 2');
+    await user.click(screen.getByTestId('chats-new-pending-lightbox-prev'));
+    expect(screen.getByTestId('chats-new-pending-lightbox-counter')).toHaveTextContent('1 / 2');
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByTestId('chats-new-pending-lightbox')).toBeNull());
+    // 图片队列不受灯箱影响
+    expect(screen.getByTestId('chats-new-pending-images').querySelectorAll('.img-tile')).toHaveLength(2);
+
+    // 遮罩（灯箱根节点）点击关闭（jsdom 无 elementFromPoint → 回落 e.target 命中判定）
+    await user.click(screen.getByTestId('chats-new-pending-open-1'));
+    expect(screen.getByTestId('chats-new-pending-lightbox-counter')).toHaveTextContent('2 / 2');
+    await user.click(screen.getByTestId('chats-new-pending-lightbox'));
+    await waitFor(() => expect(screen.queryByTestId('chats-new-pending-lightbox')).toBeNull());
+  });
+
+  it('移除联动收敛：看第 2 张移除第 1 张 → 当前图左移；移除当前末张 → 灯箱关闭；关闭表单灯箱不残留', async () => {
+    const user = await openFormWithTwoImages(baseState(2201));
+    await user.click(screen.getByTestId('chats-new-pending-open-1'));
+    expect(screen.getByTestId('chats-new-pending-lightbox-counter')).toHaveTextContent('2 / 2');
+
+    // 移除当前图之前的第 1 张 → 序列收敛为单图（counter/箭头随之消失），不显示已移除图
+    await user.click(screen.getByTestId('chats-new-pending-remove-0'));
+    expectSingleImageLightbox();
+    expect(screen.getByTestId('chats-new-pending-images').querySelectorAll('.img-tile')).toHaveLength(1);
+
+    // 移除当前唯一末张 → 灯箱关闭（无图可看）
+    await user.click(screen.getByTestId('chats-new-pending-remove-0'));
+    await waitFor(() => expect(screen.queryByTestId('chats-new-pending-lightbox')).toBeNull());
+    expect(screen.getByTestId('chats-new-pending-images').querySelectorAll('.img-tile')).toHaveLength(0);
+
+    // 灯箱开着时关闭表单 → 灯箱随弹窗关（重开无残留）
+    await user.upload(screen.getByTestId('chats-new-image-input'), pngFile('c.png'));
+    await waitFor(() => expect(screen.getByTestId('chats-new-pending-remove-0')).toBeInTheDocument());
+    await user.click(screen.getByTestId('chats-new-pending-open-0'));
+    expect(screen.getByTestId('chats-new-pending-lightbox')).toBeInTheDocument();
+    await user.click(screen.getByTestId('chats-new-dialog-close'));
+    await waitFor(() => expect(screen.queryByTestId('chats-new-dialog')).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId('chats-new-pending-lightbox')).toBeNull());
+    // 重开表单：图片队列已清空，灯箱格无残留可点
+    await user.click(screen.getByTestId('chats-new'));
+    await waitFor(() => expect(screen.getByTestId('chats-new-image-input')).toBeInTheDocument());
+    expect(screen.queryByTestId('chats-new-pending-open-0')).toBeNull();
   });
 });

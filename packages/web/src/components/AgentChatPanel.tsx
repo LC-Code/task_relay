@@ -16,6 +16,7 @@ import { useWsStore } from '../ws/context';
 import { detectChatSummarySettlement, type ChatSummarySettled } from './chatSummary';
 import { useCopyFeedback } from '../clipboard';
 import { useChatImages } from '../hooks/useChatImages';
+import { usePendingImagesLightbox } from '../hooks/usePendingImagesLightbox';
 import type { ChatMessage, ChatSession, ChatSummary } from '../api/types';
 
 export type { ChatSummarySettled } from './chatSummary';
@@ -152,6 +153,8 @@ export function AgentChatPanel({
     onError: setSendError,
     blocked: () => (!draft && !reviveMode && sess !== null && sess.status !== 'active') || draftNoProject,
   });
+  // 待发送缩略图点击放大（T-87）：灯箱状态/序列/移除联动收敛在共用 hook（两处图格同源防漂移）
+  const pendingLightbox = usePendingImagesLightbox(images);
   const [attUrls, setAttUrls] = useState<Record<number, string | null>>({});
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -679,8 +682,22 @@ export function AgentChatPanel({
         <div className="img-tiles" data-testid="chat-pending-images">
           {images.pendingImages.map((im, i) => (
             <span key={im.id} className="img-tile">
-              {im.previewUrl ? <img src={im.previewUrl} alt={im.filename} /> : <span className="img-fallback">{im.filename}</span>}
-              <button type="button" aria-label={`移除 ${im.filename}`} data-testid={`chat-pending-remove-${i}`} onClick={() => images.removePendingImage(i)}>
+              {im.previewUrl ? (
+                /* 点击放大预览（T-87）：缩略图即按钮面，灯箱复用 ImageLightbox（.lightbox 样式族） */
+                <button
+                  type="button"
+                  className="img-tile-open"
+                  aria-label={`预览 ${im.filename}`}
+                  title="点击放大预览"
+                  data-testid={`chat-pending-open-${i}`}
+                  onClick={() => pendingLightbox.openAt(i)}
+                >
+                  <img src={im.previewUrl} alt={im.filename} />
+                </button>
+              ) : (
+                <span className="img-fallback">{im.filename}</span>
+              )}
+              <button type="button" className="img-remove" aria-label={`移除 ${im.filename}`} data-testid={`chat-pending-remove-${i}`} onClick={() => pendingLightbox.removeAt(i)}>
                 <Icon name="x" size={12} />
               </button>
             </span>
@@ -744,6 +761,18 @@ export function AgentChatPanel({
           onClose={() => setLightboxIndex(null)}
           testId="chat-image-lightbox"
           label="聊天图片预览"
+        />
+      ) : null}
+
+      {/* 待发送图片灯箱（T-87）：发送前缩略图点击放大，只读预览（移除仍走图格 × 按钮） */}
+      {pendingLightbox.index !== null && pendingLightbox.images[pendingLightbox.index] ? (
+        <ImageLightbox
+          images={pendingLightbox.images}
+          index={pendingLightbox.index}
+          onIndexChange={pendingLightbox.moveTo}
+          onClose={pendingLightbox.close}
+          testId="chat-pending-lightbox"
+          label="待发送图片预览"
         />
       ) : null}
     </div>

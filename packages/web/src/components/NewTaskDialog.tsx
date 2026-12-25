@@ -685,7 +685,7 @@ export function NewTaskDialog({
           {images.map((im, idx) => (
             <span className="img-tile" key={`${im.id}-${idx}`} data-testid="task-image-item">
               {im.previewUrl ? <img src={im.previewUrl} alt={im.filename} /> : <span className="img-fallback">{im.filename}</span>}
-              <button type="button" aria-label={`移除 ${im.filename}`} data-testid="task-image-remove" onClick={() => removeImage(idx)}>
+              <button type="button" className="img-remove" aria-label={`移除 ${im.filename}`} data-testid="task-image-remove" onClick={() => removeImage(idx)}>
                 <Icon name="x" />
               </button>
             </span>

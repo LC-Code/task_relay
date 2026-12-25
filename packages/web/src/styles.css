@@ -365,7 +365,20 @@ input[type='radio'] {
   max-width: 100%;
   word-break: break-all;
 }
-.img-tile > button {
+/* 待发送缩略图放大预览按钮（T-87）：铺满图格的透明按钮（缩略图即按钮面），zoom-in 光标；
+   灯箱复用 ImageLightbox（.lightbox 样式族），状态/移除联动在 usePendingImagesLightbox */
+.img-tile > .img-tile-open {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  min-height: 0;
+  line-height: 0;
+  border: none;
+  background: none;
+  cursor: zoom-in;
+}
+.img-tile > .img-remove {
   position: absolute;
   top: 4px;
   right: 4px;
@@ -381,7 +394,7 @@ input[type='radio'] {
   border: 1px solid var(--border);
   color: var(--text);
 }
-.img-tile > button:hover {
+.img-tile > .img-remove:hover {
   border-color: var(--danger);
   color: var(--danger);
 }
@@ -3941,7 +3954,7 @@ section[aria-label='审计日志'] {
   .img-item > button {
     min-height: 0;
   }
-  .img-tile > button {
+  .img-tile > .img-remove {
     min-height: 0;
   }
 

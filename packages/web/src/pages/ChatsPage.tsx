@@ -3,6 +3,7 @@ import { CHAT_IMAGE_MAX_PER_MSG, CHAT_TEXT_MAX, isTerminal } from '@taskrelay/sh
 import { AgentChatPanel } from '../components/AgentChatPanel';
 import { ChatSessionChain } from '../components/ChatSessionChain';
 import { Icon } from '../components/Icon';
+import { ImageLightbox } from '../components/ImageLightbox';
 import { Modal } from '../components/Modal';
 import { NewTaskDialog, type FollowupSourceInfo } from '../components/NewTaskDialog';
 import { Select } from '../components/Select';
@@ -11,6 +12,7 @@ import { CHAT_STATUS_LABELS, chatErrorText } from '../constants';
 import { formatDateTime, formatRelativeTime } from '../format';
 import { useChatImages } from '../hooks/useChatImages';
 import { useIsMobile } from '../hooks/useIsMobile';
+import { usePendingImagesLightbox } from '../hooks/usePendingImagesLightbox';
 import { useAuth } from '../state/auth';
 import { navigate } from '../router';
 import type { ChatSession, ChatSessionListItem, Project } from '../api/types';
@@ -204,6 +206,8 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
     blocked: () => creating,
   });
   const newImageInputRef = useRef<HTMLInputElement>(null);
+  // 待发送缩略图点击放大（T-87）：与聊天面板输入区共用 hook（防漂移）
+  const newLightbox = usePendingImagesLightbox(newImages);
 
   /** 打开新建表单：项目预选当前过滤（缺省首个项目），主题与图片队列清空 */
   const openNewForm = (): void => {
@@ -211,6 +215,7 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
     setNewTopic('');
     setNewError(null);
     newImages.clearAll();
+    newLightbox.close();
     setNewOpen(true);
   };
 
@@ -234,6 +239,7 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
 
   const closeNewForm = (): void => {
     newImages.clearAll();
+    newLightbox.close();
     setNewOpen(false);
   };
 
@@ -679,12 +685,27 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
             <div className="img-tiles" data-testid="chats-new-pending-images">
               {newImages.pendingImages.map((im, i) => (
                 <span key={im.id} className="img-tile">
-                  {im.previewUrl ? <img src={im.previewUrl} alt={im.filename} /> : <span className="img-fallback">{im.filename}</span>}
+                  {im.previewUrl ? (
+                    /* 点击放大预览（T-87）：缩略图即按钮面，灯箱复用 ImageLightbox（.lightbox 样式族） */
+                    <button
+                      type="button"
+                      className="img-tile-open"
+                      aria-label={`预览 ${im.filename}`}
+                      title="点击放大预览"
+                      data-testid={`chats-new-pending-open-${i}`}
+                      onClick={() => newLightbox.openAt(i)}
+                    >
+                      <img src={im.previewUrl} alt={im.filename} />
+                    </button>
+                  ) : (
+                    <span className="img-fallback">{im.filename}</span>
+                  )}
                   <button
                     type="button"
+                    className="img-remove"
                     aria-label={`移除 ${im.filename}`}
                     data-testid={`chats-new-pending-remove-${i}`}
-                    onClick={() => newImages.removePendingImage(i)}
+                    onClick={() => newLightbox.removeAt(i)}
                   >
                     <Icon name="x" size={12} />
                   </button>
@@ -732,6 +753,18 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
               </button>
             </div>
           </form>
+          {/* 待发送图片灯箱（T-87）：发送前缩略图点击放大，只读预览（移除仍走图格 × 按钮）；
+              fixed 定位 z-index 高于 Modal，覆盖表单弹窗 */}
+          {newLightbox.index !== null && newLightbox.images[newLightbox.index] ? (
+            <ImageLightbox
+              images={newLightbox.images}
+              index={newLightbox.index}
+              onIndexChange={newLightbox.moveTo}
+              onClose={newLightbox.close}
+              testId="chats-new-pending-lightbox"
+              label="待发送图片预览"
+            />
+          ) : null}
         </Modal>
       ) : null}
       </div>

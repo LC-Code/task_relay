@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { UserEvent } from '@testing-library/user-event';
 import type { ComponentProps } from 'react';
 import { AgentChatPanel, type ChatSummarySettled } from '../../src/components/AgentChatPanel';
 import { fakeApi } from '../helpers/fakeApi';
@@ -819,5 +820,83 @@ describe('AgentChatPanel 发送在途与图片队列（useChatImages）', () => 
     await waitFor(() => expect(screen.getByTestId('chat-send-error')).toBeInTheDocument());
     expect(screen.getByTestId('chat-pending-images').querySelectorAll('.img-tile')).toHaveLength(1); // 队列保留
     expect(screen.getByTestId('chat-input')).toHaveValue('重试首条');
+  });
+});
+
+describe('AgentChatPanel 待发送图片灯箱（T-87）', () => {
+  /** 两图入队基线：独立 imageRoutes 实例单次构造（上传 id 201/202 连续计数，防去重吞图） */
+  async function queueTwoImages(): Promise<UserEvent> {
+    const user = userEvent.setup();
+    const state = { messages: [] as ChatMessage[] };
+    const handler = imageRoutes(state);
+    fakeApi((call) => handler(call as never));
+    render(<AgentChatPanel session={session()} pollIntervalMs={10} onClose={() => undefined} />);
+    await user.upload(screen.getByTestId('chat-image-input'), [pngFile('a.png'), pngFile('b.png', 8)]);
+    await waitFor(() => expect(screen.getByTestId('chat-pending-remove-1')).toBeInTheDocument());
+    return user;
+  }
+
+  /** 单图序列断言（ImageLightbox 单图不渲染 counter/翻页箭头）：灯箱开着且当前图在展示 */
+  function expectSingleImageLightbox(): void {
+    expect(screen.getByTestId('chat-pending-lightbox')).toBeInTheDocument();
+    expect(screen.getByTestId('chat-pending-lightbox-current')).toBeInTheDocument();
+    expect(screen.queryByTestId('chat-pending-lightbox-counter')).toBeNull();
+    expect(screen.queryByTestId('chat-pending-lightbox-next')).toBeNull();
+  }
+
+  it('点击待发送缩略图 → 灯箱放大（翻页/计数正常）；Escape 关闭', async () => {
+    const user = await queueTwoImages();
+    await user.click(screen.getByTestId('chat-pending-open-0'));
+    expect(screen.getByTestId('chat-pending-lightbox')).toBeInTheDocument();
+    expect(screen.getByTestId('chat-pending-lightbox-counter')).toHaveTextContent('1 / 2');
+    await user.click(screen.getByTestId('chat-pending-lightbox-next'));
+    expect(screen.getByTestId('chat-pending-lightbox-counter')).toHaveTextContent('2 / 2');
+    await user.click(screen.getByTestId('chat-pending-lightbox-prev'));
+    expect(screen.getByTestId('chat-pending-lightbox-counter')).toHaveTextContent('1 / 2');
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByTestId('chat-pending-lightbox')).toBeNull());
+    // 待发送队列不受灯箱影响：两张仍在
+    expect(screen.getByTestId('chat-pending-images').querySelectorAll('.img-tile')).toHaveLength(2);
+  });
+
+  it('遮罩空白点击关闭；翻页循环（末张 next 回首张）', async () => {
+    const user = await queueTwoImages();
+    await user.click(screen.getByTestId('chat-pending-open-1'));
+    expect(screen.getByTestId('chat-pending-lightbox-counter')).toHaveTextContent('2 / 2');
+    await user.click(screen.getByTestId('chat-pending-lightbox-next'));
+    expect(screen.getByTestId('chat-pending-lightbox-counter')).toHaveTextContent('1 / 2');
+    // 遮罩（灯箱根节点）点击关闭（jsdom 无 elementFromPoint → 回落 e.target 命中判定）
+    await user.click(screen.getByTestId('chat-pending-lightbox'));
+    await waitFor(() => expect(screen.queryByTestId('chat-pending-lightbox')).toBeNull());
+  });
+
+  it('移除联动收敛：灯箱看第 2 张时移除第 1 张 → 当前图左移（仍开着）；移除当前末张 → 灯箱关闭', async () => {
+    const user = await queueTwoImages();
+    await user.click(screen.getByTestId('chat-pending-open-1'));
+    expect(screen.getByTestId('chat-pending-lightbox-counter')).toHaveTextContent('2 / 2');
+    // 移除当前图之前的第 1 张 → 灯箱序列收敛为单图（counter/箭头随之消失），不显示已移除图
+    await user.click(screen.getByTestId('chat-pending-remove-0'));
+    expectSingleImageLightbox();
+    expect(screen.getByTestId('chat-pending-images').querySelectorAll('.img-tile')).toHaveLength(1);
+    // 移除当前唯一末张 → 无图可看，灯箱关闭
+    await user.click(screen.getByTestId('chat-pending-remove-0'));
+    await waitFor(() => expect(screen.queryByTestId('chat-pending-lightbox')).toBeNull());
+    expect(screen.getByTestId('chat-pending-images').querySelectorAll('.img-tile')).toHaveLength(0);
+  });
+
+  it('看首张时移除首张 → 下一张顶上不显示已移除图；关闭后重开序列与队列一致', async () => {
+    const user = await queueTwoImages();
+    await user.click(screen.getByTestId('chat-pending-open-0'));
+    expect(screen.getByTestId('chat-pending-lightbox-counter')).toHaveTextContent('1 / 2');
+    await user.click(screen.getByTestId('chat-pending-remove-0'));
+    // 当前图 = 原第 2 张顶上（下标不变 0，序列收敛为单图）
+    expectSingleImageLightbox();
+    // 焦点回到灯箱（真实浏览器中遮罩层下按钮不可点、灯箱始终持焦；jsdom 直点外部按钮移走了焦点）
+    screen.getByTestId('chat-pending-lightbox').focus();
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByTestId('chat-pending-lightbox')).toBeNull());
+    // 重开唯一剩余图 → 正常定位（单图无 counter）
+    await user.click(screen.getByTestId('chat-pending-open-0'));
+    expectSingleImageLightbox();
   });
 });
