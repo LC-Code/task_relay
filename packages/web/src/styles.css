@@ -3088,14 +3088,89 @@ input[type='radio'] {
   font-size: 12px;
   margin: 6px 0 0;
 }
-/* 执行组内叙述段落（T-79）：无气泡底/无独立头部（角色+时间由组头承担），正文段落直排 */
-.exec-text {
-  padding: 2px 0;
-}
+/* 执行组内叙述段落（T-79 正文直排 → T-88 微信式逐段气泡）：气泡底/边框/圆角/配色继承
+   .msg/.msg-agent（与 Agent 消息气泡同款），左对齐贴内容宽；角色+时间仍由组头承担（组头仅一次） */
 .exec-text .event-body {
   margin-top: 0;
   font-family: inherit;
   font-size: 13px;
+}
+/* 逐段气泡贴内容宽（微信式一条消息一气泡）：不随组内等宽拉伸（覆写 .group-body .msg 的 width:100%） */
+.msg-group .group-body .msg.exec-text {
+  width: fit-content;
+  max-width: 100%;
+}
+
+/* 执行期工具活动条（T-88）：钉在 Agent 最新记录下——「Agent 还在干活」的活体信号。
+   弱化虚线框 + 执行脉冲点；滚动小列表（可视区 4 行）新事件自动滚到底；终态直接隐藏（无摘要无明细） */
+.tool-activity {
+  align-self: flex-start;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: fit-content;
+  max-width: min(92%, 960px);
+  padding: 8px 12px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.tool-activity-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ok);
+  font-size: 11px;
+  font-weight: 600;
+}
+.tool-activity-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+  animation: tool-pulse 1.4s ease-in-out infinite;
+}
+@keyframes tool-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.4;
+    transform: scale(0.75);
+  }
+}
+/* 滚动小列表：可视区 4 行（行高 18px + 行距 2px = 78px），溢出纵滚、新事件 JS 滚底 */
+.tool-activity-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 78px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.tool-activity-row {
+  display: flex;
+  gap: 6px;
+  line-height: 18px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.tool-activity-row::before {
+  content: '⚙';
+  flex: none;
+}
+.tool-activity-tool {
+  flex: none;
+  color: var(--text);
+}
+.tool-activity-target {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* 右栏「文件改动」卡（T-79）：执行中实时 Changes（甲=事件时间线 / 乙=PR 式 diff） */

@@ -4,13 +4,16 @@
  * 出现在对话容器内、输入框上方；用户参考图（kind=screenshot 内联图）作为我方气泡进入对话。
  */
 import { beforeEach, describe, expect, it } from 'vitest';
+import type { ReactElement } from 'react';
 import { render, screen, within } from '@testing-library/react';
 import { TaskDetailPage } from '../../src/pages/TaskDetailPage';
 import { AuthProvider } from '../../src/state/auth';
 import { ApiClient } from '../../src/api/client';
 import { SocketProvider } from '../../src/ws/context';
+import { TaskConversation } from '../../src/components/TaskConversation';
 import { fakeApi, routeTable, type FakeHandler } from '../helpers/fakeApi';
 import { artifact, message, task, taskEvent } from '../helpers/fixtures';
+import type { NormalizedTaskEvent } from '../../src/ws/useTaskEvents';
 
 const T0 = '2026-12-18T08:00:00.000Z';
 const T1 = '2026-12-18T08:01:00.000Z';
@@ -137,6 +140,25 @@ describe('TaskDetailPage 对话流（实时进度并入对话）', () => {
     expect(screen.getByTestId('message-input')).toBeInTheDocument();
   });
 
+  it('执行期工具活动条经 REST 初始加载恢复（刷新后仍在）：钉在 Agent 最新记录下', async () => {
+    renderDetail(
+      detailRoutes({
+        events: [
+          taskEvent({ id: 901, seq: 1, type: 'text', payload: JSON.stringify({ text: '我先定位代码' }), created_at: T1 }),
+          taskEvent({ id: 902, seq: 2, type: 'tool_use', payload: JSON.stringify({ name: 'Read', input: { file_path: 'a.ts' } }), created_at: T2 }),
+        ],
+      }),
+    );
+    const thread = await screen.findByTestId('message-thread');
+    const bar = await within(thread).findByTestId('tool-activity');
+    expect(within(bar).getByTestId('tool-row-2')).toHaveTextContent('Read');
+    expect(within(bar).getByTestId('tool-row-2')).toHaveTextContent('a.ts');
+    // 活动条钉在 Agent 最新记录（执行组）之下 = 线程末节点
+    expect(thread.lastElementChild).toBe(bar);
+    // 叙述段落同走 REST 路径呈气泡形态
+    expect(screen.getByTestId('event-1').classList.contains('msg-agent')).toBe(true);
+  });
+
   it('事件加载失败 → 对话区错误行提示', async () => {
     fakeApi((call) => {
       if (call.method === 'GET' && call.path === '/api/tasks/T-1') {
@@ -153,5 +175,106 @@ describe('TaskDetailPage 对话流（实时进度并入对话）', () => {
       </SocketProvider>,
     );
     expect(await screen.findByText(/进度加载失败/)).toBeInTheDocument();
+  });
+});
+
+describe('TaskConversation T-88：微信式逐段气泡 + 执行期工具活动条（组件级）', () => {
+  const textEv = (seq: number, text: string): NormalizedTaskEvent => ({
+    seq,
+    type: 'text',
+    payload: { text },
+    createdAt: T1,
+  });
+  const toolEv = (seq: number, payload: Record<string, unknown>): NormalizedTaskEvent => ({
+    seq,
+    type: 'tool_use',
+    payload,
+    createdAt: T2,
+  });
+
+  function convElement(events: NormalizedTaskEvent[], terminal = false): ReactElement {
+    return (
+      <TaskConversation
+        task={task({ public_id: 'T-1', status: terminal ? 'done' : 'running' })}
+        messages={[]}
+        events={events}
+        referenceImages={[]}
+        effectImages={[]}
+        client={new ApiClient()}
+        terminal={terminal}
+        loading={false}
+        error={null}
+        onAnswer={async () => undefined}
+        onSend={async () => true}
+      />
+    );
+  }
+
+  it('叙述段落逐段独立气泡：底/边框/配色同 Agent 消息气泡（.msg .msg-agent），组头仅一次', () => {
+    render(convElement([textEv(1, '我先定位代码'), textEv(2, '再改样式')]));
+    const ev1 = screen.getByTestId('event-1');
+    const ev2 = screen.getByTestId('event-2');
+    for (const ev of [ev1, ev2]) {
+      expect(ev.classList.contains('msg')).toBe(true);
+      expect(ev.classList.contains('msg-agent')).toBe(true);
+      expect(ev.classList.contains('exec-text')).toBe(true);
+    }
+    // 同组（组内连续气泡间距紧凑）且组头仅出现一次
+    const group = ev1.closest('.msg-group') as HTMLElement;
+    expect(group).not.toBeNull();
+    expect(ev2.closest('.msg-group')).toBe(group);
+    expect(group.querySelectorAll('.group-head')).toHaveLength(1);
+  });
+
+  it('执行期活动条钉在 Agent 最新记录下：滚动小列表每行 = 工具名 + 目标，无目标行仅工具名', () => {
+    render(
+      convElement([
+        textEv(1, '叙述'),
+        toolEv(2, { name: 'Bash', input: { cmd: 'ls' } }),
+        toolEv(3, { name: 'Grep' }),
+      ]),
+    );
+    const thread = screen.getByTestId('message-thread');
+    const bar = screen.getByTestId('tool-activity');
+    // 钉在 Agent 最新记录（执行组）尾部 = 线程末节点
+    expect(thread.lastElementChild).toBe(bar);
+    expect(within(bar).getByText('执行中 · 工具活动')).toBeInTheDocument();
+    expect(within(bar).getByTestId('tool-row-2')).toHaveTextContent('Bash');
+    expect(within(bar).getByTestId('tool-row-2')).toHaveTextContent('ls');
+    // 无目标（payload 无已知键）→ 仅工具名、无目标 span
+    const row3 = within(bar).getByTestId('tool-row-3');
+    expect(row3).toHaveTextContent('Grep');
+    expect(row3.querySelector('.tool-activity-target')).toBeNull();
+  });
+
+  it('纯工具组（长时间无叙述）→ 组不渲染但活动条仍常驻（活体信号）', () => {
+    render(convElement([toolEv(1, { name: 'Read', input: { file_path: 'a.ts' } })]));
+    expect(screen.queryByTestId('msg-group-event-1')).toBeNull();
+    const bar = screen.getByTestId('tool-activity');
+    expect(screen.getByTestId('message-thread').lastElementChild).toBe(bar);
+  });
+
+  it('终态后活动条直接隐藏：无摘要、无任何展开入口', () => {
+    render(convElement([textEv(1, '叙述'), toolEv(2, { name: 'Bash', input: { cmd: 'ls' } })], true));
+    expect(screen.queryByTestId('tool-activity')).toBeNull();
+    expect(screen.queryByTestId('tool-row-2')).toBeNull();
+    expect(document.querySelector('.tool-activity')).toBeNull();
+    // 叙述气泡不受影响
+    expect(screen.getByTestId('event-1')).toBeInTheDocument();
+  });
+
+  it('新事件自动滚到底部：列表 scrollTop 跟随 scrollHeight', () => {
+    const view = render(convElement([toolEv(1, { name: 'Read', input: { file_path: 'a.ts' } })]));
+    const list = screen.getByTestId('tool-activity-list');
+    Object.defineProperty(list, 'scrollHeight', { configurable: true, get: () => 200 });
+    view.rerender(
+      convElement([
+        toolEv(1, { name: 'Read', input: { file_path: 'a.ts' } }),
+        toolEv(2, { name: 'Edit', input: { file_path: 'b.ts' } }),
+        toolEv(3, { name: 'Bash', input: { cmd: 'ls' } }),
+        toolEv(4, { name: 'Grep', input: { pattern: 'exec' } }),
+      ]),
+    );
+    expect(list.scrollTop).toBe(200);
   });
 });

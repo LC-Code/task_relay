@@ -353,10 +353,11 @@ describe('TaskConversation', () => {
       expect(group.querySelectorAll('.group-head')).toHaveLength(1);
       expect(group.querySelector('.group-head .msg-author')?.textContent).toBe('Agent');
       expect(group.querySelector('.group-head .msg-time')?.textContent).toBe(formatChatTime('2026-12-18T08:00:00.000Z'));
-      // 组内无逐条 msg-head；叙述两段均为正文段落（无气泡底）；工具条目无 DOM
+      // 组内无逐条 msg-head；叙述两段为逐段气泡（T-88：气泡形态同 Agent 消息 .msg .msg-agent）；工具条目无 DOM
       expect(group.querySelectorAll('.msg-head')).toHaveLength(0);
       expect(group.querySelectorAll('.exec-text')).toHaveLength(2);
-      expect(group.querySelectorAll('.msg')).toHaveLength(0);
+      expect(group.querySelectorAll('.msg.msg-agent.exec-text')).toHaveLength(2);
+      expect(group.querySelectorAll('.msg')).toHaveLength(2);
       expect(within(group).getByTestId('event-1').textContent).toContain('开始处理');
       expect(within(group).getByTestId('event-4').textContent).toContain('继续处理');
       expect(within(group).queryByTestId('event-2')).toBeNull();

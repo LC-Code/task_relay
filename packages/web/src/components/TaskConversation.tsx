@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactElement } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Icon } from './Icon';
 import { isInlineArtifact } from './ArtifactsGallery';
 import { DiffCommitsPanel, parseDiffFiles } from './DiffCommitsPanel';
@@ -292,13 +292,59 @@ function TaskResultBubble({ task }: { task: Task }): ReactElement {
   );
 }
 
+/** 活动条行：单次工具调用（工具名 + 目标；T-88） */
+interface ToolActivityRow {
+  seq: number;
+  tool: string;
+  target: string | null;
+}
+
+/**
+ * 执行期工具活动条（T-88）：钉在 Agent 最新记录下——Agent 长时间无叙述回复时的活体信号。
+ * 滚动小列表（可视区 4 行）+ 执行脉冲点；新事件自动滚到底部；每行 = 工具名 + 目标（弱化样式）。
+ * 数据源复用 task_events REST + WS（events prop 经 summarizeProgress 聚合），页面刷新后可恢复。
+ * 终态由调用方隐藏（无摘要、无可展开明细入口——需求沟通明确「不要明细」）。
+ */
+function ToolActivityBar({ rows }: { rows: ToolActivityRow[] }): ReactElement | null {
+  const listRef = useRef<HTMLDivElement>(null);
+  // 新事件 → 列表滚到底（活体信号恒见最新活动；依赖 rows 引用：events 增量合并产生新数组）
+  useEffect(() => {
+    const el = listRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [rows]);
+  if (rows.length === 0) return null;
+  return (
+    <div className="tool-activity" data-testid="tool-activity" data-author="agent">
+      <div className="tool-activity-head">
+        <span className="tool-activity-dot" aria-hidden="true" />
+        <span>执行中 · 工具活动</span>
+      </div>
+      <div className="tool-activity-list" ref={listRef} data-testid="tool-activity-list">
+        {rows.map((r) => (
+          <div
+            key={r.seq}
+            className="tool-activity-row"
+            data-testid={`tool-row-${r.seq}`}
+            title={r.target ?? r.tool}
+          >
+            <span className="tool-activity-tool">{r.tool}</span>
+            {r.target ? <span className="tool-activity-target">{r.target}</span> : null}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /**
  * 任务对话流（T-45 起进度并入对话；详情页全对话化后为页面主体唯一动线）——
  * 两个对话角色（我=右侧 / Agent=左侧 / 系统注记=居中），一场完整对话：
  * 首条任务消息（我，描述+参考图）→ 实时进度/消息/效果图 → 末条结果消息（Agent，摘要+错误+变更卡）。
  * T-78 紧凑化：相邻同角色气泡合并为对话组（组头只显示一次角色+中文短时间，组内紧贴同宽、
- * 逐条完整时间 hover）；T-79 降噪：Agent 进度 text/tools 合并为执行组（组头一次、叙述作正文
- * 段落、工具气泡与逐条明细隐藏——文件改动见右栏 Changes 卡），note 注记保留居中、结果卡独立；
+ * 逐条完整时间 hover）；T-79 降噪：Agent 进度 text/tools 合并为执行组（组头一次、工具气泡与
+ * 逐条明细隐藏——文件改动见右栏 Changes 卡），note 注记保留居中、结果卡独立；
+ * T-88：执行组叙述改微信式「一段落一气泡」（.exec-text 气泡形态、贴内容宽、组头仍一次）；
+ * 执行期 Agent 最新记录下钉工具活动条（活体信号，终态直接隐藏）。
  * 顶部统计行删除。标题行说明折叠为 ⓘ 悬浮提示；写入框固定在对话底部（终止态移除、撑满卡宽）。
  * 气泡原语复用 MessageBubble / ProgressBubble（与独立区块形态共用渲染）。
  */
@@ -326,6 +372,24 @@ export function TaskConversation({
   );
   /** 相邻同角色条目合并为对话组（T-78/T-79 执行组），note/结果卡独立成块 */
   const blocks = useMemo(() => groupConversationItems(items), [items]);
+  /** 活动条数据（T-88）：事件流展开工具调用明细（工具名 + 目标，保持事件序）；REST 初始 + WS 增量同源 */
+  const toolRows = useMemo(() => {
+    const rows: ToolActivityRow[] = [];
+    for (const g of summarizeProgress(events).groups) {
+      if (g.kind === 'tools') {
+        for (const it of g.items) rows.push({ seq: it.seq, tool: it.tool, target: it.target });
+      }
+    }
+    return rows;
+  }, [events]);
+  /** 活动条挂点（T-88）：最后一个 Agent 对话组块的下标（钉在 Agent 最新记录下）；-1 = 无 Agent 记录 */
+  const activityIdx = useMemo(() => {
+    for (let i = blocks.length - 1; i >= 0; i -= 1) {
+      const b = blocks[i];
+      if ('items' in b && b.author === 'agent') return i;
+    }
+    return -1;
+  }, [blocks]);
 
   /**
    * 单条目渲染：组内（inGroup）气泡一律无头（角色+时间由组头显示一次），气泡 title 悬浮完整时间；
@@ -380,12 +444,13 @@ export function TaskConversation({
       );
     }
     if (it.group.kind === 'text') {
-      // 执行组内叙述段落：无独立头部（角色+时间由组头承担），Markdown 正文直排；
+      // 执行组内叙述段落（T-88 微信式逐段气泡）：气泡底/边框/圆角/配色与 Agent 消息气泡同款
+      // （.msg .msg-agent），贴内容宽；无独立头部（角色+时间由组头承担一次）；
       // 保留 event-<seq> testid（断线补传契约 wsReconnect.tp 按其计数）与悬浮完整时间
       return (
         <div
           key={`event-${it.group.seq}`}
-          className="exec-text"
+          className="msg msg-agent exec-text"
           data-testid={`event-${it.group.seq}`}
           data-author="agent"
           title={Number.isFinite(it.at) ? formatDateTime(new Date(it.at).toISOString()) : undefined}
@@ -463,25 +528,30 @@ export function TaskConversation({
 
       <div className="message-thread" data-testid="message-thread">
         {items.length === 0 ? <p className="empty">暂无消息</p> : null}
-        {blocks.map((block) => {
+        {blocks.map((block, idx) => {
           if ('items' in block) {
             // T-79：纯工具组（无叙述/消息）整组不渲染——组头不留孤儿（改动见右栏 Changes 卡）
             const visible = block.items.filter((it) => !(it.kind === 'progress' && it.group.kind === 'tools'));
-            if (visible.length === 0) return null;
+            // T-88：活动条钉在 Agent 最新记录下（仅最后一个 Agent 组块挂）；终态不渲染；
+            // 组自身不渲染（纯工具组）时活动条单独占位（时序位置仍在 Agent 最新记录处）
+            const bar = idx === activityIdx && !terminal ? <ToolActivityBar key="tool-activity" rows={toolRows} /> : null;
+            if (visible.length === 0) return bar;
             return (
-              <div
-                key={`grp-${itemKey(block.items[0])}`}
-                className={`msg-group group-${block.author}`}
-                data-testid={`msg-group-${itemKey(block.items[0])}`}
-              >
-                <div className="group-head">
-                  <span className="msg-author">
-                    {block.author === 'system' ? '系统' : block.author === 'user' ? '我' : 'Agent'}
-                  </span>
-                  <span className="msg-time">{formatChatTime(isoOfItem(block.items[0], task))}</span>
+              <Fragment key={`grp-${itemKey(block.items[0])}`}>
+                <div
+                  className={`msg-group group-${block.author}`}
+                  data-testid={`msg-group-${itemKey(block.items[0])}`}
+                >
+                  <div className="group-head">
+                    <span className="msg-author">
+                      {block.author === 'system' ? '系统' : block.author === 'user' ? '我' : 'Agent'}
+                    </span>
+                    <span className="msg-time">{formatChatTime(isoOfItem(block.items[0], task))}</span>
+                  </div>
+                  <div className="group-body">{block.items.map((it) => renderItem(it, true))}</div>
                 </div>
-                <div className="group-body">{block.items.map((it) => renderItem(it, true))}</div>
-              </div>
+                {bar}
+              </Fragment>
             );
           }
           return renderItem(block, false);
