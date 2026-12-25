@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { ChatInjectConfirmRequestSchema, ChatMessagePostSchema, CreateChatSessionRequestSchema } from '@taskrelay/shared';
+import { CHAT_SEARCH_Q_MAX, ChatInjectConfirmRequestSchema, ChatMessagePostSchema, CreateChatSessionRequestSchema } from '@taskrelay/shared';
 import { authenticateBearer } from '../auth/middleware.js';
 import { getProject } from '../db/repositories.js';
 import * as chatService from '../services/chat-service.js';
@@ -49,8 +49,10 @@ function parseSessionId(req: { params: { id: string } }, reply: FastifyReply): n
 
 export async function chatRoutes(app: FastifyInstance): Promise<void> {
   /** 会话列表（T-63 会话中心）：属主全部会话（active 优先 + updated_at 倒序，≤100 条），
-   *  可选 project_id / status 过滤（恢复接续入口 = 会话中心按项目浏览 active 会话） */
-  app.get<{ Querystring: { project_id?: string; status?: string } }>('/api/chat/sessions', { preHandler: pre }, (req, reply) => {
+   *  可选 project_id / status 过滤（恢复接续入口 = 会话中心按项目浏览 active 会话）；
+   *  可选 q 关键字检索（T-81）：主题（summary title）∪ 消息正文 LIKE，限本人会话，
+   *  命中行携 match（内容片段/主题标识）；超长 → 400 invalid_request（防全表 LIKE 滥用） */
+  app.get<{ Querystring: { project_id?: string; status?: string; q?: string } }>('/api/chat/sessions', { preHandler: pre }, (req, reply) => {
     let projectId: number | undefined;
     if (req.query.project_id !== undefined) {
       const n = Number(req.query.project_id);
@@ -66,7 +68,13 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
       }
       status = req.query.status;
     }
-    return { sessions: chatService.listChatSessionsForUser(req.server.db, req.user!.id, { projectId, status }) };
+    let q: string | undefined;
+    if (req.query.q !== undefined) {
+      const raw = req.query.q.trim();
+      if (raw.length > CHAT_SEARCH_Q_MAX) return reply.code(400).send({ error: 'invalid_request' });
+      if (raw !== '') q = raw;
+    }
+    return { sessions: chatService.listChatSessionsForUser(req.server.db, req.user!.id, { projectId, status, q }) };
   });
 
   /** 创建聊天会话（绑定项目；活跃会话上限 429 chat_session_cap；

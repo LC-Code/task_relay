@@ -311,6 +311,9 @@ export interface ChatSessionListItem {
   summary: ChatSummary | null;
   preview: string | null;
   message_count: number;
+  /** 搜索命中信息（T-81：仅 q 检索时非 null）——topic=主题命中（snippet null）；
+   *  content=内容命中（snippet=命中片段）；未检索恒 null（旧 hub 缺省容错） */
+  match?: { kind: 'topic' | 'content'; snippet: string | null } | null;
   created_at: string;
   updated_at: string;
 }

@@ -29,6 +29,8 @@ export interface ChatsPageProps {
 
 /** 会话列表轻轮询间隔（状态/预览同步——他端建任务关会话、Agent 回复后预览更新） */
 const LIST_POLL_MS = 10_000;
+/** 搜索防抖毫秒（与选择已有会话弹窗同一手感） */
+const SEARCH_DEBOUNCE_MS = 300;
 
 /**
  * 会话中心（T-63）：按项目浏览全部聊一聊会话。会话三态（T-β 全生命周期）：
@@ -50,6 +52,10 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
   const [sessions, setSessions] = useState<ChatSessionListItem[] | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [error, setError] = useState<string | null>(null);
+  /** 搜索框（T-81）：search=输入原值（受控），searchQ=防抖后实际检索词（300ms）；
+   *  检索词非空时列表请求携 q（主题 ∪ 消息正文，服务端检索），清空恢复原列表 */
+  const [search, setSearch] = useState('');
+  const [searchQ, setSearchQ] = useState('');
   const [selectedId, setSelectedId] = useState<number | null>(null);
   /** 选中会话完整行（面板 props 需要 ChatSession；GET :id 取） */
   const [selected, setSelected] = useState<ChatSession | null>(null);
@@ -65,7 +71,7 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
   );
 
   const load = useCallback(() => {
-    Promise.all([client.listChatSessions(), client.listProjects()])
+    Promise.all([client.listChatSessions(undefined, undefined, searchQ === '' ? undefined : searchQ), client.listProjects()])
       .then(([s, p]) => {
         if (!aliveRef.current) return;
         setSessions(s);
@@ -75,7 +81,13 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
       .catch((err: unknown) => {
         if (aliveRef.current) setError(err instanceof ApiError ? chatErrorText(err.code) : 'load_failed');
       });
-  }, [client]);
+  }, [client, searchQ]);
+
+  // 搜索防抖 300ms（与选择已有会话弹窗同手感）：输入停顿才发起检索；清空立即恢复
+  useEffect(() => {
+    const t = setTimeout(() => setSearchQ(search.trim()), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(t);
+  }, [search]);
 
   useEffect(() => {
     load();
@@ -296,8 +308,26 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
     };
   }, [isMobile, selectedId]);
 
+  /** 搜索命中行（T-81）：检索词非空且服务端返回 match 时渲染——内容命中显「命中：…片段」
+   *  （用户看得见为什么这条被搜出来），主题命中显「主题命中」标识（主题本身已在行内） */
+  const matchLine = (s: ChatSessionListItem): ReactElement | null => {
+    if (searchQ === '' || !s.match) return null;
+    if (s.match.kind === 'content') {
+      return (
+        <span className="chats-item-match" data-testid={`chats-match-${s.id}`}>
+          命中：{s.match.snippet ?? ''}
+        </span>
+      );
+    }
+    return (
+      <span className="chats-item-match hint" data-testid={`chats-match-${s.id}`}>
+        主题命中
+      </span>
+    );
+  };
+
   /** 会话列表项：移动端 = 主题行 + 状态徽章 + 消息数/相对时间（T-69 精简，约 2 行）；
-   *  PC 左列 = 项目名行 + 预览 + 消息数/精确时间（原形态不动） */
+   *  PC 左列 = 项目名行 + 预览 + 消息数/精确时间（原形态不动）；搜索时追加命中片段行 */
   const sessionItems = visible.map((s) => (
     <li key={s.id}>
       <button
@@ -322,6 +352,7 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
               {s.message_count > 0 ? `${s.message_count} 条消息 · ` : ''}
               {formatRelativeTime(s.updated_at)}
             </span>
+            {matchLine(s)}
           </>
         ) : (
           <>
@@ -335,6 +366,7 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
             <span className="chats-item-meta hint">
               {s.message_count} 条消息 · {formatDateTime(s.updated_at)}
             </span>
+            {matchLine(s)}
           </>
         )}
       </button>
@@ -346,6 +378,26 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
       <header className="board-header">
         <h1>会话</h1>
         <span className="chats-header-actions">
+          {/* 关键字搜索（T-81，桌面端）：主题 ∪ 聊天内容检索，作用于当前项目筛选范围；
+              移动端维持现状（出本次范围） */}
+          {!isMobile ? (
+            <span className="chats-search" data-testid="chats-search-box">
+              <Icon name="search" size={14} />
+              <input
+                data-testid="chats-search"
+                aria-label="搜索会话"
+                value={search}
+                placeholder="搜主题或聊天内容…"
+                maxLength={100}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+              {search !== '' ? (
+                <button type="button" className="chats-search-clear" aria-label="清空搜索" data-testid="chats-search-clear" onClick={() => setSearch('')}>
+                  <Icon name="x" size={12} />
+                </button>
+              ) : null}
+            </span>
+          ) : null}
           <button type="button" data-testid="chats-new" disabled={projects.length === 0} onClick={openNewForm}>
             <Icon name="plus" />
             新建会话
@@ -397,7 +449,13 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
       {sessions === null ? (
         <p className="hint">加载中…</p>
       ) : visible.length === 0 && !selected ? (
-        <p className="empty">暂无会话——点「新建会话」输入主题直接开聊，或在新建任务对话框点「聊一聊」</p>
+        searchQ !== '' ? (
+          <p className="empty" data-testid="chats-search-empty">
+            无匹配会话——试试其他关键字（搜索范围为当前项目筛选下的会话主题与聊天内容）
+          </p>
+        ) : (
+          <p className="empty">暂无会话——点「新建会话」输入主题直接开聊，或在新建任务对话框点「聊一聊」</p>
+        )
       ) : isMobile ? (
         selected ? (
           /* 移动端全屏对话（设计稿⑤）：返回头（状态徽章 + 三态动作分派）+ 面板吃满；‹ 返回列表 */

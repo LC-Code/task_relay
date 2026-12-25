@@ -68,6 +68,10 @@ export interface AgentChatPanelProps {
   /** 头部徽章（T-80 接续聊天继承/降级提示）：tone=reuse 绿「将复用源会话」/ new 灰蓝「新建会话」；
    *  title 悬停展开完整原因。缺省不渲染（会话中心等场景无此语义） */
   headerBadge?: { tone: 'reuse' | 'new'; text: string; title?: string };
+  /** 草稿态头部动作（T-81「改用已有会话」入口）：仅草稿态（session=null）渲染于面板头部；
+   *  绑定后父层不再传——与「已发起沟通即锁定」语义一致（绑定会话不可更换）。
+   *  disabled=true（项目未选）时置灰 + disabledTitle 悬停指引 */
+  draftPickAction?: { label: string; onClick: () => void; disabled?: boolean; disabledTitle?: string };
 }
 
 const DEFAULT_POLL_MS = 2000;
@@ -109,6 +113,7 @@ export function AgentChatPanel({
   hasExistingActive = false,
   reviveOnFirstSend = false,
   headerBadge,
+  draftPickAction,
 }: AgentChatPanelProps): ReactElement {
   const api = client ?? getDefaultClient();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -458,6 +463,20 @@ export function AgentChatPanel({
               <span className={`chat-reuse-badge tone-${headerBadge.tone}`} data-testid="chat-header-badge" title={headerBadge.title}>
                 {headerBadge.text}
               </span>
+            ) : null}
+            {/* 草稿态「改用已有会话」入口（T-81）：仅草稿态渲染；绑定后消失（不可更换） */}
+            {draft && draftPickAction ? (
+              <button
+                type="button"
+                className="chat-pick-existing"
+                data-testid="chat-pick-existing"
+                disabled={draftPickAction.disabled === true}
+                title={draftPickAction.disabled === true ? (draftPickAction.disabledTitle ?? '请先选择项目') : '从本项目进行中的沟通会话中选择一个绑定本任务（替代新建会话）'}
+                onClick={draftPickAction.onClick}
+              >
+                <Icon name="search" size={12} />
+                {draftPickAction.label}
+              </button>
             ) : null}
           </div>
           <p className="field-hint">

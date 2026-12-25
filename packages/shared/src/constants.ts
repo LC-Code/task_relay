@@ -146,6 +146,10 @@ export const CHAT_EXPIRE_S = CHAT_TIMEOUT_S + 60;
 export const CHAT_SESSION_PREVIEW_MAX = 80;
 /** 会话列表返回条数上限（按 active 优先 + updated_at 倒序） */
 export const CHAT_SESSION_LIST_LIMIT = 100;
+/** 会话列表关键字检索（T-81）：q 参数最大长度（超长 400 invalid_request，防全表 LIKE 滥用） */
+export const CHAT_SEARCH_Q_MAX = 100;
+/** 内容命中片段长度（命中窗口截断，前端「命中：…」行展示） */
+export const CHAT_SEARCH_SNIPPET_MAX = 80;
 
 /* ---------- 任务进度进伴随会话（T-γ：chat_progress 帧 + task_progress 消息） ---------- */
 

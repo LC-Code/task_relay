@@ -348,11 +348,13 @@ export class ApiClient {
   /* ---------- chat（需求沟通聊天；实时性 = chat.event WS 帧 + 轮询兜底） ---------- */
 
   /** 会话列表（T-63 会话中心）：属主全部会话（active 优先 + updated_at 倒序）；
-   *  过滤 project_id / status=active|converted|closed（T-β 三态：会话中心分栏浏览） */
-  async listChatSessions(projectId?: number, status?: 'active' | 'converted' | 'closed'): Promise<ChatSessionListItem[]> {
+   *  过滤 project_id / status=active|converted|closed（T-β 三态：会话中心分栏浏览）；
+   *  q 可选关键字检索（T-81）：主题 ∪ 消息正文 LIKE（服务端），命中行携 match 片段 */
+  async listChatSessions(projectId?: number, status?: 'active' | 'converted' | 'closed', q?: string): Promise<ChatSessionListItem[]> {
     const query = new URLSearchParams();
     if (projectId !== undefined) query.set('project_id', String(projectId));
     if (status !== undefined) query.set('status', status);
+    if (q !== undefined && q.trim() !== '') query.set('q', q.trim());
     const qs = query.toString();
     const res = await this.request<{ sessions: ChatSessionListItem[] }>('GET', `/api/chat/sessions${qs ? `?${qs}` : ''}`);
     return res.sessions;

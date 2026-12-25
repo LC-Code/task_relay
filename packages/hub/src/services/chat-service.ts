@@ -9,6 +9,7 @@ import {
   CHAT_MESSAGE_CAP,
   CHAT_PROGRESS_MAX_PER_TASK,
   CHAT_SESSION_CAP,
+  CHAT_SEARCH_SNIPPET_MAX,
   CHAT_SESSION_LIST_LIMIT,
   CHAT_SESSION_PREVIEW_MAX,
   CHAT_SUMMARY_TRANSCRIPT_MESSAGES,
@@ -440,17 +441,64 @@ function previewOf(content: string | null): string | null {
   return `${oneLine.slice(0, CHAT_SESSION_PREVIEW_MAX - 1)}…`;
 }
 
+/** LIKE 通配符转义（\ % _）：配对 SQL 端 `ESCAPE '\'`——用户关键字按字面匹配，不吞通配符 */
+function likeEscape(text: string): string {
+  return text.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
+/** 内容命中片段（T-81）：单行化后取命中处窗口（关键词前 ~16 字起、总长 SNIPPET_MAX 截断），
+ *  截去部分省略号收尾；意外不命中（理论不可达，防御）回落 preview 单行化 */
+function matchSnippet(content: string, qLower: string): string {
+  const oneLine = content.replace(/\s+/g, ' ').trim();
+  const idx = oneLine.toLowerCase().indexOf(qLower);
+  if (idx < 0) {
+    const fallback = previewOf(oneLine);
+    return fallback ?? oneLine.slice(0, CHAT_SEARCH_SNIPPET_MAX);
+  }
+  const start = Math.max(0, idx - 16);
+  const end = Math.min(oneLine.length, start + CHAT_SEARCH_SNIPPET_MAX);
+  const body = oneLine.slice(start, end);
+  return `${start > 0 ? '…' : ''}${body}${end < oneLine.length ? '…' : ''}`;
+}
+
+/** 单行会话的搜索命中信息（T-81）：主题（summary title）命中 → topic（片段 null，主题已在
+ *  行内展示）；内容命中（最新一条匹配消息）→ content（片段截取）；两者同时命中 → content
+ *  优先（更具体）；都不命中 → null。LIKE（SQL，NOCASE）与 JS indexOf（toLowerCase）对
+ *  ASCII 大小写不敏感语义一致，中文逐字符相等，两端判定不会漂移 */
+function matchOf(db: Database.Database, sessionId: number, summaryJson: string | null, q: string): ChatSessionListItemDTO['match'] {
+  const qLower = q.toLowerCase();
+  const pattern = `%${likeEscape(q)}%`;
+  const hit = db
+    .prepare(
+      `SELECT content FROM chat_messages
+       WHERE chat_session_id = ? AND kind = 'message' AND content LIKE ? ESCAPE '\\' COLLATE NOCASE
+       ORDER BY id DESC LIMIT 1`,
+    )
+    .get(sessionId, pattern) as { content: string } | undefined;
+  if (hit) return { kind: 'content', snippet: matchSnippet(hit.content, qLower) };
+  let title: string | null = null;
+  if (summaryJson !== null) {
+    const summary = parseSummaryJson(summaryJson);
+    title = summary?.title ?? null;
+  }
+  if (title !== null && title.toLowerCase().includes(qLower)) return { kind: 'topic', snippet: null };
+  return null;
+}
+
 /**
- * 会话列表（属主全部会话；可选按项目/状态过滤）：active 优先 + updated_at 倒序，
+ * 会话列表（属主全部会话；可选按项目/状态过滤/关键字检索）：active 优先 + updated_at 倒序，
  * 上限 CHAT_SESSION_LIST_LIMIT。preview = 最近一条对话消息（kind=message）单行截断；
  * message_count = 对话消息条数（元回合不计）；task = 绑定任务引用（T-β 互链：converted
  * 徽章/接续入口 + active 伴随标识）。
+ * q（T-81 关键字检索）：主题（summary_json $.title）LIKE ∪ 消息正文 EXISTS 子查询，
+ * 限本人会话（user_id 条件在外层 AND，子查询经 chat_session_id 天然限定），量级小无需 FTS；
+ * 命中行携 match（内容片段/主题命中标识），未检索 match 恒 null。
  * （T-α 起 24h 懒回收已移除：空会话不再产生，其防孤儿使命消失；CHAT_SESSION_CAP 兜底）
  */
 export function listChatSessionsForUser(
   db: Database.Database,
   userId: number,
-  opts: { projectId?: number; status?: ChatSessionStatus } = {},
+  opts: { projectId?: number; status?: ChatSessionStatus; q?: string } = {},
 ): ChatSessionListItemDTO[] {
   const conds = ['s.user_id = ?'];
   const params: unknown[] = [userId];
@@ -461,6 +509,15 @@ export function listChatSessionsForUser(
   if (opts.status !== undefined) {
     conds.push('s.status = ?');
     params.push(opts.status);
+  }
+  if (opts.q !== undefined && opts.q !== '') {
+    const pattern = `%${likeEscape(opts.q)}%`;
+    conds.push(
+      `(json_extract(s.summary_json, '$.title') LIKE ? ESCAPE '\\' COLLATE NOCASE
+        OR EXISTS (SELECT 1 FROM chat_messages m
+          WHERE m.chat_session_id = s.id AND m.kind = 'message' AND m.content LIKE ? ESCAPE '\\' COLLATE NOCASE))`,
+    );
+    params.push(pattern, pattern);
   }
   const rows = db
     .prepare(
@@ -475,6 +532,7 @@ export function listChatSessionsForUser(
        LIMIT ${CHAT_SESSION_LIST_LIMIT}`,
     )
     .all(...params) as SessionListRow[];
+  const q = opts.q !== undefined && opts.q !== '' ? opts.q : null;
   return rows.map((r) => ({
     id: r.id,
     project_id: r.project_id,
@@ -485,6 +543,7 @@ export function listChatSessionsForUser(
       : null,
     preview: previewOf(r.preview),
     message_count: r.message_count,
+    match: q !== null ? matchOf(db, r.id, r.summary_json, q) : null,
     created_at: r.created_at,
     updated_at: r.updated_at,
   }));

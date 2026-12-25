@@ -1413,6 +1413,114 @@ input[type='radio'] {
   white-space: nowrap;
 }
 
+/* 草稿态「改用已有会话」入口（T-81，面板头部标题行）：链接式小按钮（弱于主操作） */
+.chat-pick-existing {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: var(--accent);
+  border-color: #38bdf855;
+  background: #38bdf814;
+}
+.chat-pick-existing:hover:not(:disabled) {
+  background: #38bdf826;
+}
+.chat-pick-existing:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* 选择已有会话弹窗（T-81）：搜索行 + 列表 + 空态/命中片段 */
+.session-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.session-picker-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 10px;
+  color: var(--muted);
+}
+.session-picker-search input {
+  border: none;
+  padding: 0;
+  background: transparent;
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--text);
+}
+.session-picker-search input:focus {
+  outline: none;
+  box-shadow: none;
+}
+.session-picker-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 46vh;
+  overflow-y: auto;
+}
+.session-picker-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+}
+.session-picker-item:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+.session-picker-item:disabled {
+  opacity: 0.6;
+}
+.session-picker-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.session-picker-item-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-picker-item-meta {
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 内容命中片段（琥珀色，与「主题命中」灰标识区分视觉语义） */
+.session-picker-match {
+  font-size: 11px;
+  color: #b45309;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-picker-match.hint {
+  color: var(--muted);
+}
+.session-picker-foot {
+  margin: 0;
+  font-size: 11px;
+}
+
 /* 消息区：容器内滚动（面板整体不撑破视口），新消息经 ref 滚到底；
    flex 吃满面板剩余高度（面板高度=视口可用高度，见 .chat-panel），不再设 vh 上限小窗 */
 .chat-messages {
@@ -1923,6 +2031,55 @@ input[type='radio'] {
   font-size: 13px;
   color: var(--accent);
   border-color: #0ea5e966;
+}
+/* 会话中心搜索框（T-81）：与弹窗选择器同款「icon + input + 清空」行 */
+.chats-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 4px 10px;
+  color: var(--muted);
+  background: var(--panel-2);
+  min-width: 220px;
+}
+.chats-search input {
+  border: none;
+  padding: 0;
+  background: transparent;
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--text);
+}
+.chats-search input:focus {
+  outline: none;
+  box-shadow: none;
+}
+.chats-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  padding: 2px;
+  cursor: pointer;
+}
+.chats-search-clear:hover {
+  color: var(--text);
+}
+/* 搜索命中片段行（T-81）：内容命中琥珀色片段 / 主题命中灰标识 */
+.chats-item-match {
+  font-size: 11px;
+  color: #b45309;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chats-item-match.hint {
+  color: var(--muted);
 }
 
 .chats-layout {

@@ -23,6 +23,7 @@ export const ICON_NAMES = [
   'plug',
   'plus',
   'rotate-ccw',
+  'search',
   'send',
   'shield-check',
   'sparkles',

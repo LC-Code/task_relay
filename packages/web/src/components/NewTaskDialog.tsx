@@ -2,11 +2,12 @@ import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent, type 
 import { Icon } from './Icon';
 import { isTerminal, PRIORITIES, type Priority } from '@taskrelay/shared';
 import { ApiClient, ApiError, getDefaultClient } from '../api/client';
-import { chatErrorText, PRIORITY_LABELS } from '../constants';
+import { CHAT_ERROR_LABELS, chatErrorText, PRIORITY_LABELS } from '../constants';
 import type { ChatSession, Project } from '../api/types';
 import { Modal } from './Modal';
 import { Select } from './Select';
 import { AgentChatPanel } from './AgentChatPanel';
+import { SessionPickerModal } from './SessionPickerModal';
 import { detectChatSummarySettlement, type ChatSummarySettled } from './chatSummary';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { navigate } from '../router';
@@ -144,6 +145,8 @@ export function NewTaskDialog({
   const [summaryNote, setSummaryNote] = useState<string | null>(null);
   // 草稿态轻提示：同项目已有 active 会话 → 面板顶部指引去会话中心（null = 未知/不显示）
   const [existingActives, setExistingActives] = useState<number | null>(null);
+  // 选择已有会话弹窗（T-81）：草稿态「改用已有会话」入口打开；选中即绑定（chatSession 回写）
+  const [pickerOpen, setPickerOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const descriptionRef = useRef<HTMLTextAreaElement>(null);
   const imagesRef = useRef<DialogImage[]>([]);
@@ -369,6 +372,17 @@ export function NewTaskDialog({
     }
   };
 
+  /** 选中已有会话（T-81 选择器回调）：绑定进 chatSession——面板以该会话 id 重挂载为绑定态
+   *  （轮询载入历史消息）、项目字段锁定、提交携 chat_session_id 烘入沟通记录；绑定后「改用
+   *  已有会话」入口随草稿态消失（不可更换）。弹窗关闭零副作用（✕/遮罩路径不走本函数） */
+  const handlePickedSession = (s: ChatSession): void => {
+    setChatSession(s);
+    setInheritSession(null);
+    setChatPlan(null);
+    setExistingActives(null);
+    setPickerOpen(false);
+  };
+
   /** 从对话生成：发起总结元回合（面板轮询监测终态后经 handleSummarySettled 回填） */
   const handleSummarize = async (): Promise<void> => {
     if (!panelSession || summarizing || summarizeBlocked) return;
@@ -482,7 +496,10 @@ export function NewTaskDialog({
       });
       onCreated(task.public_id);
     } catch (err) {
-      setServerError(err instanceof ApiError ? err.code : 'create_failed');
+      // 会话绑定类错误（T-81 并发占用/回合冲突等）走 chatErrorText 人话文案；
+      // 其余错误码保持原样（现有错误通道展示）
+      const code = err instanceof ApiError ? err.code : 'create_failed';
+      setServerError(code in CHAT_ERROR_LABELS ? chatErrorText(code) : code);
     } finally {
       setBusy(false);
     }
@@ -517,6 +534,7 @@ export function NewTaskDialog({
   })();
 
   return (
+    <>
     <Modal
       testId={isFollowup ? 'followup-dialog' : 'new-task-dialog'}
       title={isFollowup ? '接续任务' : '新建任务'}
@@ -541,6 +559,19 @@ export function NewTaskDialog({
             hasExistingActive={(existingActives ?? 0) > 0}
             reviveOnFirstSend={inheritRevivable}
             headerBadge={headerBadge}
+            draftPickAction={
+              /* 草稿态「改用已有会话」（T-81）：仅非接续模式提供（接续继承/降级有各自会话语义）；
+                 项目未选置灰（弹窗列表按项目检索）。绑定后 panelSession 非 null → 面板草稿态
+                 消失，入口随之隐藏（不可更换） */
+              !isFollowup
+                ? {
+                    label: '改用已有会话',
+                    onClick: () => setPickerOpen(true),
+                    disabled: projectId === '',
+                    disabledTitle: '请先选择项目（沟通在该项目的仓库内进行）',
+                  }
+                : undefined
+            }
           />
         ) : undefined
       }
@@ -698,5 +729,9 @@ export function NewTaskDialog({
         </div>
       </form>
     </Modal>
+    {pickerOpen && projectId !== '' ? (
+      <SessionPickerModal projectId={Number(projectId)} onPick={handlePickedSession} onClose={() => setPickerOpen(false)} client={api} />
+    ) : null}
+    </>
   );
 }

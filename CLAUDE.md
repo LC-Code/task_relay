@@ -99,7 +99,8 @@ cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web
   互链（「沟通会话」`#/chats/:id`）。
   T-α 草稿态：点「聊一聊」只开草稿面板、首条消息发出才建会话（POST 携 first_message 原子路径；
   24h 懒回收已移除，CHAT_SESSION_CAP=20 兜底）。列表 API
-  `GET /api/chat/sessions?project_id=&status=`（preview/message_count 聚合）。**独立聊天线程**（T-54）：聊天不取 per-workdir 锁、与任务
+  `GET /api/chat/sessions?project_id=&status=[&q=]`（preview/message_count 聚合；q=主题∪消息正文
+  检索，命中行携 match 片段——T-81 会话中心搜索 + 建任务对话框「改用已有会话」弹窗共用）。**独立聊天线程**（T-54）：聊天不取 per-workdir 锁、与任务
   并发，安全兜底 = 只读硬约束 `CHAT_DISALLOWED_TOOLS`（deny 写类/委派类，bypass 下仍生效）。
   **图片收发**：消息带 `image_ids`（≤3 张/条、单张 ≤5MB，uploads 表引用）→ `chat_messages.attachments_json`
   + `chat_assign.images?` 元数据（不内联 base64）；agent 经 `GET /api/agent/uploads/:id` 下载到仓库外

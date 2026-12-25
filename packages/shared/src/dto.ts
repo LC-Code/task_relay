@@ -297,9 +297,12 @@ export type ChatMessageDTO = z.infer<typeof ChatMessageSchema>;
 export type ChatSummaryDTO = z.infer<typeof ChatSummarySchema>;
 
 /**
- * 会话列表项（GET /api/chat/sessions?project_id=&status=）：会话页按项目浏览历史会话。
+ * 会话列表项（GET /api/chat/sessions?project_id=&status=[&q=]）：会话页按项目浏览历史会话。
  * preview = 最近一条对话消息（kind=message）内容单行截断（无消息 → null）；
- * message_count = 对话消息条数（不含 summarize_request/summary 元回合）
+ * message_count = 对话消息条数（不含 summarize_request/summary 元回合）；
+ * match = 搜索命中信息（T-81：仅 q 参数检索时非 null）——topic=主题命中（snippet null，
+ * 主题本身已在行内展示）；content=内容命中（snippet=命中消息片段，命中窗口截断）；
+ * 主题与内容同时命中 → content 优先（更具体）；未检索时恒 null（旧 hub 缺省容错）
  */
 export const ChatSessionListItemSchema = z
   .object({
@@ -311,6 +314,10 @@ export const ChatSessionListItemSchema = z
     task: ChatSessionTaskRefSchema.nullable(),
     preview: z.string().nullable(),
     message_count: z.number().int().nonnegative(),
+    match: z
+      .object({ kind: z.enum(['topic', 'content']), snippet: z.string().nullable() })
+      .nullable()
+      .default(null),
     created_at: z.string(),
     updated_at: z.string(),
   })

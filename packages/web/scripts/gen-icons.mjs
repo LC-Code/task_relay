@@ -38,6 +38,7 @@ const ICONS = [
   'plug',
   'plus',
   'rotate-ccw',
+  'search',
   'send',
   'shield-check',
   'sparkles',
