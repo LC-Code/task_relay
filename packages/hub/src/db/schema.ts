@@ -127,6 +127,12 @@ CREATE TABLE IF NOT EXISTS tasks (
   model_usage_json TEXT,
   diff_snapshot TEXT,
   commits_json TEXT,
+  -- 执行中实时 diff 快照（T-79 乙）：agent 周期上行 task_live_diff 帧的最新态（覆盖式更新，
+  -- 非事件流水）；web 经 WS task.live_diff 帧实时下行、REST 任务行取快照兜底（重连校准同源）；
+  -- 终态（complete/fail/cancel）清空——完整变更以 diff_snapshot 为准。存量库经 PRAGMA 列迁移补列
+  live_diff TEXT,
+  live_diff_truncated INTEGER,
+  live_diff_at TEXT,
   archived_at TEXT,
   starred_at TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),

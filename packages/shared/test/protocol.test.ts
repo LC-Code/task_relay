@@ -14,6 +14,8 @@ import {
   HelloOkSchema,
   HelloSchema,
   IgnoredSchema,
+  LIVE_DIFF_MAX_BYTES,
+  LIVE_DIFF_MIN_INTERVAL_MS,
   MessagePostSchema,
   PingSchema,
   ReconcileRejectSchema,
@@ -111,11 +113,23 @@ describe('Agent 上行帧', () => {
       flush_done: { type: 'flush_done', flushed_events: 0 },
       reconcile: { type: 'reconcile', running_tasks: [], completed_pending: [] },
       chat_progress: { type: 'chat_progress', chat_id: 3, task_id: 'T-1', content: '探索完成：已定位文件' },
+      task_live_diff: { type: 'task_live_diff', task_id: 'T-1', diff: 'diff --git a/x b/x\n+1', truncated: false },
     };
     for (const [t, payload] of Object.entries(minimal)) {
       expect(AGENT_UP_FRAME.safeParse(payload).success, t).toBe(true);
     }
     expect(AGENT_UP_FRAME.safeParse({ type: 'not_a_frame' }).success).toBe(false);
+  });
+
+  it('TaskLiveDiff（T-79 乙上行帧）：diff 封顶 LIVE_DIFF_MAX_BYTES、truncated 必填、多余键拒绝', () => {
+    const base = { type: 'task_live_diff', task_id: 'T-1', diff: 'diff --git a/a.ts b/a.ts\n+line', truncated: false };
+    expect(AGENT_UP_FRAME.safeParse(base).success).toBe(true);
+    expect(AGENT_UP_FRAME.safeParse({ ...base, truncated: true }).success).toBe(true);
+    // 内容超单帧封顶 → 拒绝（agent 侧字节截断后发送）
+    expect(AGENT_UP_FRAME.safeParse({ ...base, diff: 'x'.repeat(LIVE_DIFF_MAX_BYTES + 1) }).success).toBe(false);
+    expect(AGENT_UP_FRAME.safeParse({ ...base, truncated: 'yes' }).success).toBe(false);
+    expect(AGENT_UP_FRAME.safeParse({ ...base, junk: 1 }).success).toBe(false);
+    expect(AGENT_UP_FRAME.safeParse({ type: 'task_live_diff', task_id: 'T-1', diff: 'x' }).success).toBe(false);
   });
 });
 
@@ -150,12 +164,27 @@ describe('Agent 下行帧', () => {
 });
 
 describe('用户推送判别联合', () => {
-  it('8 个事件名各可解析；未知类型拒绝', () => {
+  it('9 个事件名各可解析；未知类型拒绝', () => {
     expect(USER_PUSH.safeParse({ type: 'task.status', task_id: 'T-1', status: 'running' }).success).toBe(true);
     expect(USER_PUSH.safeParse({ type: 'task.event', task_id: 'T-1', seq: 3, event_type: 'text', payload: { text: 'x' } }).success).toBe(true);
     expect(USER_PUSH.safeParse({ type: 'agent.status', agent_id: 'a1', status: 'offline', last_seen_at: null }).success).toBe(true);
     expect(USER_PUSH.safeParse({ type: 'task.bogus' }).success).toBe(false);
     expect(USER_PUSH.safeParse({ type: 'task.status', task_id: 'T-1', status: 'bogus' }).success).toBe(false);
+  });
+
+  it('task.live_diff（T-79 乙下行帧）：最新态快照载荷、封顶与 updated_at、多余键拒绝', () => {
+    const base = { type: 'task.live_diff', task_id: 'T-1', diff: 'diff --git a/a.ts b/a.ts\n+line', truncated: false, updated_at: '2026-12-25T08:00:00.000Z' };
+    expect(USER_PUSH.safeParse(base).success).toBe(true);
+    expect(USER_PUSH.safeParse({ ...base, truncated: true }).success).toBe(true);
+    expect(USER_PUSH.safeParse({ ...base, diff: 'x'.repeat(LIVE_DIFF_MAX_BYTES + 1) }).success).toBe(false);
+    expect(USER_PUSH.safeParse({ ...base, updated_at: '' }).success).toBe(false);
+    expect(USER_PUSH.safeParse({ ...base, junk: 1 }).success).toBe(false);
+    expect(USER_PUSH.safeParse({ type: 'task.live_diff', task_id: 'T-1', diff: '', truncated: false }).success).toBe(false);
+  });
+
+  it('LIVE_DIFF 常量（T-79 乙）：封顶 64KB、节流下限 ≥10s（shared 单一事实源）', () => {
+    expect(LIVE_DIFF_MAX_BYTES).toBe(64 * 1024);
+    expect(LIVE_DIFF_MIN_INTERVAL_MS).toBeGreaterThanOrEqual(10_000);
   });
 
   it('chat.event：落库消息行载荷可解析；缺消息/非法 role/多余键拒绝（P1 第 8 帧）', () => {

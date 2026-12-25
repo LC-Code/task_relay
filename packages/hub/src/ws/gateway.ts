@@ -524,6 +524,31 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
         wsHub.pushUser(row.user_id, { type: 'task.status', task_id: taskId, status: 'waiting_confirm' });
         return;
       }
+      /* ---------- 执行中实时 diff（T-79 乙）：task_live_diff 帧最新态 → 覆盖式存 tasks.live_diff
+         *  → USER_PUSH task.live_diff 下行属主 web（右栏 Changes 卡 PR 式实时 diff）。
+         *  归属校验同 event_batch（ownsTask）；终态守卫在服务层（迟到帧拒绝，不半态） ---------- */
+      case 'task_live_diff': {
+        const taskId = String(frame.task_id);
+        const row = taskRef(taskId);
+        if (!row || !ownsTask(row, agentId, agent.user_id)) {
+          send(conn, { type: 'reconcile_reject', task_id: taskId, reason: 'ownership_mismatch' });
+          return;
+        }
+        const res = taskService.handleLiveDiff(db, taskId, String(frame.diff), frame.truncated === true);
+        if (!res.ok) {
+          // terminal_state=迟到帧正常降级（终态已清快照，diff_snapshot 权威）；其余拒绝仅日志
+          if (res.code !== 'terminal_state') app.log.warn({ frame }, 'task_live_diff rejected');
+          return;
+        }
+        wsHub.pushUser(row.user_id, {
+          type: 'task.live_diff',
+          task_id: taskId,
+          diff: String(frame.diff),
+          truncated: frame.truncated === true,
+          updated_at: new Date().toISOString(),
+        });
+        return;
+      }
       case 'agent_ready':
       case 'flush_done':
         dispatchForAgent(agentId);

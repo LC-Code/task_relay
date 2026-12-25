@@ -62,14 +62,16 @@ export const CLOSE_CODE_SEMANTICS: Readonly<Record<number, string>> = {
   [CLOSE_CODES.RATE_LIMITED]: '限速',
 };
 
-/** 用户 WS 推送事件名（统一 8 个：P1 起新增 chat.event——聊天消息实时下行，
- *  REST 轮询降级为断线重连兜底；协议基线修订经需求方批准） */
+/** 用户 WS 推送事件名（统一 9 个：P1 起新增 chat.event——聊天消息实时下行；
+ *  T-79 乙新增 task.live_diff——执行中实时 diff 快照下行，均经需求方批准；
+ *  REST 轮询/任务行快照降级为断线重连兜底） */
 export const USER_PUSH_EVENTS = [
   'task.created',
   'task.status',
   'task.message',
   'task.event',
   'task.artifact',
+  'task.live_diff',
   'agent.status',
   'schedule.fired',
   'chat.event',
@@ -259,6 +261,14 @@ export const TITLE_MAX = 500;
 export const TEXT_MAX = 65_536;
 export const DIFF_MAX = 1 * 1024 * 1024;
 export const OPTION_MAX_LEN = 300;
+
+/* ---------- 执行中实时 diff（T-79 乙：task_live_diff 帧 + tasks.live_diff 列） ---------- */
+
+/** 实时 diff 单帧内容封顶（字节）：超出截断 + truncated=true 标注（完整变更以终态 diff_snapshot 为准） */
+export const LIVE_DIFF_MAX_BYTES = 64 * 1024;
+/** 实时 diff 最小发送间隔（毫秒，节流下限）：agent 周期快照间隔 ≥ 该值，且内容有变化才发——
+ *  语义为「最新态」非事件流水，Hub 只存最新快照（tasks.live_diff 列覆盖式更新） */
+export const LIVE_DIFF_MIN_INTERVAL_MS = 10_000;
 export const SPLITS_MAX = 8;
 export const OPTIONS_MIN = 2;
 export const OPTIONS_MAX = 8;

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { resolveOutcome, parseMarkers } from '@taskrelay/shared';
-import { runTask, inferArtifactKind, type RunnerDeps, type SentFrame } from '../src/runner.js';
+import { runTask, inferArtifactKind, truncateUtf8, type RunnerDeps, type SentFrame } from '../src/runner.js';
 import { TaskInjectBridge, type SteerWiring } from '../src/inject-bridge.js';
 
 /** 假 SDK 消息流 */
@@ -537,5 +537,97 @@ describe('runTask 注入接线（T-δ：injector → steer → 回合边界）',
     expect((ctx.seenOptions[0] as { steer?: unknown }).steer).toBeUndefined();
     expect(ctx.writes).toEqual([]); // 桥未接线 → offer 无写入（假执行器里 offer 已跑但桥独立实例）
     expect(deps.sent.find((f) => f.type === 'complete')).toBeTruthy();
+  });
+});
+
+describe('runTask 实时 diff 循环（T-79 乙 task_live_diff）', () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  /** 假执行器：run 存活 aliveMs 后才出 result——留给 live diff 循环 tick 窗口 */
+  function longQuery(aliveMs = 120): RunnerDeps['query'] {
+    return (async function* () {
+      yield { type: 'system', subtype: 'init', session_id: 'sid-1' };
+      await sleep(aliveMs);
+      yield { type: 'assistant', message: { content: [{ type: 'text', text: 'working' }] } };
+      yield { type: 'result', subtype: 'success', session_id: 'sid-1', num_turns: 2 };
+    }) as unknown as RunnerDeps['query'];
+  }
+
+  function liveDeps(overrides: Partial<RunnerDeps> & { snapshots?: Array<string | null> } = {}) {
+    let call = 0;
+    const snapshots = overrides.snapshots ?? ['diff v1', 'diff v1', 'diff v2', 'diff v3'];
+    return makeDeps({
+      query: longQuery(),
+      captureBaseline: vi.fn(async () => 'baselinetree'),
+      captureLiveDiff: vi.fn(async () => snapshots[Math.min(call++, snapshots.length - 1)] ?? null),
+      liveDiffIntervalMs: 10,
+      ...overrides,
+    }) as RunnerDeps & { sent: SentFrame[]; captureLiveDiff: ReturnType<typeof vi.fn> };
+  }
+
+  const sentLiveDiffs = (deps: { sent: SentFrame[] }) =>
+    deps.sent.filter((f) => f.type === 'task_live_diff') as Array<{ type: string; task_id: string; diff: string; truncated: boolean }>;
+
+  it('基线就绪后周期快照：内容变化才发帧；无变化不重发', async () => {
+    const deps = liveDeps();
+    await runTask(conn(deps), assign, deps);
+    // run 已结束（complete），循环停；期间 10ms 间隔应已发出 v1/v2/v3 三帧（v1 重复跳过）
+    const frames = sentLiveDiffs(deps);
+    expect(frames.map((f) => f.diff)).toEqual(['diff v1', 'diff v2', 'diff v3']);
+    expect(frames.every((f) => f.task_id === 'T-1' && f.truncated === false)).toBe(true);
+  });
+
+  it('单帧封顶：超 LIVE_DIFF_MAX_BYTES 截断 + truncated 标注（UTF-8 字节安全）', async () => {
+    const big = 'x'.repeat(70 * 1024); // 70KB > 64KB 封顶
+    const deps = liveDeps({ snapshots: [big] });
+    await runTask(conn(deps), assign, deps);
+    const frames = sentLiveDiffs(deps);
+    expect(frames).toHaveLength(1);
+    expect(frames[0].truncated).toBe(true);
+    expect(frames[0].diff.length).toBe(64 * 1024);
+    expect(deps.captureLiveDiff).toHaveBeenCalledWith(assign.workdir, 'baselinetree');
+  });
+
+  it('无基线（captureBaseline 缺失 → null）→ captureLiveDiff 不被调用（零 live diff 行为）', async () => {
+    const deps = liveDeps({ captureBaseline: undefined });
+    await runTask(conn(deps), assign, deps);
+    expect(deps.captureLiveDiff).not.toHaveBeenCalled();
+    expect(sentLiveDiffs(deps)).toHaveLength(0);
+  });
+
+  it('captureLiveDiff 缺省 → 不发帧不排程；快照抛错静默跳过不致 run 失败', async () => {
+    const depsNoFn = makeDeps({ query: longQuery(), captureBaseline: vi.fn(async () => 'tree'), liveDiffIntervalMs: 10 });
+    await runTask(conn(depsNoFn), assign, depsNoFn);
+    expect(depsNoFn.sent.some((f) => f.type === 'task_live_diff')).toBe(false);
+    expect(depsNoFn.sent.find((f) => f.type === 'complete')).toBeTruthy();
+
+    const depsThrow = liveDeps({ captureLiveDiff: vi.fn(async () => { throw new Error('git boom'); }) });
+    await runTask(conn(depsThrow), assign, depsThrow);
+    expect(depsThrow.sent.find((f) => f.type === 'complete')).toBeTruthy();
+    expect(sentLiveDiffs(depsThrow)).toHaveLength(0);
+  });
+
+  it('run 结束后循环停止：complete 后不再发新帧', async () => {
+    let call = 0;
+    const deps = liveDeps({
+      // 快照持续变化，但 complete 后（captureChanges 同步点）不再有新帧
+      captureLiveDiff: vi.fn(async () => `diff ${call++}`),
+    });
+    await runTask(conn(deps), assign, deps);
+    const completeIdx = deps.sent.findIndex((f) => f.type === 'complete');
+    const afterComplete = sentLiveDiffs(deps).filter((f) => deps.sent.indexOf(f) > completeIdx);
+    await sleep(60); // 若循环未停，60ms 内会有新 tick 发帧
+    expect(sentLiveDiffs(deps).filter((f) => deps.sent.indexOf(f) > completeIdx)).toEqual(afterComplete);
+  });
+
+  it('truncateUtf8：字节预算内完整保留，多字节字符不切半', () => {
+    const ascii = 'a'.repeat(100);
+    expect(truncateUtf8(ascii, 50)).toHaveLength(50);
+    const cjk = '中'.repeat(100); // 每字 3 字节
+    const cut = truncateUtf8(cjk, 100); // 33 字 + 1 字节余量 → 回退到 33 字
+    expect(Buffer.byteLength(cut, 'utf8')).toBeLessThanOrEqual(100);
+    expect(cut).toBe('中'.repeat(33));
+    expect(truncateUtf8('abc', 0)).toBe('');
+    expect(truncateUtf8('短', 10)).toBe('短');
   });
 });

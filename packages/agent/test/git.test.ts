@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readdirSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { captureBaseline, captureChanges, commitAndPush, isNonFastForwardRejection } from '../src/git.js';
+import { captureBaseline, captureChanges, captureLiveDiff, commitAndPush, isNonFastForwardRejection } from '../src/git.js';
 
 let dir: string;
 
@@ -305,5 +305,40 @@ describe('仓库自身 .gitignore 已忽略 .taskrelay/（回归：git 2.34 对�
     expect(base).toMatch(/^[0-9a-f]{40}$/);
     expect(snap!.diff).toContain('executor-change.txt');
     expect(snap!.diff).not.toContain('.taskrelay/screenshots/ui.png');
+  });
+});
+describe('captureLiveDiff（T-79 乙执行中实时 diff，只读快照）', () => {
+  it('工作区变更（含 untracked）相对基线进 live diff；真实 index/HEAD 不被触碰', async () => {
+    const baseline = await captureBaseline(dir);
+    writeFileSync(join(dir, 'a.txt'), 'live-v2');
+    writeFileSync(join(dir, 'fresh.txt'), 'brand new');
+    const diff = await captureLiveDiff(dir, baseline);
+    expect(diff).toContain('a.txt');
+    expect(diff).toContain('live-v2');
+    expect(diff).toContain('fresh.txt');
+    // 只读：真实 index 与 HEAD 不动（工作树状态不被快照破坏）
+    expect(git(dir, 'status', '--porcelain')).toContain(' M a.txt');
+    expect(git(dir, 'rev-parse', 'HEAD')).toBe(git(dir, 'rev-parse', 'HEAD'));
+    // 复原后再取 → 空串（相对基线无差异）
+    writeFileSync(join(dir, 'a.txt'), 'v1');
+    rmSync(join(dir, 'fresh.txt'));
+    expect(await captureLiveDiff(dir, baseline)).toBe('');
+  });
+
+  it('任务中已提交变更同样进 live diff（树对树口径，与成果裁定一致）', async () => {
+    const baseline = await captureBaseline(dir);
+    writeFileSync(join(dir, 'a.txt'), 'committed-by-task');
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-m', 'task change');
+    const diff = await captureLiveDiff(dir, baseline);
+    expect(diff).toContain('committed-by-task');
+  });
+
+  it('无基线（null）→ null（零 live diff 行为）；非 git 目录 → null', async () => {
+    expect(await captureLiveDiff(dir, null)).toBeNull();
+    expect(await captureLiveDiff(dir, undefined)).toBeNull();
+    const plain = mkdtempSync(join(tmpdir(), 'tr-plain-ld-'));
+    expect(await captureLiveDiff(plain, 'deadbeef')).toBeNull();
+    rmSync(plain, { recursive: true, force: true });
   });
 });

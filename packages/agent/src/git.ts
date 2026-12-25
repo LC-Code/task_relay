@@ -165,6 +165,24 @@ export async function captureChanges(workdir: string, baselineTree?: string | nu
   return { diff, commits: [] };
 }
 
+/**
+ * 执行中实时 diff 快照（T-79 乙，只读）：当前工作区树 → 与执行前基线树的 unified diff。
+ * 复用临时索引快照机制（GIT_INDEX_FILE 独立路径，不触碰真实 index/HEAD/工作树——执行器
+ * 并发安全：仅向 .git/objects 追加不可变对象）；含 untracked 新文件（add -A 语义，与
+ * captureChanges 成果裁定同口径）。无基线/快照失败 → null（调用方零 live diff 行为）。
+ */
+export async function captureLiveDiff(workdir: string, baselineTree: string | null | undefined): Promise<string | null> {
+  if (!baselineTree) return null;
+  try {
+    await git(workdir, ['rev-parse', '--git-dir']);
+  } catch {
+    return null; // 非 git 目录
+  }
+  const finalTree = await worktreeTree(workdir);
+  if (!finalTree) return '';
+  return gitSafe(workdir, ['diff', baselineTree, finalTree]);
+}
+
 /** 执行后提交并推送（best-effort；冲突/权限拒绝停止并留痕由调用方记录线程） */
 export async function commitAndPush(workdir: string, message: string): Promise<{ ok: boolean; reason?: string; sha?: string }> {
   try {

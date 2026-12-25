@@ -10,6 +10,7 @@ import {
   FAIL_REASONS,
   IGNORED_REASONS,
   LIMITS,
+  LIVE_DIFF_MAX_BYTES,
   PRIORITIES,
   PUBLIC_ID_RE,
   TASK_INJECT_ACK_STATES,
@@ -213,6 +214,21 @@ export const TaskInjectAckSchema = z
   })
   .strict();
 
+/* ---------- 执行中实时 diff（T-79 乙：Agent 周期只读快照上行 → Hub 存最新 → web 下行） ---------- */
+
+/** Agent→Hub：执行中实时 diff 快照。基于执行前基线树的只读 git diff（临时索引机制，不触碰
+ *  真实 index/工作树）；agent 侧节流（≥ LIVE_DIFF_MIN_INTERVAL_MS）且内容有变化才发；
+ *  diff 超 LIVE_DIFF_MAX_BYTES 截断 + truncated=true。语义为「最新态」非事件流水：
+ *  Hub 覆盖式存 tasks.live_diff 并推 USER_PUSH task.live_diff 给属主（非终态守卫）。 */
+export const TaskLiveDiffSchema = z
+  .object({
+    type: z.literal('task_live_diff'),
+    task_id: PublicId,
+    diff: z.string().max(LIVE_DIFF_MAX_BYTES),
+    truncated: z.boolean(),
+  })
+  .strict();
+
 /* ---------- 升级通道帧（docs/agent-upgrade.md §6；hub 基线 = 自己下发 tarball 的 VERSION） ---------- */
 
 /** Agent→Hub：升级受理（开始 drain；§10 门禁：停领新活/聊天 busy/等待在跑工作退出） */
@@ -260,6 +276,7 @@ export const AGENT_UP_FRAME = z.discriminatedUnion('type', [
   ChatFailSchema,
   ChatProgressSchema,
   TaskInjectAckSchema,
+  TaskLiveDiffSchema,
   UpgradeAcceptedSchema,
   UpgradeDeferredSchema,
   UpgradeDoneSchema,
@@ -403,6 +420,9 @@ export const USER_PUSH = z.discriminatedUnion('type', [
   z.object({ type: z.literal('task.message'), task_id: PublicId, message: MessageSummary }).strict(),
   z.object({ type: z.literal('task.event'), task_id: PublicId, seq: z.number().int().min(0), event_type: EventTypeEnum, payload: z.record(z.string(), z.unknown()) }).strict(),
   z.object({ type: z.literal('task.artifact'), task_id: PublicId, artifact: ArtifactSummary }).strict(),
+  /** 执行中实时 diff 下行（T-79 乙第 9 帧）：载荷=Hub 存储的最新快照（「最新态」覆盖式更新，
+   *  非事件流水）；断线重连走 REST 任务行（tasks.live_diff 列）取最新快照兜底；仅 Hub→Web */
+  z.object({ type: z.literal('task.live_diff'), task_id: PublicId, diff: z.string().max(LIVE_DIFF_MAX_BYTES), truncated: z.boolean(), updated_at: z.string().min(1).max(40) }).strict(),
   z.object({ type: z.literal('agent.status'), agent_id: z.string().min(1).max(64), status: z.enum(['online', 'offline']), last_seen_at: z.string().nullable() }).strict(),
   z.object({ type: z.literal('schedule.fired'), schedule_id: z.number().int(), task_id: PublicId }).strict(),
   /** 聊天消息实时下行（P1 第 8 帧）：reply/failed/summary 均以落库消息行为载荷；仅 Hub→Web */

@@ -375,6 +375,22 @@ export function handleStarted(db: Database.Database, publicId: string, sessionId
   return { ok: true, progress };
 }
 
+/** 执行中实时 diff 快照（T-79 乙）：task_live_diff 帧最新态 → tasks.live_diff 列覆盖式更新。
+ *  语义为「最新态」非事件流水：不落 task_events、无 seq；迟到/竞态安全（last-writer-wins）。
+ *  终态守卫：终态后 diff_snapshot 权威，拒绝迟到帧（agent 终态帧后已停发）。 */
+export function handleLiveDiff(db: Database.Database, publicId: string, diff: string, truncated: boolean): ServiceResult {
+  const task = byPublicId(db, publicId);
+  if (!task) return { ok: false, code: 'not_found' };
+  if (isTerminal(task.status as TaskStatus)) return { ok: false, code: 'terminal_state' };
+  db.prepare('UPDATE tasks SET live_diff = ?, live_diff_truncated = ?, live_diff_at = ? WHERE id = ?').run(
+    diff,
+    truncated ? 1 : 0,
+    new Date().toISOString(),
+    task.id,
+  );
+  return { ok: true };
+}
+
 /** complete：running/waiting_confirm→done（waiting_confirm 收 complete=问题作废）；终止态守卫。
  *  T-γ 收尾时序：完成进度消息（附 result_summary 摘要）先落库——会话仍 active——
  *  随后才转 converted（保证收尾摘要在归档会话内可见，重进会话可读）。
@@ -390,8 +406,11 @@ export function handleComplete(
     return { ok: false, code: 'terminal_state' };
   }
   updateTaskStatus(db, task.id, task.user_id, [task.status], 'done');
+  // T-79 乙：终态落 diff_snapshot 权威成果，清 live_diff 执行中快照（web 收进结果卡「变更与提交」）
   db.prepare(
-    'UPDATE tasks SET result_summary = ?, cost_usd = ?, model_usage_json = ?, num_turns = ?, diff_snapshot = ?, commits_json = ? WHERE id = ?',
+    `UPDATE tasks SET result_summary = ?, cost_usd = ?, model_usage_json = ?, num_turns = ?,
+       diff_snapshot = ?, commits_json = ?, live_diff = NULL, live_diff_truncated = NULL, live_diff_at = NULL
+     WHERE id = ?`,
   ).run(
     payload.result,
     payload.cost_usd ?? null,
@@ -423,7 +442,8 @@ export function handleFail(db: Database.Database, publicId: string, reason: stri
   }
   updateTaskStatus(db, task.id, task.user_id, [task.status], 'failed');
   const failText = detail ? `${reason}: ${detail}` : reason;
-  db.prepare('UPDATE tasks SET error = ? WHERE id = ?').run(failText, task.id);
+  // T-79 乙：终态清 live_diff 执行中快照（同 handleComplete）
+  db.prepare('UPDATE tasks SET error = ?, live_diff = NULL, live_diff_truncated = NULL, live_diff_at = NULL WHERE id = ?').run(failText, task.id);
   // T-γ 固定事件（failed）：先落库、后转 converted
   const progress = recordTaskProgress(db, task, 'failed', `任务失败：${failText.slice(0, PROGRESS_SUMMARY_MAX)}`);
   // T-δ 终态取消 pending 注入
@@ -453,6 +473,8 @@ export function cancelTask(
   if (!task) return { ok: false, code: 'not_found' };
   if (!canCancel(task.status as TaskStatus)) return { ok: false, code: 'not_cancellable' };
   updateTaskStatus(db, task.id, task.user_id, [task.status], 'cancelled');
+  // T-79 乙：终态清 live_diff 执行中快照（取消后重跑由 requeue 重置，双保险）
+  db.prepare('UPDATE tasks SET live_diff = NULL, live_diff_truncated = NULL, live_diff_at = NULL WHERE id = ?').run(task.id);
   // 会话软解绑回 active（T-β；正常伴随期会话本就 active——防御性收尾 converted 态）
   reactivateChatSession(db, task.chat_session_id);
   // T-γ 固定事件（cancelled，hub 侧——取消终态由 hub 先置、runner 帧无法回传；
@@ -514,11 +536,12 @@ export function requeueTask(db: Database.Database, publicId: string, userId: num
   }
   updateTaskStatus(db, task.id, task.user_id, [task.status], 'pending');
   db.prepare('UPDATE tasks SET agent_id = NULL WHERE id = ?').run(task.id);
-  // 重跑前重置执行结果列：旧一轮的产物/成本/会话记录全部清空，新一轮执行重新回写
+  // 重跑前重置执行结果列：旧一轮的产物/成本/会话记录全部清空，新一轮执行重新回写（含 T-79 live diff 快照）
   db.prepare(
     `UPDATE tasks SET result_summary = NULL, error = NULL, cost_usd = NULL, num_turns = NULL,
        model_usage_json = NULL, diff_snapshot = NULL, commits_json = NULL, session_id = NULL,
-       started_at = NULL, finished_at = NULL WHERE id = ?`,
+       started_at = NULL, finished_at = NULL, live_diff = NULL, live_diff_truncated = NULL,
+       live_diff_at = NULL WHERE id = ?`,
   ).run(task.id);
   return { ok: true };
 }

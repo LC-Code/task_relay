@@ -30,11 +30,15 @@ export function openDatabase(path: string): HubDb {
   }
   // 存量 tasks 表列迁移（新库由 SCHEMA_SQL DDL 直含）：
   // chat_session_id=需求沟通聊天（建任务烘入沟通上下文；无 FK 同 schedule_id 先例）；
-  // requeue_attempts=assigned 僵尸自动回队计数（bugreport-assigned-zombie-stuck §6.2）
+  // requeue_attempts=assigned 僵尸自动回队计数（bugreport-assigned-zombie-stuck §6.2）；
+  // live_diff 三列=执行中实时 diff 快照（T-79 乙，agent task_live_diff 帧最新态；终态清空）
   const taskCols = db.prepare('PRAGMA table_info(tasks)').all() as Array<{ name: string }>;
   const taskAdds: Array<[string, string]> = [
     ['chat_session_id', 'chat_session_id INTEGER'],
     ['requeue_attempts', 'requeue_attempts INTEGER NOT NULL DEFAULT 0'],
+    ['live_diff', 'live_diff TEXT'],
+    ['live_diff_truncated', 'live_diff_truncated INTEGER'],
+    ['live_diff_at', 'live_diff_at TEXT'],
   ];
   for (const [name, ddl] of taskAdds) {
     if (!taskCols.some((c) => c.name === name)) db.prepare(`ALTER TABLE tasks ADD COLUMN ${ddl}`).run();

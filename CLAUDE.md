@@ -59,6 +59,10 @@ cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web
 - `tasks.followup_of / parent_source` 存**内部 id**（public_id `T-<n>` 只用于 API 边界与展示）。
 - 执行结果列都在 tasks 表：`result_summary/error/cost_usd/num_turns/model_usage_json/diff_snapshot/commits_json/
   session_id/started_at/finished_at`；Hub 级执行记录 = 按项目聚合这些列（不另建表）。
+- **执行中实时 diff（T-79 乙）**：tasks.`live_diff/live_diff_truncated/live_diff_at` 三列=agent
+  `task_live_diff` 帧最新态（≥10s 节流+内容变化才发、64KB 字节截断）；下行 USER_PUSH 第 9 帧
+  `task.live_diff`，断线重连走任务行 REST 兜底；终态清列（diff_snapshot 权威）；机制详见
+  `docs/client-connection.md` §1.10。
 - 迁移方式：`openDatabase` 每次启动全量幂等 DDL（IF NOT EXISTS）+ PRAGMA 列迁移（agents/tasks 表）。
 - **需求沟通聊天**（建任务「聊一聊」侧栏 + **会话中心页 T-63**）：`chat_sessions/chat_messages` 表
   + Agent 帧 `chat_assign/chat_reply/chat_fail`（纯对话通道：无标记行/产物/git）+ 用户推送第 8 帧

@@ -85,6 +85,10 @@ export interface TaskRow {
   model_usage_json: string | null;
   diff_snapshot: string | null;
   commits_json: string | null;
+  /** 执行中实时 diff 快照（T-79 乙）：agent task_live_diff 帧最新态；终态清空（以 diff_snapshot 为准） */
+  live_diff: string | null;
+  live_diff_truncated: number | null;
+  live_diff_at: string | null;
   archived_at: string | null;
   starred_at: string | null;
   created_at: string;

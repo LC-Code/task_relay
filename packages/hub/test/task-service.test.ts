@@ -22,6 +22,7 @@ import {
   dispatchNext,
   handleComplete,
   handleFail,
+  handleLiveDiff,
   handleStarted,
   listEventsAfter,
   requeueTask,
@@ -307,5 +308,63 @@ describe('buildAssignPrompt（T-8：探索纪律 + Hub 级执行记录）', () =
     const prompt = buildAssignPrompt(db, fresh);
     expect(prompt).not.toContain('【项目近期执行记录'); // 纪律块含「项目近期执行记录」字样交叉引用，断言块头
     expect(prompt).toContain('探索纪律'); // 纪律块无条件追加
+  });
+});
+describe('handleLiveDiff（T-79 乙执行中实时 diff）', () => {
+  let stackN = 0;
+  const runningTask = () => {
+    stackN += 1;
+    const s = (() => {
+      const u = createUser(db, { email: `ld${stackN}@b.co`, password_hash: 'h', name: 'u', role: 'user', status: 'active' });
+      const p = createProject(db, { user_id: u.id, name: 'proj', repo_path: '/home/u/proj', base_branch: 'main' });
+      const agent = createAgent(db, {
+        user_id: u.id, project_id: p.id, name: `a-ld${stackN}`, token_hash: `h-ld${stackN}`, key_mask: 'm',
+        allowed_workdirs: ['/home/u'], max_concurrency: 1,
+      });
+      return { u, p, agent };
+    })();
+    const t = mk(s.u.id, s.p.id);
+    db.prepare('UPDATE tasks SET agent_id = ? WHERE id = ?').run(s.agent.id, t.id);
+    updateTaskStatus(db, t.id, s.u.id, ['pending'], 'assigned');
+    updateTaskStatus(db, t.id, s.u.id, ['assigned'], 'running');
+    return { ...s, t };
+  };
+  const liveRow = (taskId: number) =>
+    db.prepare('SELECT live_diff, live_diff_truncated, live_diff_at FROM tasks WHERE id = ?').get(taskId) as Record<string, unknown>;
+
+  it('运行中任务：覆盖式存 tasks.live_diff 三列；再上行覆盖（最新态非事件流水）', () => {
+    const { t } = runningTask();
+    expect(handleLiveDiff(db, t.public_id, 'diff v1', false)).toEqual({ ok: true });
+    let row = liveRow(t.id);
+    expect(row.live_diff).toBe('diff v1');
+    expect(row.live_diff_truncated).toBe(0);
+    expect(typeof row.live_diff_at).toBe('string');
+    expect(handleLiveDiff(db, t.public_id, 'diff v2', true)).toEqual({ ok: true });
+    row = liveRow(t.id);
+    expect(row.live_diff).toBe('diff v2');
+    expect(row.live_diff_truncated).toBe(1);
+  });
+
+  it('终态守卫：done/failed/cancelled 后拒绝（terminal_state）；非存在任务 not_found', () => {
+    const { u, agent, t } = runningTask();
+    expect(handleLiveDiff(db, 'T-99999', 'x', false)).toEqual({ ok: false, code: 'not_found' });
+    expect(handleComplete(db, t.public_id, { session_id: 's', result: '完成', diff: 'final' }).ok).toBe(true);
+    expect(handleLiveDiff(db, t.public_id, 'late', false)).toEqual({ ok: false, code: 'terminal_state' });
+    // handleFail 路径同样清快照
+    expect(handleLiveDiff(db, t.public_id, 'x', false)).toEqual({ ok: false, code: 'terminal_state' });
+    const s2 = runningTask();
+    expect(handleLiveDiff(db, s2.t.public_id, 'before-fail', false)).toEqual({ ok: true });
+    expect(handleFail(db, s2.t.public_id, 'timeout', 'detail').ok).toBe(true);
+    expect(liveRow(s2.t.id)).toMatchObject({ live_diff: null, live_diff_truncated: null, live_diff_at: null });
+    // cancelTask 路径清快照
+    const s3 = runningTask();
+    expect(handleLiveDiff(db, s3.t.public_id, 'before-cancel', false)).toEqual({ ok: true });
+    expect(cancelTask(db, s3.t.public_id, s3.u.id).ok).toBe(true);
+    expect(liveRow(s3.t.id).live_diff).toBeNull();
+    // requeue（cancelled→pending 重跑）重置列后新一轮可再上行
+    expect(requeueTask(db, s3.t.public_id, s3.u.id).ok).toBe(true);
+    expect(liveRow(s3.t.id).live_diff).toBeNull();
+    expect(handleLiveDiff(db, s3.t.public_id, 'new-run', false)).toEqual({ ok: true });
+    void agent;
   });
 });

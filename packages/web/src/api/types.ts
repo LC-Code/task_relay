@@ -97,6 +97,11 @@ export interface Task {
   model_usage_json: string | null;
   diff_snapshot: string | null;
   commits_json: string | null;
+  /** 执行中实时 diff 快照（T-79 乙）：agent 周期上行最新态，终态清空（以 diff_snapshot 为准）；
+   *  旧 hub 缺列容错 */
+  live_diff?: string | null;
+  live_diff_truncated?: number | boolean | null;
+  live_diff_at?: string | null;
   archived_at: string | null;
   starred_at: string | null;
   created_at: string;
@@ -368,6 +373,9 @@ export type UserPushFrame =
     }
   | { type: 'task.event'; task_id: string; seq: number; event_type: string; payload: Record<string, unknown> }
   | { type: 'task.artifact'; task_id: string; artifact: { id: number; filename: string; kind: string; size: number } }
+  /** 执行中实时 diff 下行（T-79 乙）：载荷=最新态快照（覆盖式更新非事件流水）；
+   *  断线重连走 REST 任务行（live_diff 列）兜底 */
+  | { type: 'task.live_diff'; task_id: string; diff: string; truncated: boolean; updated_at: string }
   | { type: 'agent.status'; agent_id: string; status: 'online' | 'offline'; last_seen_at: string | null }
   | { type: 'schedule.fired'; schedule_id: number; task_id: string }
   /** 聊天消息实时下行（P1 第 8 帧）：载荷=落库消息行；REST 轮询保留作断线重连兜底 */

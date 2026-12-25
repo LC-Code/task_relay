@@ -1,4 +1,4 @@
-import { extractToolTarget, parseMarkers, resolveOutcome, type ArtifactKind, type SplitSpec } from '@taskrelay/shared';
+import { extractToolTarget, LIVE_DIFF_MAX_BYTES, LIVE_DIFF_MIN_INTERVAL_MS, parseMarkers, resolveOutcome, type ArtifactKind, type SplitSpec } from '@taskrelay/shared';
 import type { SteerWiring, TaskInjectBridge } from './inject-bridge.js';
 
 const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.gif', '.webp'] as const;
@@ -53,6 +53,11 @@ export interface RunnerDeps {
   captureChanges: (workdir: string, baselineTree?: string | null) => Promise<{ diff: string; commits: Array<{ sha: string; message: string }> } | null>;
   /** 执行前基线快照（工作区 → tree sha）；调用方跨 run 记忆化（question→answer 接续复用同一基线）；缺省降级 legacy 裁定 */
   captureBaseline?: (workdir: string) => Promise<string | null>;
+  /** 执行中实时 diff 快照（T-79 乙，只读：工作区树 vs 基线树 unified diff）；缺省不开启。
+   *  无基线返回 null（零 live diff 行为）；快照失败/空变更由 runner 节流与去重兜底 */
+  captureLiveDiff?: (workdir: string, baselineTree: string | null) => Promise<string | null>;
+  /** 实时 diff 快照间隔（毫秒，测试缝；缺省 = shared LIVE_DIFF_MIN_INTERVAL_MS 节流下限） */
+  liveDiffIntervalMs?: number;
   commitAndPush?: (workdir: string, message: string) => Promise<{ ok: boolean; reason?: string; sha?: string }>;
   /** FILE 标记产物上传（PRD F5）；缺省不上传（测试替身注入） */
   uploadArtifact?: (input: { taskId: string; workdir: string; filePath: string; kind: string }) => Promise<{ ok: boolean; code?: string }>;
@@ -63,6 +68,36 @@ export interface RunnerDeps {
 
 export interface RunnerConn {
   send: (frame: SentFrame) => void;
+}
+
+/**
+ * UTF-8 字节安全截断（T-79 乙实时 diff 单帧封顶）：按字节预算回退至完整序列边界，
+ * 避免多字节字符切半产生无效串（U+FFFD）。（schema 侧 z.string().max 为 code-unit 上限，
+ * agent 侧字节预算更严——线帧体积以字节计）
+ */
+export function truncateUtf8(s: string, maxBytes: number): string {
+  if (maxBytes <= 0) return '';
+  const buf = Buffer.from(s, 'utf8');
+  if (buf.length <= maxBytes) return s;
+  let c = maxBytes;
+  for (;;) {
+    if (c === 0) break;
+    const b = buf[c - 1]!;
+    if ((b & 0x80) === 0) break; // ASCII 结尾 → 完整边界
+    if ((b & 0xc0) === 0x80) {
+      // continuation → 回退定位所属序列首字节：序列恰于 c 收尾=合法边界；跨界=整体排除后重查
+      let i = c - 1;
+      while (i > 0 && (buf[i - 1]! & 0xc0) === 0x80) i -= 1;
+      const lead = buf[i - 1]!;
+      const need = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : 2;
+      if (i - 1 + need === c) break;
+      c = i - 1;
+      continue;
+    }
+    c -= 1; // 序列首字节落于 c-1：序列必延伸出预算 → 排除后重查前一字节
+    continue;
+  }
+  return buf.subarray(0, c).toString('utf8');
 }
 
 /** 机器级权限模式 → SDK 权限模式名（任务与聊天通道共用） */
@@ -109,6 +144,52 @@ export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: Runne
   let lastActivityAt = 0;
   let eventCount = 0;
   const runStartedAt = Date.now();
+
+  /* ---------- 执行中实时 diff 循环（T-79 乙）：基线快照就绪后启动（iterate 内）。
+   *  节流 ≥ LIVE_DIFF_MIN_INTERVAL_MS 且内容有变化才发；单帧封顶 LIVE_DIFF_MAX_BYTES
+   *  （字节安全截断 + truncated 标注）。「最新态」语义：断线期间帧不入缓冲（ws-client
+   *  只缓冲事件/终态/升级帧），重连后下一 tick 发最新快照自然对账；run 结束/abort 即停 ---------- */
+  let baselineTree: string | null = null;
+  let liveDiffLast = '';
+  let liveDiffTimer: NodeJS.Timeout | null = null;
+  let liveDiffBusy = false;
+  const stopLiveDiff = (): void => {
+    if (liveDiffTimer) {
+      clearTimeout(liveDiffTimer);
+      liveDiffTimer = null;
+    }
+  };
+  const scheduleLiveDiff = (): void => {
+    if (liveDiffTimer || settled) return; // 已有排程/run 已定态不再排
+    liveDiffTimer = setTimeout(() => void liveDiffTick(), deps.liveDiffIntervalMs ?? LIVE_DIFF_MIN_INTERVAL_MS);
+  };
+  const liveDiffTick = async (): Promise<void> => {
+    liveDiffTimer = null;
+    if (settled || controller.signal.aborted || !deps.captureLiveDiff) return;
+    if (!liveDiffBusy) {
+      liveDiffBusy = true;
+      try {
+        const diff = await deps.captureLiveDiff(assign.workdir, baselineTree);
+        if (!settled && !controller.signal.aborted && diff !== null && diff !== liveDiffLast) {
+          liveDiffLast = diff;
+          const over = Buffer.byteLength(diff, 'utf8') > LIVE_DIFF_MAX_BYTES;
+          conn.send({
+            type: 'task_live_diff',
+            task_id: assign.task_id,
+            diff: over ? truncateUtf8(diff, LIVE_DIFF_MAX_BYTES) : diff,
+            truncated: over,
+          });
+        }
+      } catch {
+        /* best-effort：快照失败静默跳过，下一 tick 再试 */
+      }
+      liveDiffBusy = false;
+    }
+    scheduleLiveDiff();
+  };
+  const startLiveDiff = (): void => {
+    if (deps.captureLiveDiff && baselineTree && !settled && !controller.signal.aborted) scheduleLiveDiff();
+  };
   /** 超时 fail 帧的 detail：上限/实际运行/最后活动/事件数——落 hub tasks.error 与失败通知体 */
   const timeoutDetail = (): string => {
     const limitS = Math.round(timeoutMs / 1000);
@@ -129,8 +210,8 @@ export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: Runne
 
   const iterate = (async () => {
     // 执行前基线快照（query 启动前；在 timeout race 覆盖范围内）：成果裁定=基线→执行后工作区，
-    // 既有未提交变更不进成果、执行器任务中提交的变更不漏（修复「成果显示工作区当前变更」）
-    let baselineTree: string | null = null;
+    // 既有未提交变更不进成果、执行器任务中提交的变更不漏（修复「成果显示工作区当前变更」）；
+    // 基线同时是 T-79 实时 diff 的参照树（runTask 作用域变量，live diff 循环读取）
     if (deps.captureBaseline) {
       try {
         baselineTree = await deps.captureBaseline(assign.workdir);
@@ -139,6 +220,7 @@ export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: Runne
       }
     }
     if (controller.signal.aborted) return; // 快照期间已取消/超时 → 不再启动执行器
+    startLiveDiff(); // T-79 乙：基线就绪即启动实时 diff 循环（无基线/未配置 → 零 live diff 行为）
     // T-δ 注入接线：桥存在 → 执行器开双向输入通道（stdin 就绪登记写入/收尾，进程退出卸载）
     const injector = assign.injector;
     const steer: SteerWiring | undefined = injector
@@ -270,6 +352,7 @@ export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: Runne
     }
   } finally {
     if (timer) clearTimeout(timer);
+    stopLiveDiff(); // T-79 乙：run 结束（终态/question/abort/抛错）即停实时 diff 循环
   }
 
   // race 分支：abort 先于迭代结束 → 定态（abort 后无 result，不等迭代器；真 SDK 由 abortController 杀子进程）

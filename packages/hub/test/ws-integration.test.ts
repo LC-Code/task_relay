@@ -758,3 +758,107 @@ describe('task_inject 注入通道（T-δ）', () => {
     agentWs.close();
   }, 20000);
 });
+
+/* ---------- T-79 乙 执行中实时 diff：task_live_diff 上行 → 存储最新态 → task.live_diff 下行 ---------- */
+
+describe('task_live_diff 实时 diff 通道（T-79 乙）', () => {
+  const openUserWs = async (jwt: string): Promise<WSClient> => {
+    const ticket = (await app.inject({ method: 'POST', url: '/api/ws/ticket', headers: { authorization: `Bearer ${jwt}` } })).json().ticket as string;
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/api/ws?ticket=${ticket}`);
+    await new Promise((r) => ws.once('open', r));
+    return ws;
+  };
+
+  const runningTask = (userId: number, projectId: number, agentId: number, title: string) => {
+    const t = mkTask(userId, projectId, title);
+    db.prepare('UPDATE tasks SET agent_id = ? WHERE id = ?').run(agentId, t.id);
+    updateTaskStatus(db, t.id, userId, ['pending'], 'assigned');
+    updateTaskStatus(db, t.id, userId, ['assigned'], 'running');
+    return t;
+  };
+
+  const liveDiffRow = (taskId: number) =>
+    db.prepare('SELECT live_diff, live_diff_truncated, live_diff_at FROM tasks WHERE id = ?').get(taskId) as {
+      live_diff: string | null;
+      live_diff_truncated: number | null;
+      live_diff_at: string | null;
+    };
+
+  it('上行帧 → 覆盖式存 tasks.live_diff + 属主收 task.live_diff 下行；REST 任务行同源（断线重连兜底）', async () => {
+    const { userId, jwt } = await seedUser('livediff-a@b.co');
+    const { p, agent, token } = stack(userId);
+    const userWs = await openUserWs(jwt);
+    const agentWs = await connectAgent(token);
+    agentWs.send(helloFrame(p.id));
+    await once(agentWs, (m) => m.type === 'hello_ok', 'hello_ok');
+    const task = runningTask(userId, p.id, agent.id, 'livediff-task');
+
+    const frameP = once(userWs, (m) => m.type === 'task.live_diff' && m.diff === 'diff v1', 'live-diff-1');
+    agentWs.send(JSON.stringify({ type: 'task_live_diff', task_id: task.public_id, diff: 'diff v1', truncated: false }));
+    const frame = await frameP;
+    expect(frame).toMatchObject({ type: 'task.live_diff', task_id: task.public_id, diff: 'diff v1', truncated: false });
+    expect(typeof frame.updated_at).toBe('string');
+    let row = liveDiffRow(task.id);
+    expect(row.live_diff).toBe('diff v1');
+    expect(row.live_diff_truncated).toBe(0);
+
+    // 「最新态」覆盖式更新（非事件流水）：第二次上行同列覆盖
+    const frame2P = once(userWs, (m) => m.type === 'task.live_diff' && m.diff === 'diff v2 truncated', 'live-diff-2');
+    agentWs.send(JSON.stringify({ type: 'task_live_diff', task_id: task.public_id, diff: 'diff v2 truncated', truncated: true }));
+    await frame2P;
+    row = liveDiffRow(task.id);
+    expect(row.live_diff).toBe('diff v2 truncated');
+    expect(row.live_diff_truncated).toBe(1);
+
+    // REST 任务行兜底（断线重连 load() 校准同源）：live_diff 三列随 GET /api/tasks/:publicId 下发
+    const rest = await app.inject({ method: 'GET', url: `/api/tasks/${task.public_id}`, headers: { authorization: `Bearer ${jwt}` } });
+    const restTask = rest.json().task as Record<string, unknown>;
+    expect(restTask.live_diff).toBe('diff v2 truncated');
+    expect(restTask.live_diff_truncated).toBe(1);
+    userWs.close();
+    agentWs.close();
+  }, 15000);
+
+  it('终态守卫：complete 后迟到帧拒绝（快照已清，diff_snapshot 权威）', async () => {
+    const { userId, jwt } = await seedUser('livediff-term@b.co');
+    const { p, agent, token } = stack(userId);
+    const userWs = await openUserWs(jwt);
+    const agentWs = await connectAgent(token);
+    agentWs.send(helloFrame(p.id));
+    await once(agentWs, (m) => m.type === 'hello_ok', 'hello_ok');
+    const task = runningTask(userId, p.id, agent.id, 'livediff-term-task');
+    agentWs.send(JSON.stringify({ type: 'task_live_diff', task_id: task.public_id, diff: 'diff before done', truncated: false }));
+    await once(userWs, (m) => m.type === 'task.live_diff', 'live-before-done');
+    expect(liveDiffRow(task.id).live_diff).toBe('diff before done');
+
+    // complete → 终态落 diff_snapshot + 清 live_diff
+    agentWs.send(JSON.stringify({ type: 'complete', task_id: task.public_id, session_id: 'cli', result: '完成', diff: 'final diff' }));
+    await once(userWs, (m) => m.type === 'task.status' && m.status === 'done', 'done-status');
+    expect(liveDiffRow(task.id)).toMatchObject({ live_diff: null, live_diff_truncated: null, live_diff_at: null });
+
+    // 迟到帧：不落库、不推帧（terminal_state 正常降级）
+    const lateP = once(userWs, (m) => m.type === 'task.live_diff', 'late-frame', 500);
+    agentWs.send(JSON.stringify({ type: 'task_live_diff', task_id: task.public_id, diff: 'late', truncated: false }));
+    await expect(lateP).rejects.toThrow(/once timeout/);
+    expect(liveDiffRow(task.id).live_diff).toBeNull();
+    userWs.close();
+    agentWs.close();
+  }, 15000);
+
+  it('归属不符（他 agent 回传）→ reconcile_reject 不落库（IDOR）', async () => {
+    const owner = await seedUser('livediff-owner@b.co');
+    const { p, agent } = stack(owner.userId);
+    const { task } = { task: runningTask(owner.userId, p.id, agent.id, 'livediff-idor') };
+    const { userId: intruderId } = await seedUser('livediff-intruder@b.co');
+    const { token: intruderToken, hash } = generateAgentToken();
+    createAgent(hub.db, { user_id: intruderId, project_id: p.id, name: 'intruder-ld', token_hash: hash, key_mask: 'm', allowed_workdirs: ['/home/u'], max_concurrency: 1 });
+    const intruderWs = await connectAgent(intruderToken);
+    intruderWs.send(helloFrame(p.id));
+    await once(intruderWs, (m) => m.type === 'hello_ok', 'hello_ok');
+    const rejectP = once(intruderWs, (m) => m.type === 'reconcile_reject' && m.task_id === task.public_id, 'reject');
+    intruderWs.send(JSON.stringify({ type: 'task_live_diff', task_id: task.public_id, diff: '越权', truncated: false }));
+    await rejectP;
+    expect(liveDiffRow(task.id).live_diff).toBeNull();
+    intruderWs.close();
+  }, 15000);
+});

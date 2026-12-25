@@ -306,6 +306,24 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
 - 升级重启窗口帧：既有断线缓冲/对账语义覆盖（hello 报 running_tasks，hub 对账）；upgrade_* 帧断线期
   经 ws-client outbox 补传（≤8 帧）
 
+### 1.10 执行中实时 diff（task_live_diff 上行 / task.live_diff 下行，T-79 乙）
+  web 右栏「文件改动」卡执行中 PR 式体验的数据链路（「最新态」语义，非事件流水）：
+- **上行**：Agent→Hub `task_live_diff {task_id, diff, truncated}`——执行期间基于执行前基线树的只读
+  git diff（复用临时索引快照机制，不触碰真实 index/工作树/HEAD，执行器并发安全）；节流 ≥
+  LIVE_DIFF_MIN_INTERVAL_MS(10s) 且内容有变化才发；diff 超 LIVE_DIFF_MAX_BYTES(64KB) 字节安全截断
+  （truncateUtf8，不切半多字节字符）+ `truncated:true` 标注。断线期间帧不入缓冲（ws-client 只缓冲
+  事件/终态/升级帧——「最新态」下发旧快照无意义），重连后下一周期发最新快照自然对账。
+- **Hub 存储**：tasks.live_diff/live_diff_truncated/live_diff_at 三列覆盖式更新（last-writer-wins，
+  迟到/竞态安全）；归属校验同 event_batch（ownsTask，越权回 reconcile_reject）；终态守卫——complete/
+  fail/cancel 落 diff_snapshot 权威成果并清空 live_diff 三列（迟到帧 terminal_state 降级丢弃）；
+  requeue 重跑重置列。
+- **下行**：Hub→Web 属主 `task.live_diff {task_id, diff, truncated, updated_at}`（USER_PUSH 第 9 帧）
+  实时覆盖；**断线重连兜底 = 既有 REST 校准路径**：GET /api/tasks/:publicId 任务行随 live_diff 三列
+  下发，web load() 重拉即取最新快照（与 hello 重发机制解耦，无独立端点）。
+- **web 呈现**：右栏 ChangesPanel——live_diff 非空 → PR 式逐文件 +/− 行数与 diff 切片展开
+  （截断标注「完整变更以任务结果为准」）；无 live diff（旧 agent/旧 hub）→ 甲阶段事件时间线
+  （Edit/Write 事件聚合）；终态不渲染（结果卡「变更与提交」DiffCommitsPanel 承载，不重复）。
+
 ## 2. Web 接入
 - 登录→JWT（localStorage v1 取舍）；REST Bearer；WS 一次性 ticket（POST /api/ws/ticket→
   30s 单次原子→wss://…/api/ws?ticket=；nginx 日志脱敏；timingSafeEqual）
@@ -361,13 +379,15 @@ Web: 「下达接续」→POST tasks{followup_of}→新任务注入前情→闭�
 - WS 帧穷举：下行 hello_ok/assign(chat_id? 伴随会话寻址)/chat_assign(images? 图片元数据≤3，不内联 base64)/cancel(rollback?)/answer/task_inject(T-δ
   {task_id,message_id,content} 执行中指令注入——hello 重连对账重发，agent 按 message_id 幂等去重)/pong/reconcile_reject/upgrade；
   上行 hello(caps?)/started/event_batch/complete/fail/question/cancelled_ack/ignored/ping/agent_ready/flush_done/reconcile/chat_reply/chat_fail/chat_progress(T-γ 任务进度)/
-  task_inject_ack(T-δ 注入状态回执 queued/injected/dropped)/upgrade_accepted/upgrade_deferred/upgrade_done/upgrade_failed；
+  task_inject_ack(T-δ 注入状态回执 queued/injected/dropped)/task_live_diff(T-79 乙 §1.10 执行中实时 diff)/
+  upgrade_accepted/upgrade_deferred/upgrade_done/upgrade_failed；
   关闭码 4401/4403/4409/4410/4429（聊天/升级通道无独立关闭码：聊天断线由 Hub 懒过期兜底 §1.8，
   升级断线由 outbox 补传 + hello 对账兜底 §1.9）
 - 轮询降级 DTO（12 端点含 reconcile/state/context）
-- 用户推送 union（8 事件名：task.created/task.status/task.message/task.event/task.artifact/
+- 用户推送 union（9 事件名：task.created/task.status/task.message/task.event/task.artifact/
   agent.status/schedule.fired + P1 新增 chat.event{session_id,message}——聊天 reply/failed/summary
-  均以落库消息行为载荷，仅 Hub→Web 下行）
+  均以落库消息行为载荷 + T-79 乙新增 task.live_diff{task_id,diff,truncated,updated_at}——执行中实时
+  diff 最新态下行，仅 Hub→Web）
 - 标记行解析 parseMarkers(text)→{ask?,options[],files[],splits[]}（三层共用+去重键+顺序保证）
 - fail 原因枚举：workdir_not_allowed/workdir_dirty/timeout/budget_exceeded/resume_not_found/split_failed/executor_error/internal_error（与 shared FAIL_REASONS 一致）
 - API DTO：CreateTask(来源任务/timeout/priority/auto_commit_push/max_budget_usd)、Followup、

@@ -11,7 +11,7 @@ import { AgentConnection, type Transport } from './ws-client.js';
 import { runTask, PERMISSION_MAP, type AssignFrame, type RunnerDeps } from './runner.js';
 import { handleChatAssign, type ChatAssignFrame } from './chat-runner.js';
 import { buildSteerStream, handleTaskInjectFrame, TaskInjectBridge, type InjectItem, type SteerWiring } from './inject-bridge.js';
-import { captureBaseline, captureBaselineCommit, captureChanges, commitAndPush } from './git.js';
+import { captureBaseline, captureBaselineCommit, captureChanges, captureLiveDiff, commitAndPush } from './git.js';
 import { rollbackTaskChanges } from './rollback.js';
 import { UpgradeChannel, type InterruptedRollbackResult } from './upgrade-push.js';
 import { resolveNpmRoot } from './upgrade.js';
@@ -206,6 +206,8 @@ async function main(): Promise<void> {
       }
       return activeBaselines.get(taskId) ?? null;
     },
+    // T-79 乙：执行中实时 diff 快照（只读，工作区树 vs 基线树；无基线 → null = 零 live diff 行为）
+    captureLiveDiff: (workdir, baselineTree) => captureLiveDiff(workdir, baselineTree),
     commitAndPush,
     uploadArtifact: (input) => uploadArtifactFile({ hubHttpBase: httpBase, agentToken: cfg.agent_token }, input),
     sdkOptions: machineSdkOptions(),

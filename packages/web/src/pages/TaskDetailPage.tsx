@@ -122,6 +122,15 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
             .then((arts) => setDetail((prev) => (prev ? { ...prev, artifacts: arts } : prev)))
             .catch(() => undefined);
           break;
+        case 'task.live_diff':
+          // 执行中实时 diff（T-79 乙）：最新态覆盖式更新任务行 live_diff 列镜像
+          // （「最新态」语义：同任务同列 last-writer-wins；断线重连由 load() 从 REST 任务行校准）
+          setDetail((prev) =>
+            prev && prev.task.public_id === f.task_id
+              ? { ...prev, task: { ...prev.task, live_diff: f.diff, live_diff_truncated: f.truncated ? 1 : 0, live_diff_at: f.updated_at } }
+              : prev,
+          );
+          break;
         default:
           break;
       }
@@ -403,9 +412,20 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
 
         <aside className="detail-aside" data-testid="detail-aside" aria-label="任务信息区">
           <StatusTimeline messages={detail.messages} task={task} />
-          {/* 文件改动卡（T-79）：执行中实时展示改动文件（甲=事件时间线 / 乙=live diff PR 式）；
-              终态后不渲染——结果卡「变更与提交」已含完整 diff，不重复展示 */}
-          {!terminal ? <ChangesPanel task={task} events={events} /> : null}
+          {/* 文件改动卡（T-79）：执行中实时展示改动文件——乙=live diff PR 式（WS task.live_diff
+              帧实时更新 / REST 任务行断线重连兜底），甲=事件时间线；终态后不渲染——
+              结果卡「变更与提交」已含完整 diff，不重复展示 */}
+          {!terminal ? (
+            <ChangesPanel
+              task={task}
+              events={events}
+              liveDiff={
+                task.live_diff
+                  ? { diff: task.live_diff, truncated: task.live_diff_truncated === 1 || task.live_diff_truncated === true, updatedAt: task.live_diff_at ?? null }
+                  : null
+              }
+            />
+          ) : null}
           <TaskInfoCard task={task} />
           <ArtifactsGallery artifacts={otherArtifacts} client={client} hint="任务执行产物与上传文件：点击缩略图预览、名称下载" />
         </aside>

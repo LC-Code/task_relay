@@ -177,9 +177,19 @@ describe('A4 命名统一与帧形状（client-connection §6 / L2；architectur
     expect(StateProbeResponseSchema.safeParse({ public_id: 'T-1', status: 'queued' }).success).toBe(false);
   });
 
-  it('推送 8 事件名与 fail 原因枚举 = 文档清单（P1 基线修订 +chat.event，经需求方批准）', () => {
+  it('推送 9 事件名与 fail 原因枚举 = 文档清单（P1 +chat.event；T-79 乙 +task.live_diff，均经需求方批准）', () => {
     expect(sortedSet(USER_PUSH_EVENTS)).toEqual(
-      sortedSet(['task.created', 'task.status', 'task.message', 'task.event', 'task.artifact', 'agent.status', 'schedule.fired', 'chat.event']),
+      sortedSet([
+        'task.created',
+        'task.status',
+        'task.message',
+        'task.event',
+        'task.artifact',
+        'task.live_diff',
+        'agent.status',
+        'schedule.fired',
+        'chat.event',
+      ]),
     );
     expect(sortedSet(FAIL_REASONS)).toEqual(
       sortedSet([
