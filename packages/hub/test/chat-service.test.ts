@@ -442,6 +442,27 @@ describe('requestChatSummaryForUser', () => {
     expect(prompt).toContain('[用户] 照这个布局 （附图片：layout.png）');
     expect(prompt).toContain('[用户] （附图片：only.png）');
   });
+
+  it('总结 prompt（T-109）：标题≤40字名词短语 + 描述 Markdown 五节（背景→目标→方式→范围→验收）', () => {
+    const { u, p } = stack();
+    const sid = mkSession(u.id, p.id);
+    mkMessage(sid, 'user', 'message', '导出报表');
+    const prompt = buildSummarizePrompt(db, db.prepare('SELECT * FROM chat_sessions WHERE id = ?').get(sid) as never);
+    // 标题收紧规格：≤40 字名词短语、概括「做了什么改动」
+    expect(prompt).toContain('≤40 字');
+    expect(prompt).toContain('名词短语');
+    expect(prompt).toContain('做了什么改动');
+    // 描述 Markdown 分节五段齐全（背景/问题 → 目标 → 解决方式 → 范围 → 验收标准）
+    expect(prompt).toContain('Markdown');
+    expect(prompt).toContain('### 背景/问题');
+    expect(prompt).toContain('### 目标');
+    expect(prompt).toContain('### 解决方式');
+    expect(prompt).toContain('### 范围');
+    expect(prompt).toContain('### 验收标准');
+    // 旧规格不回归：JSON 单对象输出与标记行禁止仍在
+    expect(prompt).toContain('只输出一个 JSON 对象');
+    expect(prompt).toContain('TASK_RELAY_FILE');
+  });
 });
 
 describe('handleChatReply', () => {

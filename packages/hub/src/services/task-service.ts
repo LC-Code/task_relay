@@ -264,6 +264,23 @@ export const LANGUAGE_DISCIPLINE_BLOCK = [
 ].join('\n');
 
 /**
+ * 完成总结纪律块（T-109）：result_summary 是交付报告而非过程流水——无约束时执行方把过程叙事
+ * （写测试/实现/排障细节）整段塞进摘要，人类真正关心的结论（改了什么、怎么改、为什么这么解决）
+ * 被埋没且排版混乱；过程信息在线程进度与执行记录里已有，复述属重复。格式钉死 Markdown 分节
+ * 四段：结论 / 根因（修问题类必写）/ 解决方式 / 改动清单+验证。统一追加到所有 assign prompt。
+ */
+export const SUMMARY_DISCIPLINE_BLOCK = [
+  '【完成总结纪律 · 平台自动追加】',
+  '最终结果摘要（result_summary）是交付报告而非过程流水：直接回答「改了什么、怎么改、为什么这么解决」；',
+  '摘要用 Markdown 分节组织（### 小标题 + 列表/表格），固定四段：',
+  '1. ### 结论：一句话说明做了什么改动/解决了什么；',
+  '2. ### 根因（修问题类任务必写）：问题为何发生；',
+  '3. ### 解决方式：怎么改、为何选此方式；',
+  '4. ### 改动与验证：改动清单按模块行为级叙述并对应到文件路径；验证结论一两句（如单测全绿 + 提交哈希）。',
+  '明确禁止：复述执行过程（写测试/实现/排障细节——线程进度与执行记录里已有）；贴测试数/覆盖率数字/命令日志。',
+].join('\n');
+
+/**
  * 伴随会话进度纪律块（T-γ）：任务绑定聊天会话（chat_session_id 非空）时追加——指示执行方在
  * 关键里程碑以 CHAT_PROGRESS: <一句话> 标记行向伴随会话回传进展（runner 最终输出层解析 →
  * chat_progress 帧 → 会话时间线「任务进度卡片」）。未绑定任务不追加（Agent 零 chat_progress 行为）。
@@ -312,7 +329,8 @@ function buildAcceptanceSamplesBlock(db: Database.Database, task: TaskRow): stri
 /** 上下文烘入（接续主机制）：任务标题行恒定置首（【任务】T-xxx · 标题）+ 源摘要≤800 + 源线程最近
  *  10 条≤300/条 + 需求沟通记录（建前聊天，如有）+ Hub 级执行记录（排除源任务）；描述为空/纯空白时
  *  【本次要做】内容兜底为标题（仅标题任务可被有意义执行）；末尾统一追加探索纪律块 + 可视化验收块
- *  + 语言纪律块（T-8：新会话免通读全项目；T-97：线程回复统一简体中文叙述） */
+ *  + 完成总结纪律块 + 语言纪律块（T-8：新会话免通读全项目；T-109：摘要交付报告化；
+ *  T-97：线程回复统一简体中文叙述） */
 export function buildAssignPrompt(db: Database.Database, task: TaskRow): string {
   const bodyRaw = task.description ?? '';
   // 描述为空/纯空白 → 【本次要做】内容兜底为标题：不出现空指令块（assign 帧 prompt.min(1) 恒满足）
@@ -349,7 +367,7 @@ export function buildAssignPrompt(db: Database.Database, task: TaskRow): string 
   const acceptance = buildAcceptanceSamplesBlock(db, task);
   // 伴随会话进度纪律块（T-γ）：仅绑定会话的任务追加（否则 Agent 零 chat_progress 行为）
   const progressBlock = task.chat_session_id !== null ? CHAT_PROGRESS_DISCIPLINE_BLOCK : null;
-  return `${base}${acceptance ? `\n\n${acceptance}` : ''}${progressBlock ? `\n\n${progressBlock}` : ''}\n\n${DISCIPLINE_BLOCK}\n\n${VISUAL_ACCEPTANCE_BLOCK}\n\n${LANGUAGE_DISCIPLINE_BLOCK}`;
+  return `${base}${acceptance ? `\n\n${acceptance}` : ''}${progressBlock ? `\n\n${progressBlock}` : ''}\n\n${DISCIPLINE_BLOCK}\n\n${VISUAL_ACCEPTANCE_BLOCK}\n\n${SUMMARY_DISCIPLINE_BLOCK}\n\n${LANGUAGE_DISCIPLINE_BLOCK}`;
 }
 
 /** 派发优先级排序 SQL 片段：urgent 最高；序由 shared PRIORITIES 派生（单一事实源），越靠前 rank 越小 */

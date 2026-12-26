@@ -27,6 +27,7 @@ import {
   LANGUAGE_DISCIPLINE_BLOCK,
   listEventsAfter,
   requeueTask,
+  SUMMARY_DISCIPLINE_BLOCK,
 } from '../src/services/task-service.js';
 
 let hub: HubDb;
@@ -378,6 +379,37 @@ describe('buildAssignPrompt（T-8：探索纪律 + Hub 级执行记录）', () =
     expect(prompt).toContain('探索纪律'); // 纪律块无条件追加
   });
 });
+describe('buildAssignPrompt（T-109：完成总结纪律块）', () => {
+  it('所有 assign prompt 统一追加完成总结纪律块（四段 Markdown 分节 + 禁止过程复述）', () => {
+    const { u, p } = stack();
+    const t = mk(u.id, p.id);
+    const prompt = buildAssignPrompt(db, t);
+    expect(prompt).toContain(SUMMARY_DISCIPLINE_BLOCK);
+    // 四段结构要点齐全：结论 / 根因（修问题类必写）/ 解决方式 / 改动与验证
+    expect(prompt).toContain('### 结论');
+    expect(prompt).toContain('### 根因');
+    expect(prompt).toContain('修问题类任务必写');
+    expect(prompt).toContain('### 解决方式');
+    expect(prompt).toContain('### 改动与验证');
+    // 禁止项：不复述执行过程、不贴测试数/覆盖率/命令日志（线程进度与执行记录已有）
+    expect(prompt).toContain('复述执行过程');
+    expect(prompt).toContain('贴测试数');
+    // 块序：完成总结纪律在语言纪律块之前（语言块恒置末尾）
+    expect(prompt.indexOf('【完成总结纪律')).toBeLessThan(prompt.indexOf('【语言纪律'));
+  });
+
+  it('接续任务同样追加完成总结纪律块（与既有上下文块并存不冲突）', () => {
+    const { u, p } = stack();
+    const src = mk(u.id, p.id, 'src');
+    updateTaskStatus(db, src.id, u.id, ['pending'], 'done');
+    db.prepare('UPDATE tasks SET result_summary = ? WHERE id = ?').run('源总结', src.id);
+    const child = mk(u.id, p.id, 'child', { followup_of: src.id });
+    const prompt = buildAssignPrompt(db, child);
+    expect(prompt).toContain(SUMMARY_DISCIPLINE_BLOCK);
+    expect(prompt).toContain('源总结'); // 既有源摘要烘入不回归
+  });
+});
+
 describe('handleLiveDiff（T-79 乙执行中实时 diff）', () => {
   let stackN = 0;
   const runningTask = () => {
