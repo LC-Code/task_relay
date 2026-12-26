@@ -52,7 +52,7 @@ describe('BoardPage 泳道映射', () => {
     expect(laneDone).toHaveTextContent('暂无任务');
   });
 
-  it('项目分组头与便签 Agent 行带首字母圆点头像（T-95）', async () => {
+  it('项目分组头与便签项目/Agent 行带首字母圆点头像（T-95/T-108）', async () => {
     renderBoard(boardRoutes([task({ public_id: 'T-2', status: 'assigned', project_id: 1, agent_id: 10 })]));
     await waitFor(() => expect(screen.getByTestId('task-T-2')).toBeInTheDocument());
     const groupLabel = screen.getByTestId('board-group-p1').querySelector('.group-label') as HTMLElement;
@@ -61,6 +61,18 @@ describe('BoardPage 泳道映射', () => {
     expect(groupAvatar).toHaveStyle({ background: 'rgb(34, 197, 94)' });
     const card = screen.getByTestId('task-T-2');
     expect(within(card).getByTestId('card-agent-avatar')).toHaveTextContent('A'); // agent-one → A
+    // T-108：便签项目行同款头像，颜色取自项目 color 字段（与分组头一致，不再哈希派生）
+    const cardProjectAvatar = within(card).getByTestId('card-project-avatar');
+    expect(cardProjectAvatar).toHaveTextContent('P');
+    expect(cardProjectAvatar).toHaveStyle({ background: 'rgb(34, 197, 94)' });
+    expect(cardProjectAvatar).toHaveClass('task-line-avatar'); // 与 Agent 行同款布局类
+  });
+
+  it('便签项目行头像：未归类（悬空项目引用）不渲染头像（T-108）', async () => {
+    renderBoard(boardRoutes([task({ public_id: 'T-3', status: 'pending', project_id: 99 })]));
+    const card = await screen.findByTestId('task-T-3');
+    expect(within(card).getByTestId('card-project')).toHaveTextContent('未归类');
+    expect(within(card).queryByTestId('card-project-avatar')).toBeNull();
   });
 
   it('状态 → 泳道：pending=待认领；assigned/running=执行中；waiting_confirm=待确认；done=交付；failed/cancelled/interrupted=终止', async () => {

@@ -47,6 +47,8 @@ describe('TaskDetailPage 阅读体验重构（双栏/属性行/里程碑）', ()
     renderDetail({ status: 'running', agent_id: 10 }, { agents: [agent({ id: 10, name: 'agent-one' })] });
     await screen.findByTestId('detail-columns');
     expect(screen.getByTestId('meta-project-avatar')).toHaveTextContent('P'); // proj-a → P
+    // T-108：项目头像颜色取自项目 color 字段（#22c55e），与看板分组头/便签项目行同口径（不再哈希派生）
+    expect(screen.getByTestId('meta-project-avatar')).toHaveStyle({ background: 'rgb(34, 197, 94)' });
     expect(screen.getByTestId('meta-agent-avatar')).toHaveTextContent('A'); // agent-one → A
   });
 

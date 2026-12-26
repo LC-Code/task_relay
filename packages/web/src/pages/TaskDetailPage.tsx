@@ -232,7 +232,8 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
     );
   }
 
-  const projectName = projects.find((p) => p.id === task.project_id)?.name ?? `project#${task.project_id}`;
+  const project = projects.find((p) => p.id === task.project_id);
+  const projectName = project?.name ?? `project#${task.project_id}`;
   const agentName = task.agent_id === null ? null : (agents.find((a) => a.id === task.agent_id)?.name ?? `agent#${task.agent_id}`);
   const canRequeue = nextStatuses(task.status).includes('pending');
   // 接续自：当前节点在 chain 上的 followup_of（源任务 public 编号；null/悬空不渲染链接）
@@ -338,7 +339,7 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
         <div className="detail-meta">
           <span className="meta-item">优先级：{PRIORITY_LABELS[task.priority]}</span>
           <span className="meta-item">
-            <EntityAvatar name={projectName} testId="meta-project-avatar" />
+            <EntityAvatar name={projectName} color={project?.color} testId="meta-project-avatar" />
             项目：{projectName}
           </span>
           {agentName ? (

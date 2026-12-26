@@ -9,6 +9,8 @@ export interface TaskCardProps {
   task: Task;
   /** 所属项目名（BoardPage 从项目列表派生注入）：null → 「未归类」 */
   projectName?: string | null;
+  /** 所属项目色（项目 color 字段，与看板分组头同源）：未归类（projectName=null）不渲染头像 */
+  projectColor?: string | null;
   agentName?: string | null;
   now?: number;
   /** 接续链·根→当前（含当前）的 public 编号序列（BoardPage 从在板列表派生注入）；悬空引用时仅含当前 */
@@ -45,6 +47,7 @@ function rotOf(id: string): number {
 export function TaskCard({
   task,
   projectName,
+  projectColor,
   agentName,
   now,
   chainPath,
@@ -77,6 +80,9 @@ export function TaskCard({
         <div className="task-title">{task.title}</div>
         <div className="task-line" data-testid="card-project" title={`所属项目：${projectName ?? '未归类'}`}>
           <span className="task-line-key">项目</span>
+          {projectName ? (
+            <EntityAvatar name={projectName} color={projectColor} testId="card-project-avatar" className="task-line-avatar" />
+          ) : null}
           <span className="task-line-val">{projectName ?? '未归类'}</span>
         </div>
         <div className="task-line" data-testid="card-agent" title={`所属 Agent：${agentName ?? '未指派'}`}>

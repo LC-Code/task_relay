@@ -114,6 +114,12 @@ export function BoardPage({ selectedProjectId = null, onSelectProject }: BoardPa
     [projects],
   );
 
+  /** 所属项目色解析（便签项目行头像用，与分组头同源）：悬空引用 → null（卡面不渲染头像） */
+  const projectColor = useCallback(
+    (projectId: number): string | null => (projects ?? []).find((p) => p.id === projectId)?.color ?? null,
+    [projects],
+  );
+
   /**
    * 接续链索引（从在板列表派生，免 Hub 协议改动）：内部 id → 任务行（祖先回溯用）、
    * 父内部 id → 直接下级列表（链尾下级用）。WS 增量帧（task.created）入 state 后自动重算；
@@ -310,6 +316,7 @@ export function BoardPage({ selectedProjectId = null, onSelectProject }: BoardPa
                         key={t.public_id}
                         task={t}
                         projectName={projectName(t.project_id)}
+                        projectColor={projectColor(t.project_id)}
                         agentName={agentName(t.agent_id)}
                         chainPath={chainPathOf(t)}
                         childTasks={chainIndex.childrenByParentId.get(t.id)}
