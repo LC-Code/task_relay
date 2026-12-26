@@ -21,7 +21,9 @@ import { useWsStore } from '../ws/context';
 import { detectChatSummarySettlement, type ChatSummarySettled } from './chatSummary';
 import { useCopyFeedback } from '../clipboard';
 import { useChatImages } from '../hooks/useChatImages';
+import { useChatDraftPersistence } from '../hooks/useChatDraft';
 import { usePendingImagesLightbox } from '../hooks/usePendingImagesLightbox';
+import { clearChatDraft, loadChatDraft } from '../chat-draft';
 import type { ChatMessage, ChatSession, ChatSessionResponse } from '../api/types';
 
 export type { ChatSummarySettled } from './chatSummary';
@@ -167,7 +169,14 @@ export function AgentChatPanel({
   });
   // 会话状态以轮询回写为准（他端建任务关会话等场景面板即时反映只读态；创建时快照仅初值）
   const [sess, setSess] = useState<ChatSession | null>(session);
-  const [input, setInput] = useState('');
+  // T-124 草稿恢复：仅可输入态（进行中 active / 复活 reviveOnFirstSend）回填半写文本；
+  // 草稿态（session=null 无 id）与已结束态（converted/closed 非复活）返回空。
+  // 面板随 key=会话 id 重挂载切换会话 → 初始化器逐会话执行，不串草稿
+  const [input, setInput] = useState<string>(() => {
+    if (session === null) return '';
+    if (!reviveOnFirstSend && session.status !== 'active') return '';
+    return loadChatDraft(session.id)?.text ?? '';
+  });
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [pollError, setPollError] = useState<string | null>(null);
@@ -187,6 +196,9 @@ export function AgentChatPanel({
   const effectiveStatus = sess?.status ?? session?.status ?? null;
   const reviveMode = reviveOnFirstSend && session !== null && effectiveStatus !== 'active';
   const sessionId = session?.id ?? null;
+  // T-124 草稿持久化资格：绑定态且可输入（进行中 active / 复活态）才存取；
+  // 已结束会话（converted/closed 非复活）与草稿态（session=null）不存不恢复
+  const draftEligible = sessionId !== null && (reviveMode || effectiveStatus === 'active');
   // 图片收发：待发送队列/上传/粘贴管线在共用 hook（useChatImages，与「新建会话」表单同源）；
   // 气泡缩略图 URL / 灯箱为本组件局部态。粘贴守卫：只读会话（converted/closed）不可收图；
   // 复活态放行——随首条消息下发；草稿态未选项目也拦（选图按钮同守卫，提示先选项目）
@@ -197,6 +209,14 @@ export function AgentChatPanel({
   });
   // 待发送缩略图点击放大（T-87）：灯箱状态/序列/移除联动收敛在共用 hook（两处图格同源防漂移）
   const pendingLightbox = usePendingImagesLightbox(images);
+  // T-124 草稿持久化：文本 + 待发送图种子节流存 localStorage、挂载恢复图种子、卸载 flush
+  useChatDraftPersistence({
+    sessionId,
+    enabled: draftEligible,
+    text: input,
+    images: images.pendingImages.map((im) => ({ id: im.id, filename: im.filename })),
+    onRestoreImages: images.restore,
+  });
   const [attUrls, setAttUrls] = useState<Record<number, string | null>>({});
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -439,6 +459,8 @@ export function AgentChatPanel({
       setSendError(null);
       try {
         await onFirstSendRef.current(content, imageIds);
+        // T-124 发送成功 → 清该会话草稿（复活态有 id 可清；草稿态 sessionId=null 无需清）
+        if (sessionId !== null) clearChatDraft(sessionId);
         // 草稿态成功后父层以 key 重挂载本组件（本实例状态随卸载销毁），无需本地善后；
         // 复活态同实例平滑转绑定态（父层仅回写 session）→ 实发图按 id 清队（预览种子接管
         // 缩略图），否则队列残留导致下一条回复重复携带同批图
@@ -462,6 +484,8 @@ export function AgentChatPanel({
     try {
       const msg = await api.postChatMessage(sessionId, content, imageIds);
       setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+      // T-124 发送成功 → 清该会话草稿（输入与队列已清，节流写入随即落空草稿 = 键移除）
+      clearChatDraft(sessionId);
       // 发送成功 → 本地预览种子接管实发图缩略图（同内容免再 fetch）；按实发 id 精准清队
       // （发送在途期间新入队的图保留在队列，不吞不丢）
       if (imageIds && imageIds.length > 0) {
