@@ -11,6 +11,7 @@ import { CHAT_IMAGE_MAX_PER_MSG, CHAT_TEXT_MAX, parseSummaryJson } from '@taskre
 import { Icon, type IconName } from './Icon';
 import { ImageLightbox, type LightboxImage } from './ImageLightbox';
 import { Markdown } from './Markdown';
+import { QuestionRecap } from './QuestionRecap';
 import { ToolActivityBar, type ToolActivityRow } from './ToolActivityBar';
 import { ApiClient, ApiError, getDefaultClient } from '../api/client';
 import { cacheKeys } from '../cache/keys';
@@ -155,12 +156,18 @@ function chatQuestionOptions(m: ChatMessage): string[] {
 
 /** 已答复态派生（T-116）：question 之后存在用户消息 → 已答复，answer = 其后首条用户消息内容
  *  （截断展示）。Hub 不另立已答复状态列——消息流即事实源（REST 全量与 chat.event 合并两路
- *  到达后派生结果一致；与任务侧 meta.answered 落库标记语义等价） */
-export function chatQuestionAnswered(messages: ChatMessage[], q: ChatMessage): { answered: boolean; answer?: string } {
+ *  到达后派生结果一致；与任务侧 meta.answered 落库标记语义等价）。
+ *  T-129：增补 fullAnswer（未截断全文）——只读回顾匹配选项与截断展示都用全文，
+ *  answer 仅承载标记行截断展示 */
+export function chatQuestionAnswered(
+  messages: ChatMessage[],
+  q: ChatMessage,
+): { answered: boolean; answer?: string; fullAnswer?: string } {
   const next = messages.find((m) => m.id > q.id && m.role === 'user');
   if (!next) return { answered: false };
-  const answer = next.content.trim();
-  return { answered: true, answer: answer.length > 60 ? `${answer.slice(0, 60)}…` : answer };
+  const full = next.content.trim();
+  const answer = full.length > 60 ? `${full.slice(0, 60)}…` : full;
+  return { answered: true, answer, fullAnswer: full };
 }
 
 export function AgentChatPanel({
@@ -642,7 +649,8 @@ export function AgentChatPanel({
             }
             // 待确认提问气泡（T-116，定稿「布局交互」）：虚线框卡片=question 形态——待答复：选项按钮
             // （点选=直接发送该选项，也可下方输入框自由作答）/无选项 →「（等待输入答复）」提示；
-            // 已答复（其后存在用户消息派生）：收敛 ✓ 标记；会话终止态（converted/closed）或发送
+            // 已答复（其后存在用户消息派生）：✓ 标记行 + 只读回顾行（T-129 方案 A：选项只读可见，
+            // 点选高亮 / 自由说明置灰+高亮条目）；会话终止态（converted/closed）或发送
             // 在途 → 按钮禁点置灰。与任务详情对话流 MessageBubble question 形态一致
             if (m.kind === 'question') {
               const options = chatQuestionOptions(m);
@@ -653,9 +661,15 @@ export function AgentChatPanel({
                     <div className="chat-question-text">{m.content}</div>
                     <div className="chat-question-options">
                       {answered.answered ? (
-                        <span className="answered-mark" data-testid={`chat-question-answered-${m.id}`}>
-                          ✓ 已答复{answered.answer ? `：${answered.answer}` : ''}
-                        </span>
+                        <>
+                          {/* 已答复标记行保留（状态锚点）；有选项时追加只读回顾行（T-129 方案 A） */}
+                          <span className="answered-mark" data-testid={`chat-question-answered-${m.id}`}>
+                            ✓ 已答复{answered.answer ? `：${answered.answer}` : ''}
+                          </span>
+                          {options.length > 0 ? (
+                            <QuestionRecap options={options} answer={answered.fullAnswer ?? ''} idPrefix={`chat-qrecap-${m.id}`} />
+                          ) : null}
+                        </>
                       ) : (
                         options.map((opt, i) => (
                           <button

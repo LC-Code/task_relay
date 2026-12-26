@@ -570,6 +570,7 @@ export function buildSessionReadMessage(sessionId: number): ChatMessageDTO {
     verdict: null,
     tool: null,
     options_json: null,
+    task_public_id: null,
     created_at: new Date().toISOString(),
   };
 }

@@ -1043,9 +1043,16 @@ describe('AgentChatPanel 待确认提问气泡（T-116）', () => {
     const post = calls.find((c) => c.method === 'POST' && c.path === '/api/chat/sessions/1/messages');
     expect(post).toBeDefined();
     expect((post?.body as { content?: string }).content).toBe('深蓝');
-    // 已答复派生：question 之后存在用户消息 → ✓ 标记（携答复内容），按钮收敛消失
+    // 已答复派生：question 之后存在用户消息 → ✓ 标记（携答复内容）
     await waitFor(() => expect(screen.getByTestId('chat-question-answered-2')).toHaveTextContent('✓ 已答复：深蓝'));
-    expect(screen.queryByTestId('chat-qopt-2-0')).toBeNull();
+    // T-129 只读回顾：选项按钮收敛，全部选项只读可见、点选条目高亮（无按钮语义禁点）
+    const bubble = screen.getByTestId('chat-msg-question-2');
+    expect(bubble.querySelectorAll('button')).toHaveLength(0);
+    expect(screen.getByTestId('chat-qrecap-2-opt-0')).toHaveTextContent('✓ 深蓝');
+    expect(screen.getByTestId('chat-qrecap-2-opt-0')).toHaveClass('qopt-recap-picked');
+    expect(screen.getByTestId('chat-qrecap-2-opt-1')).toHaveTextContent('藏蓝');
+    expect(screen.getByTestId('chat-qrecap-2-opt-1')).not.toHaveClass('qopt-recap-picked');
+    expect(screen.queryByTestId('chat-qrecap-2-note')).toBeNull();
   });
 
   it('无选项提问 → 「（等待输入答复）」提示、不渲染按钮', async () => {
@@ -1066,7 +1073,12 @@ describe('AgentChatPanel 待确认提问气泡（T-116）', () => {
     expect(mark.textContent).toContain('x'.repeat(60));
     expect(mark.textContent).toContain('…');
     expect(mark.textContent).not.toContain('x'.repeat(61));
-    expect(screen.queryByTestId('chat-qopt-2-0')).toBeNull();
+    // T-129 自由输入无匹配：全部选项置灰只读 + 高亮说明条目（卡内截断 60 字）
+    expect(screen.getByTestId('chat-qrecap-2-opt-0')).toHaveClass('qopt-recap-dim');
+    expect(screen.getByTestId('chat-qrecap-2-opt-2')).toHaveClass('qopt-recap-dim');
+    const note = screen.getByTestId('chat-qrecap-2-note');
+    expect(note.textContent).toContain(`✓ 我的说明：${'x'.repeat(60)}…`);
+    expect(note.textContent).not.toContain('x'.repeat(61));
   });
 
   it('自由输入答复（非点选）→ 同样派生已答复态', async () => {
@@ -1077,6 +1089,32 @@ describe('AgentChatPanel 待确认提问气泡（T-116）', () => {
     await user.type(screen.getByTestId('chat-input'), '藏蓝');
     await user.click(screen.getByTestId('chat-send'));
     await waitFor(() => expect(screen.getByTestId('chat-question-answered-2')).toHaveTextContent('✓ 已答复：藏蓝'));
+    // T-129：自由输入恰与选项文本一致 → 按点选处理，高亮该条目
+    expect(screen.getByTestId('chat-qrecap-2-opt-1')).toHaveClass('qopt-recap-picked');
+  });
+
+  it('T-129 自由输入无匹配选项 → 全部选项置灰只读 + 高亮「我的说明」条目', async () => {
+    const state = {
+      messages: [question({ id: 2 }), msg({ id: 3, role: 'user', content: '其实都可以，先按现有配色走一版看效果' })],
+    };
+    renderPanel({}, state);
+    await waitFor(() => expect(screen.getByTestId('chat-qrecap-2-opt-0')).toBeInTheDocument());
+    for (const i of [0, 1, 2]) {
+      expect(screen.getByTestId(`chat-qrecap-2-opt-${i}`)).toHaveClass('qopt-recap-dim');
+    }
+    const note = screen.getByTestId('chat-qrecap-2-note');
+    expect(note).toHaveClass('qopt-recap-note');
+    expect(note).toHaveTextContent('✓ 我的说明：其实都可以，先按现有配色走一版看效果');
+    // 只读回顾形态：卡内无按钮语义（不可点击）
+    expect(screen.getByTestId('chat-msg-question-2').querySelectorAll('button')).toHaveLength(0);
+  });
+
+  it('T-129 已答复但无选项 → 仅 ✓ 标记行，不渲染只读回顾条目', async () => {
+    const state = { messages: [question({ id: 4, options_json: null }), msg({ id: 5, role: 'user', content: '都行' })] };
+    renderPanel({}, state);
+    await waitFor(() => expect(screen.getByTestId('chat-question-answered-4')).toHaveTextContent('✓ 已答复：都行'));
+    expect(screen.queryByTestId('chat-qrecap-4-opt-0')).toBeNull();
+    expect(screen.queryByTestId('chat-qrecap-4-note')).toBeNull();
   });
 
   it('只读会话（converted 归档）→ 选项按钮禁点置灰（终止态形态）', async () => {

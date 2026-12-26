@@ -3381,6 +3381,48 @@ button.tree-group-label:hover {
 .answered-mark {
   color: var(--ok);
   font-size: 12px;
+  /* 已答复态标记行独占一行：只读回顾选项（T-129）在其下自成一行 */
+  flex-basis: 100%;
+}
+
+/* T-129 已答复态只读回顾：选项条目 span 只读（无按钮语义、cursor default 禁点）；
+   点选匹配条目高亮（✓ 前缀），自由输入无匹配 → 全部置灰 + 高亮说明条目锚点。
+   两处容器（.msg-options / .chat-question-options）共用同一组类 */
+.qopt-recap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  padding: 4px 14px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: default;
+}
+.qopt-recap-dim {
+  color: var(--muted);
+  border-color: var(--border);
+  opacity: 0.55;
+}
+.qopt-recap-picked {
+  border-color: var(--ok);
+  color: var(--ok);
+  background: var(--diff-add-bg);
+  font-weight: 600;
+}
+.qopt-recap-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  border: 1px solid var(--ok);
+  border-radius: 13px;
+  padding: 4px 14px;
+  font-size: 12px;
+  color: var(--ok);
+  background: var(--diff-add-bg);
+  font-weight: 600;
 }
 
 .composer {

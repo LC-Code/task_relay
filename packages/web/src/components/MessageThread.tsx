@@ -1,6 +1,7 @@
 import { useState, type ReactElement } from 'react';
 import { Icon } from './Icon';
 import { Markdown } from './Markdown';
+import { QuestionRecap } from './QuestionRecap';
 import { formatDateTime, parseJsonSafe } from '../format';
 import type { Message } from '../api/types';
 
@@ -29,7 +30,8 @@ export interface MessageBubbleProps {
 }
 
 /**
- * 单条消息气泡：角色由 author_type 决定（我/Agent/系统）；question 含选项按钮/已答复标记。
+ * 单条消息气泡：角色由 author_type 决定（我/Agent/系统）；question 含选项按钮/已答复标记；
+ * 已答复态追加只读回顾行（T-129 方案 A，QuestionRecap 共享组件）。
  * 正文渲染分级（T-58/详情页重构）：agent 消息接共享 Markdown（叙述含标题/列表/代码块）；
  * user/system 保持纯文本（沿用聊天面板先例——用户随手写的 #/- 不该被意外渲染）。
  * Markdown 组件保证安全（raw HTML 转义为字面文本、禁协议链接，第三方安全审计 xss.tp 覆盖）。
@@ -61,9 +63,13 @@ export function MessageBubble({ message, terminal, busy, onAnswer, hideHead = fa
       {m.kind === 'question' ? (
         <div className="msg-options">
           {answered.answered ? (
-            <span className="answered-mark" data-testid={`answered-${m.id}`}>
-              已答复{answered.answer ? `：${answered.answer}` : ''}
-            </span>
+            <>
+              {/* 已答复标记行保留（状态锚点）；有选项时追加只读回顾行（T-129 方案 A） */}
+              <span className="answered-mark" data-testid={`answered-${m.id}`}>
+                已答复{answered.answer ? `：${answered.answer}` : ''}
+              </span>
+              {options.length > 0 ? <QuestionRecap options={options} answer={answered.answer ?? ''} idPrefix={`qrecap-${m.id}`} /> : null}
+            </>
           ) : (
             options.map((opt, i) => (
               <button
