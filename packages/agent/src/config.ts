@@ -118,7 +118,10 @@ export function validateConfig(raw: unknown, env: ValidateEnv = {}): ValidateRes
   if (c.claude_cli_path !== undefined && (typeof c.claude_cli_path !== 'string' || c.claude_cli_path.length === 0)) {
     errors.push('claude_cli_path');
   }
-  if (c.attach_cache_max_mb !== undefined && (typeof c.attach_cache_max_mb !== 'number' || c.attach_cache_max_mb <= 0)) {
+  if (
+    c.attach_cache_max_mb !== undefined &&
+    (typeof c.attach_cache_max_mb !== 'number' || !Number.isFinite(c.attach_cache_max_mb) || c.attach_cache_max_mb <= 0)
+  ) {
     errors.push('attach_cache_max_mb');
   }
   if (c.permission_mode === 'bypass' && env.isRoot === true) errors.push('bypass_requires_non_root');

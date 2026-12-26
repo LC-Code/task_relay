@@ -85,12 +85,13 @@ describe('/api/agent/* 独立限速配额（T-113）', () => {
   it('trustProxy 分桶：XFF 隔离全局 120/分预算（A 桶耗尽不影响 B 桶）', async () => {
     const hit = (xff: string): Promise<number> =>
       app.inject({ method: 'GET', url: '/api/agents', headers: { authorization: `Bearer ${userToken}`, 'x-forwarded-for': xff } }).then((r) => r.statusCode);
-    // A 桶打满全局预算 120（前 119 + 第 120 次仍 200）
-    for (let i = 0; i < 119; i++) expect(await hit('9.9.9.1')).toBe(200);
-    expect(await hit('9.9.9.1')).toBe(200); // 第 120 次：预算内
+    // A 桶打满全局预算 120（前 119 + 第 120 次仍 200）；请求头带伪造最左值（Caddy 追加语义下
+    // 头部 = 「伪造值, 真实IP」）——桶键必须是右侧真实 IP 而非最左伪造值（防公网 XFF 绕过限速）
+    for (let i = 0; i < 119; i++) expect(await hit('5.5.5.5, 9.9.9.1')).toBe(200);
+    expect(await hit('5.5.5.5, 9.9.9.1')).toBe(200); // 第 120 次：预算内
     // B 桶（反代后另一真实客户端）不受 A 桶耗尽影响——trustProxy 关时此处会 429（单桶共用）
     expect(await hit('9.9.9.2')).toBe(200);
-    // A 桶第 121 次：超预算 429（全局限速仍生效，登录等严格限速另测）
+    // 不带伪造值的同真实 IP 请求与带伪造值同桶：A 已耗尽 → 429（若桶键=最左伪造值此处会 200）
     expect(await hit('9.9.9.1')).toBe(429);
   });
 });

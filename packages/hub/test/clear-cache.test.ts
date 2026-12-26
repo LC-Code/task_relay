@@ -125,6 +125,50 @@ describe('POST /api/agents/:id/clear-cache（T-113）', () => {
     ws.close();
   });
 
+  it('在途等待期间重连 supersede → 新连接补发 cache_clear，ack 收敛 200（旧连接迟到 close 不误报 409）', async () => {
+    const { agent, token } = mkAgent(ctx.db, ownerId, projectId);
+    const ws1 = await connectAgent(ctx.port, token);
+    sendJson(ws1, {
+      type: 'hello',
+      protocol: 1,
+      hostname: 'cc-host-1',
+      version: '0.3.18',
+      project_id: projectId,
+      allowed_workdirs: [],
+      max_concurrency: 1,
+      running_tasks: [],
+      completed_pending: [],
+      caps: ['cache_clear'],
+    });
+    await once(ws1, (m) => m.type === 'hello_ok', 'hello_ok ws1');
+    const req = ctx.app.inject({ method: 'POST', url: `/api/agents/${agent.id}/clear-cache`, headers: auth(ownerToken), payload: {} });
+    await sleep(100); // 帧已发于 ws1、等待挂起中
+    // 新连接取代旧连接（hello → hub 补发 cache_clear 到新连接）；补发监听先于 hello 挂好防帧竞态
+    const ws2 = await connectAgent(ctx.port, token);
+    const resentP = once(ws2, (m) => m.type === 'cache_clear', 'resent cache_clear');
+    sendJson(ws2, {
+      type: 'hello',
+      protocol: 1,
+      hostname: 'cc-host-2',
+      version: '0.3.18',
+      project_id: projectId,
+      allowed_workdirs: [],
+      max_concurrency: 1,
+      running_tasks: [],
+      completed_pending: [],
+      caps: ['cache_clear'],
+    });
+    await once(ws2, (m) => m.type === 'hello_ok', 'hello_ok ws2');
+    const resent = await resentP;
+    expect(resent.type).toBe('cache_clear');
+    sendJson(ws2, { type: 'cache_cleared', ok: true, freed_bytes: 7 });
+    const res = await req;
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ ok: true, freed_bytes: 7 });
+    ws1.close();
+    ws2.close();
+  });
+
   it('等待 ack 期间断线 → 409 agent_offline（收敛不悬挂）', async () => {
     const { agent, token } = mkAgent(ctx.db, ownerId, projectId);
     const ws = await connectAgentWithCaps(agent.id, token, ['cache_clear']);

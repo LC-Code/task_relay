@@ -84,6 +84,7 @@ async function fetchWithRetry(
     try {
       const res = await fetchFn(url, { headers });
       if (res.ok || !retryableStatus(res.status)) return res;
+      res.body?.cancel().catch(() => undefined); // 丢弃可重试响应体：释放连接不靠 GC
       lastStatus = res.status;
       lastRetryAfter = retryAfterMs(res);
     } catch (err) {
@@ -122,9 +123,13 @@ async function downloadFiles(
       if (deps.cache) {
         const cached = await deps.cache.get(channel, att.id, name);
         if (cached) {
-          await copyFile(cached, dest);
-          paths.push(dest);
-          continue;
+          try {
+            await copyFile(cached, dest);
+            paths.push(dest);
+            continue;
+          } catch {
+            // entry 被并发清除（clear-cache 竞态）等 FS 异常 → 回落回源（best-effort 承诺：缓存失败不阻断主流程）
+          }
         }
       }
       const res = await fetchWithRetry(fetchFn, urlFor(att.id), { 'x-agent-key': `Bearer ${deps.agentToken}` }, sleep);

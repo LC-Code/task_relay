@@ -42,11 +42,20 @@ export interface AppOptions {
  * Hub Fastify 实例装配：CORS 白名单 + 全局限速 + 统一错误 envelope（生产不回显堆栈/SQL）。
  * 路由挂载顺序：auth → （后续 phase：tasks/agents/projects/schedules/artifacts/ws）。
  */
+/** T-113 审查修复：trustProxy 只信回跳代理（生产 allinone = Caddy→hub 同容器 loopback）。
+ *  trust-all 下 proxy-addr 取 XFF **最左**条目，而 Caddy 对客户端自带 XFF 是追加而非覆盖——
+ *  最左值公网客户端可伪造 → 全部 IP 限速（含登录暴破防护）可绕过、限速桶表无界增长。
+ *  回跳谓词下 req.ip = 自右剥可信跳后首个不可信地址 = 代理所见真实客户端 IP，伪造值被忽略。 */
+function isLoopbackProxyHop(addr: string): boolean {
+  const normalized = addr.startsWith('::ffff:') ? addr.slice(7) : addr;
+  return normalized === '::1' || normalized.startsWith('127.');
+}
+
 export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
-  // T-113：trustProxy 开——生产 Caddy 反代下 req.ip 取真实客户端（X-Forwarded-For），
+  // T-113：trustProxy（回跳谓词）——生产 Caddy 反代下 req.ip 取真实客户端（X-Forwarded-For），
   // 限速按真实 IP 分桶（此前全流量共用反代单桶，并发任务拉附件极易撞线）；
   // 直连部署（无 XFF）回落 socket IP，语义不变
-  const app = Fastify({ logger: opts.logger ?? false, trustProxy: true });
+  const app = Fastify({ logger: opts.logger ?? false, trustProxy: isLoopbackProxyHop });
 
   await app.register(cors, { origin: opts.corsOrigins ?? false });
   await app.register(multipart, { limits: { fileSize: 20 * 1024 * 1024 } });

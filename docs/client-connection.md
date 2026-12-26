@@ -376,7 +376,9 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
 ### 1.12 附件下载可靠性与缓存（T-113：限速分桶 / 下载重试 / 缓存优先 / 清除）
 - **根因**：Hub 全局限速 120 次/分且生产 Caddy 反代未开 trustProxy——web 与各 agent 共用反代单 IP 桶，
   并发任务/聊天回合拉附件（`GET /api/agent/uploads|artifacts/:id`）撞线 → agent 单次 429 即整体判失败。
-- **Hub 限速分桶**：`trustProxy` 开（req.ip 取真实客户端 XFF）；`/api/agent/*` 机器流量独立配额
+- **Hub 限速分桶**：`trustProxy` 回跳谓词（只信 loopback 代理跳——生产 allinone Caddy→hub 同容器；
+  req.ip = 自右剥可信跳后首个不可信地址 = 代理所见真实客户端 IP；**不 trust-all**：Caddy 对客户端
+  自带 XFF 是追加而非覆盖，trust-all 取最左伪造值可绕过全部 IP 限速）；`/api/agent/*` 机器流量独立配额
   **600 次/分**（rest.ts `AGENT_RATE_LIMIT_CONFIG` 路由级覆盖）；登录等严格限速路由级覆盖不动。
 - **Agent 下载重试**（attachments.ts `fetchWithRetry`）：429/5xx/网络错有界指数退避（≤4 次尝试，
   base 500ms ×2^n，尊重 `Retry-After`（秒/HTTP-date，上限 30s））；404/403 等即失败不重试；
@@ -388,8 +390,9 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
 - **清除缓存**：Agents 页行内「清除缓存」按钮（caps 含 cache_clear 才显示）→
   `POST /api/agents/:id/clear-cache`（IDOR：属主/管理员可点、他人 404；前置在线+caps，
   否则 409 agent_offline/cache_clear_unsupported）→ hub 下发 `cache_clear` 帧 → agent 删目录回
-  `cache_cleared{ok,freed_bytes?,error?}` → hub 收敛 REST（断线 409、ack 超时 504、agent 报失败 502）→
-  UI 横幅提示释放字节数或错误码。
+  `cache_cleared{ok,freed_bytes?,error?}` → hub 收敛 REST（断线 409、重复请求 409、ack 超时 504、
+  agent 报失败 502）→ UI 横幅提示释放字节数或错误码。在途等待期间 agent 重连/supersede：旧连接迟到
+  close 不结算等待（仅当前连接才结算），hub 在新连接 hello 时**补发 cache_clear** 收敛 ack。
 
 ## 2. Web 接入
 - 登录→JWT（localStorage v1 取舍）；REST Bearer；WS 一次性 ticket（POST /api/ws/ticket→

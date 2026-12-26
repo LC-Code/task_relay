@@ -81,6 +81,9 @@ describe('validateConfig / loadConfig', () => {
     expect(validateConfig({ ...base, attach_cache_max_mb: 0 }).ok).toBe(false);
     expect(validateConfig({ ...base, attach_cache_max_mb: -5 }).ok).toBe(false);
     expect(validateConfig({ ...base, attach_cache_max_mb: '200' }).ok).toBe(false);
+    // 有限性校验：NaN/Infinity 拒绝（NaN 会使 LRU 逐出恒真删光 entry；Infinity 永不清理）
+    expect(validateConfig({ ...base, attach_cache_max_mb: NaN }).ok).toBe(false);
+    expect(validateConfig({ ...base, attach_cache_max_mb: Infinity }).ok).toBe(false);
   });
 
   it('claude_skills/claude_plugins/claude_mcp 透传与校验', () => {

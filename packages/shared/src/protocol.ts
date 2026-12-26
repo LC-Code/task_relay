@@ -424,6 +424,7 @@ export const AGENT_DOWN_FRAME = z.discriminatedUnion('type', [
   PongSchema,
   ReconcileRejectSchema,
   UpgradeSchema,
+  CacheClearSchema,
 ]);
 
 /* ---------- 用户 WS 推送判别联合 ---------- */

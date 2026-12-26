@@ -284,3 +284,16 @@ describe('downloadTaskImages 缓存（T-113）', () => {
     }
   });
 });
+
+describe('downloadTaskImages 缓存竞态回落（T-113 审查修复）', () => {
+  it('命中路径 copyFile 失败（entry 被并发清除）→ 回落回源成功，不整体失败', async () => {
+    const bogus = { get: async (): Promise<string | null> => '/nonexistent/entry.png', put: async (): Promise<void> => undefined } as unknown as AttachmentCache;
+    const { fetchFn, calls } = sequenceFetch([{ body: PNG }]);
+    const res = await downloadTaskImages(
+      { hubHttpBase: 'http://hub:8080', agentToken: 'tok', fetchFn, cache: bogus, sleep: noSleep },
+      { taskId: 'T-1', attachments: [{ id: 1, filename: 'a.png', mime_type: 'image/png', size: 4 }], destDir: mkDir() },
+    );
+    expect(res.ok).toBe(true);
+    expect(calls).toHaveLength(1); // 回源一次成功
+  });
+});

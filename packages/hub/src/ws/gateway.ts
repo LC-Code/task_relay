@@ -323,10 +323,12 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
     });
 
     socket.on('close', () => {
-      // T-113：断线收敛在途 clear-cache 等待（REST 409 agent_offline；超时轨道仍由 timer 兜底）
-      settleCacheClearWaiter(agent.id, (w) => w.reject(new Error('agent_offline')));
       const current = agentConns.get(agent.id);
+      // T-113：断线收敛在途 clear-cache 等待（REST 409 agent_offline；超时轨道仍由 timer 兜底）。
+      // 仅本连接仍为当前连接才结算——重连/supersede 竞态下新连接接管（hello 补发 cache_clear），
+      // 旧连接迟到 close 不得误报 409（agent 实际在线且新连接可收敛 ack）
       if (current === conn) {
+        settleCacheClearWaiter(agent.id, (w) => w.reject(new Error('agent_offline')));
         agentConns.delete(agent.id);
       } else if (current !== undefined) {
         return; // 被 supersede 的旧连接：新连接持有状态，不动
@@ -386,6 +388,9 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
           executor_type: agent.executor_type,
           protocol_version: String(PROTOCOL_VERSION),
         });
+        // T-113：在途 clear-cache 等待（帧曾发于旧连接、断线/supersede 丢失）→ 新连接补发
+        // （等待表未被旧连接 close 结算——close 守卫仅当前连接才结算，见 socket.on('close')）
+        if (cacheClearWaiters.has(agentId)) send(conn, { type: 'cache_clear' });
         applyReconciliation(agent.id, agent.user_id, hello.data);
         // 升级通道（§5/§6）：hello 接入天然版本核对（零轮询）——落后+caps → 推送；latest → 清状态。
         // 先于 dispatchForAgent：pushed 置位即派发排除生效（停领新活）。

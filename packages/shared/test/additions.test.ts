@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   AGENT_CONFIG_TO_WIRE,
+  AGENT_DOWN_FRAME,
   QuestionSchema,
   AGENT_UP_FRAME,
   ArtifactMetaSchema,
@@ -149,5 +150,18 @@ describe('QuestionSchema（ASK 帧，PRD F4）', () => {
 
   it('判别联合识别 question 帧', () => {
     expect(AGENT_UP_FRAME.safeParse({ type: 'question', task_id: 'T-1', content: 'q' }).success).toBe(true);
+  });
+});
+
+describe('T-113 缓存清除帧（cache_clear 下行 / cache_cleared 上行）', () => {
+  it('AGENT_DOWN_FRAME 收 cache_clear（无载荷）；多余键拒绝（strict）', () => {
+    expect(AGENT_DOWN_FRAME.safeParse({ type: 'cache_clear' }).success).toBe(true);
+    expect(AGENT_DOWN_FRAME.safeParse({ type: 'cache_clear', junk: 1 }).success).toBe(false);
+  });
+
+  it('AGENT_UP_FRAME 收 cache_cleared{ok}；freed_bytes 负数拒绝', () => {
+    expect(AGENT_UP_FRAME.safeParse({ type: 'cache_cleared', ok: true, freed_bytes: 1024 }).success).toBe(true);
+    expect(AGENT_UP_FRAME.safeParse({ type: 'cache_cleared', ok: false, error: 'disk' }).success).toBe(true);
+    expect(AGENT_UP_FRAME.safeParse({ type: 'cache_cleared', ok: true, freed_bytes: -1 }).success).toBe(false);
   });
 });

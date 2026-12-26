@@ -1,4 +1,4 @@
-import { mkdir, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 /**
@@ -71,7 +71,10 @@ export class AttachmentCache {
     const dir = this.entryDir(channel, id);
     try {
       await mkdir(dir, { recursive: true });
-      await writeFile(join(dir, filename), buf);
+      // 原子写：tmp 落盘后 rename 替换——回写中途崩溃不留半文件污染缓存（后续 get 命中损坏图永不修复）
+      const tmp = join(dir, `.tmp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+      await writeFile(tmp, buf);
+      await rename(tmp, join(dir, filename));
       await utimes(dir, new Date(), new Date());
       await this.evict();
     } catch {
@@ -121,6 +124,7 @@ export async function handleCacheClearFrame(send: (frame: Record<string, unknown
     const { freed_bytes } = await cache.clear();
     send({ type: 'cache_cleared', ok: true, freed_bytes });
   } catch (err) {
-    send({ type: 'cache_cleared', ok: false, error: err instanceof Error ? err.message : 'clear_failed' });
+    // 截断 500 对齐 CacheClearedAckSchema error 上限（超限 hub strict 校验整帧丢弃退化为 504）
+    send({ type: 'cache_cleared', ok: false, error: (err instanceof Error ? err.message : 'clear_failed').slice(0, 500) });
   }
 }
