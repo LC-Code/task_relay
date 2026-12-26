@@ -565,6 +565,7 @@ export function buildSessionReadMessage(sessionId: number): ChatMessageDTO {
     error: null,
     attachments: [],
     milestone: null,
+    task_public_id: null,
     inject_state: null,
     verdict: null,
     tool: null,
