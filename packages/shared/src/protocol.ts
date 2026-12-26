@@ -275,6 +275,19 @@ export const UpgradeFailedSchema = z
   })
   .strict();
 
+/** Agent→Hub：附件缓存清除回执（T-113）。ok=false + error 人读原因（如磁盘删除失败）；
+ *  freed_bytes = 本次清除释放字节数（成功时携带，UI 提示用）。hub 侧 REST 等待本帧收敛
+ *  POST /api/agents/:id/clear-cache（断线/超时各自收敛错误码）。 */
+export const CacheClearedAckSchema = z
+  .object({
+    type: z.literal('cache_cleared'),
+    ok: z.boolean(),
+    freed_bytes: z.number().int().nonnegative().optional(),
+    error: z.string().max(500).optional(),
+  })
+  .strict();
+export type CacheClearedAck = z.infer<typeof CacheClearedAckSchema>;
+
 export const AGENT_UP_FRAME = z.discriminatedUnion('type', [
   HelloSchema.extend({ type: z.literal('hello') }).strict(),
   StartedSchema,
@@ -298,6 +311,7 @@ export const AGENT_UP_FRAME = z.discriminatedUnion('type', [
   UpgradeDeferredSchema,
   UpgradeDoneSchema,
   UpgradeFailedSchema,
+  CacheClearedAckSchema,
 ]);
 
 /* ---------- Agent 下行帧 ---------- */
@@ -395,6 +409,10 @@ export const UpgradeSchema = z
     tasks: z.array(PublicId).max(200).optional(),
   })
   .strict();
+
+/** Hub→Agent：清除本地附件缓存（T-113）。Agent 删除 attach-cache 目录后回 cache_cleared ack；
+ *  旧 agent 无缓存模块不识别此帧（unknown-frame 安全忽略），hub 以 caps 前置拒绝不产生半态。 */
+export const CacheClearSchema = z.object({ type: z.literal('cache_clear') }).strict();
 
 export const AGENT_DOWN_FRAME = z.discriminatedUnion('type', [
   HelloOkSchema,

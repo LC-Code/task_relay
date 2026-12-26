@@ -30,6 +30,7 @@ const ICONS = [
   'clock',
   'copy',
   'copy-x',
+  'eraser',
   'download',
   'expand',
   'git-branch',

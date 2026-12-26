@@ -43,10 +43,15 @@ export interface AppOptions {
  * 路由挂载顺序：auth → （后续 phase：tasks/agents/projects/schedules/artifacts/ws）。
  */
 export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
-  const app = Fastify({ logger: opts.logger ?? false });
+  // T-113：trustProxy 开——生产 Caddy 反代下 req.ip 取真实客户端（X-Forwarded-For），
+  // 限速按真实 IP 分桶（此前全流量共用反代单桶，并发任务拉附件极易撞线）；
+  // 直连部署（无 XFF）回落 socket IP，语义不变
+  const app = Fastify({ logger: opts.logger ?? false, trustProxy: true });
 
   await app.register(cors, { origin: opts.corsOrigins ?? false });
   await app.register(multipart, { limits: { fileSize: 20 * 1024 * 1024 } });
+  // 全局限速 120/分（浏览器流量）；/api/agent/* 机器流量独立高配额见 rest.ts AGENT_RATE_LIMIT；
+  // 登录等严格限速路由级覆盖不动（auth/routes.ts）
   await app.register(rateLimit, { max: 120, timeWindow: '1 minute' });
   // T-90 gzip 压缩：hub 进程内压缩覆盖全部部署形态（生产 Caddy 边缘配置不在仓库，
   // 只改 nginx 容器 gzip 到不了浏览器）；threshold 1KB 以下小响应不压（省 CPU）

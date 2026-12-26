@@ -751,3 +751,41 @@ describe('Agents 页升级可见性（docs/agent-upgrade.md §4，一期）', ()
     await waitFor(() => expect(screen.getByTestId('agent-version-10')).toHaveTextContent('0.2.0+abc1234'));
   });
 });
+describe('AgentsPage 清除缓存（T-113）', () => {
+  function cacheRoutes(over: { caps?: string[]; clearStatus?: number } = {}): FakeHandler {
+    return routeTable({
+      'GET /api/projects': { body: { projects: [project({ id: 1, name: 'proj-a' })] } },
+      'GET /api/agents': { body: { agents: [agent({ id: 10, caps: over.caps ?? ['upgrade', 'inject', 'cache_clear'] })] } },
+      'POST /api/agents/10/clear-cache': over.clearStatus
+        ? { status: over.clearStatus, body: { error: 'agent_offline' } }
+        : { body: { ok: true, freed_bytes: 2 * 1024 * 1024 } },
+    });
+  }
+
+  it('caps 含 cache_clear → 行内「清除缓存」按钮；点击成功 → 结果横幅提示释放字节数', async () => {
+    const user = userEvent.setup();
+    renderAgents(cacheRoutes());
+    const row = await screen.findByTestId('agent-row-10');
+    const btn = within(row).getByTestId('agent-clear-cache-10');
+    await user.click(btn);
+    const notice = await screen.findByTestId('cache-clear-notice');
+    expect(notice).toHaveTextContent('已清除 agent-one 附件缓存');
+    expect(notice).toHaveTextContent('2.0 MB');
+  });
+
+  it('清除失败 → 横幅展示错误码（form-error 语义）', async () => {
+    const user = userEvent.setup();
+    renderAgents(cacheRoutes({ clearStatus: 409 }));
+    const row = await screen.findByTestId('agent-row-10');
+    await user.click(within(row).getByTestId('agent-clear-cache-10'));
+    const notice = await screen.findByTestId('cache-clear-notice');
+    expect(notice).toHaveTextContent('清除缓存失败：agent_offline');
+    expect(notice.className).toContain('form-error');
+  });
+
+  it('caps 不含 cache_clear（旧 agent）→ 不显示清除缓存按钮', async () => {
+    renderAgents(cacheRoutes({ caps: ['upgrade', 'inject'] }));
+    const row = await screen.findByTestId('agent-row-10');
+    expect(within(row).queryByTestId('agent-clear-cache-10')).toBeNull();
+  });
+});

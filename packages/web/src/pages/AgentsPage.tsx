@@ -130,6 +130,8 @@ export function AgentsPage(): ReactElement {
   const [editTarget, setEditTarget] = useState<Agent | null>(null);
   const [upgradeTarget, setUpgradeTarget] = useState<Agent | null>(null);
   const [forceTarget, setForceTarget] = useState<Agent | null>(null);
+  // T-113 清除缓存结果提示（成功=释放字节数；失败=错误码），与加载失败横幅分离
+  const [cacheNotice, setCacheNotice] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null);
   const [lastRevealed, setLastRevealed] = useState<{ id: number; token: string } | null>(null);
   const { state: guideCopyState, run: runGuideCopy } = useCopyFeedback();
   const { state: macCopyState, run: runMacCopy } = useCopyFeedback();
@@ -229,6 +231,18 @@ export function AgentsPage(): ReactElement {
     }
   };
 
+  // T-113 清除附件缓存：hub 下发 cache_clear 帧等 agent ack 收敛（秒级），结果横幅提示
+  const clearAgentCache = async (agent: Agent): Promise<void> => {
+    setCacheNotice(null);
+    try {
+      const res = await client.clearCache(agent.id);
+      const mb = (res.freed_bytes / (1024 * 1024)).toFixed(1);
+      setCacheNotice({ text: `已清除 ${agent.name} 附件缓存（释放 ${mb} MB；后续执行按需重新拉取）`, kind: 'ok' });
+    } catch (err) {
+      setCacheNotice({ text: `清除缓存失败：${err instanceof ApiError ? err.code : 'clear_cache_failed'}`, kind: 'err' });
+    }
+  };
+
   const confirmDelete = async (): Promise<void> => {
     if (!deleteTarget) return;
     try {
@@ -265,6 +279,12 @@ export function AgentsPage(): ReactElement {
       {error ? (
         <p role="alert" className="form-error">
           加载失败：{error}
+        </p>
+      ) : null}
+
+      {cacheNotice ? (
+        <p role="status" className={cacheNotice.kind === 'err' ? 'form-error' : 'hint'} data-testid="cache-clear-notice">
+          {cacheNotice.text}
         </p>
       ) : null}
 
@@ -380,6 +400,19 @@ export function AgentsPage(): ReactElement {
                     <Icon name="circle-arrow-up" />
                     强制升级
                   </button>
+                ) : null}
+                {a.caps?.includes('cache_clear') ? (
+                  <>
+                    <button
+                      type="button"
+                      data-testid={`agent-clear-cache-${a.id}`}
+                      title="删除该机器上的附件缓存目录（平时按容量 LRU 自动逐出；清除后按需重新拉取）"
+                      onClick={() => void clearAgentCache(a)}
+                    >
+                      <Icon name="eraser" />
+                      清除缓存
+                    </button>{' '}
+                  </>
                 ) : null}
                 <button type="button" data-testid={`agent-delete-${a.id}`} onClick={() => setDeleteTarget(a)}>
                   <Icon name="trash-2" />

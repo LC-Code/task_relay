@@ -19,6 +19,7 @@ import { WorkdirLock } from './queue.js';
 import { uploadArtifactFile } from './uploader.js';
 import { cliQuery, resolveClaudeCli } from './cli-executor.js';
 import { downloadChatImages, downloadTaskImages } from './attachments.js';
+import { AttachmentCache, DEFAULT_ATTACH_CACHE_MAX_MB, handleCacheClearFrame } from './attach-cache.js';
 
 /**
  * Agent 守护进程入口（deploy/agent-install.sh 安装为 systemd 服务）。
@@ -48,6 +49,12 @@ async function main(): Promise<void> {
   for (const [k, v] of Object.entries(loadEnvFile(confDir))) {
     if (process.env[k] === undefined) process.env[k] = v;
   }
+
+  // T-113 附件持久缓存（任务/聊天两通道共用）：命中直拷免回源；容量 LRU 逐出（缺省 200MB，config 可调）
+  const attachCache = new AttachmentCache({
+    root: join(confDir, 'attach-cache'),
+    maxBytes: (cfg.attach_cache_max_mb ?? DEFAULT_ATTACH_CACHE_MAX_MB) * 1024 * 1024,
+  });
 
   // 自定义 Claude 配置源文件物化到自管根（projectConfigRoot 项目级 source；不碰用户 settings.json）
   const claudeRoot = join(confDir, 'claude-root');
@@ -409,7 +416,7 @@ async function main(): Promise<void> {
         let prompt = assign.prompt;
         if (assign.attachments && assign.attachments.length > 0) {
           const dl = await downloadTaskImages(
-            { hubHttpBase: httpBase, agentToken: cfg.agent_token },
+            { hubHttpBase: httpBase, agentToken: cfg.agent_token, cache: attachCache },
             { taskId: assign.task_id, attachments: assign.attachments, destDir: join(confDir, 'task-inputs', assign.task_id) },
           );
           if (!dl.ok) {
@@ -553,7 +560,7 @@ async function main(): Promise<void> {
           idleTimeoutS: cfg.idle_timeout_s, // T-102 双轨超时：聊天回合同活性熔断轨道
           downloadImages: ({ chatId, messageId, images }) =>
             downloadChatImages(
-              { hubHttpBase: httpBase, agentToken: cfg.agent_token },
+              { hubHttpBase: httpBase, agentToken: cfg.agent_token, cache: attachCache },
               { images, destDir: join(confDir, 'chat-inputs', `${chatId}-${messageId}`) },
             ),
           cleanupImages: (chatId, messageId) => {
@@ -600,6 +607,11 @@ async function main(): Promise<void> {
           return;
         }
         aborts.get(taskId)?.abort();
+        return;
+      }
+      /* ---------- T-113 清除附件缓存：hub 下发（Agents 页按钮）→ 删 attach-cache 目录 → 回 ack ---------- */
+      case 'cache_clear': {
+        await handleCacheClearFrame((f) => conn.send(f), attachCache);
         return;
       }
       case 'upgrade': {

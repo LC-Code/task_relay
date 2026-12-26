@@ -78,7 +78,8 @@ cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web
 - **机制细节一律查 docs，本文件不重复**：需求沟通聊天全体系（会话中心/三态/接续复活/草稿态/搜索/
   进度卡/指令注入/独立线程只读约束/图片与 svg 定稿转存）→ `docs/client-connection.md` §1.8；
   执行中实时 diff → §1.10；超时双轨与活性可视化 → §1.11；升级通道与取消回滚 →
-  `docs/agent-upgrade.md` + §1.9。
+  `docs/agent-upgrade.md` + §1.9；附件下载重试/缓存优先/清除（T-113：trustProxy 分桶 +
+  /api/agent/* 独立配额 + attach-cache LRU + cache_clear 帧）→ `docs/client-connection.md` §1.12。
 - **统计看板（T-110 一期）**：`tasks.waiting_since`（待确认停留时间戳，进/出 waiting_confirm 写/清）
   + `tasks.state_log_json`（状态流转记录，updateTaskStatus 单一执行点挂钩）；聚合 API =
   `GET /api/stats/overview`（hub `stats-service.ts` + `stats-routes.ts`，两级权限：普通用户恒 mine、

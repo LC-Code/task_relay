@@ -40,6 +40,8 @@ export interface AgentConfig {
   executor_backend?: 'cli' | 'sdk';
   /** 自定义 CLI 二进制路径（缺省：SDK 捆绑平台包原生二进制 → PATH claude） */
   claude_cli_path?: string;
+  /** 附件缓存容量上限 MB（T-113 LRU 逐出阈值）；缺省 200（DEFAULT_ATTACH_CACHE_MAX_MB）。须为正数 */
+  attach_cache_max_mb?: number;
 }
 
 export function segmentAwareContains(root: string, target: string): boolean {
@@ -116,6 +118,9 @@ export function validateConfig(raw: unknown, env: ValidateEnv = {}): ValidateRes
   if (c.claude_cli_path !== undefined && (typeof c.claude_cli_path !== 'string' || c.claude_cli_path.length === 0)) {
     errors.push('claude_cli_path');
   }
+  if (c.attach_cache_max_mb !== undefined && (typeof c.attach_cache_max_mb !== 'number' || c.attach_cache_max_mb <= 0)) {
+    errors.push('attach_cache_max_mb');
+  }
   if (c.permission_mode === 'bypass' && env.isRoot === true) errors.push('bypass_requires_non_root');
   if (errors.length > 0) return { ok: false, errors };
   return {
@@ -143,6 +148,7 @@ export function validateConfig(raw: unknown, env: ValidateEnv = {}): ValidateRes
       claude_settings_managed: c.claude_settings_managed === true,
       executor_backend: c.executor_backend === 'sdk' ? 'sdk' : 'cli',
       claude_cli_path: typeof c.claude_cli_path === 'string' ? c.claude_cli_path : undefined,
+      attach_cache_max_mb: typeof c.attach_cache_max_mb === 'number' ? c.attach_cache_max_mb : undefined,
     },
   };
 }

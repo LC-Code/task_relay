@@ -25,7 +25,7 @@ import { detectMime, downloadMeta, sanitizeFilename, uploadArtifact, applySvgDow
 import { materializeChatSvgUploads } from '../services/chat-svg.js';
 import { getChatSessionRow, toChatMessageDTO } from '../services/chat-service.js';
 import { isTerminal, agentUpgradeStatus, parseDiffFileMeta } from '@taskrelay/shared';
-import type { TaskStatus } from '@taskrelay/shared';
+import type { TaskStatus, CacheClearedAck } from '@taskrelay/shared';
 import { wsHub } from '../ws/gateway.js';
 import { cronMinIntervalOk, cronValid } from '../scheduler/index.js';
 import { loadBaselineSha256, loadBaselineVersion } from '../install/version.js';
@@ -33,6 +33,15 @@ import { UPGRADE_TARBALL_SRC, isInflightUpgrade, parseCaps, parseUpgradeInfo, se
 
 const SCHEDULE_PER_USER_CAP = 20;
 const ACTIVE_TASK_CAP = 200;
+
+/** T-113：/api/agent/* 机器流量（agent token）独立高配额——全局 120/分为浏览器流量预算，
+ *  并发任务/聊天回合拉附件（GET uploads/artifacts）极易撞线致 image_download_failed: http_429。
+ *  trustProxy 已开（app.ts）按真实客户端分桶；登录等严格限速路由级覆盖不受影响 */
+const AGENT_RATE_LIMIT = { max: 600, timeWindow: '1 minute' } as const;
+const AGENT_RATE_LIMIT_CONFIG = { rateLimit: AGENT_RATE_LIMIT };
+
+/** T-113：clear-cache REST 等待 cache_cleared ack 上限（ms）——超时收敛 504，断线收敛 409 */
+const CLEAR_CACHE_ACK_TIMEOUT_MS = 10_000;
 
 const pre = async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
   await authenticateBearer(req, reply);
@@ -260,6 +269,39 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     });
     app.log.info({ agentId: agent.id, cancelled }, 'force upgrade triggered (cancel + rollback + upgrade)');
     return { ok: true, cancelled };
+  });
+
+  /**
+   * 清除 agent 本地附件缓存（T-113）：下发 cache_clear 帧 → agent 删除 attach-cache 目录 →
+   * 回 cache_cleared ack → 本路由收敛后应答（UI 提示释放字节数）。
+   * IDOR：属主或管理员可点，他人 404（not_found 语义）；前置：在线 + caps cache_clear
+   * （旧 agent 无缓存模块，帧被安全忽略但 ack 永不会回，须前置拒绝不产生半态）。
+   */
+  app.post<{ Params: { id: string } }>('/api/agents/:id/clear-cache', { preHandler: pre }, async (req, reply) => {
+    const id = Number(req.params.id);
+    const agent = Number.isInteger(id) && id > 0 ? repo.getAgentById(req.server.db, id) : null;
+    if (!agent || (agent.user_id !== req.user!.id && req.user!.role !== 'admin')) return reply.code(404).send({ error: 'not_found' });
+    if (agent.status !== 'online' || !wsHub.agentConnected(agent.id)) return reply.code(409).send({ error: 'agent_offline' });
+    if (!parseCaps(agent.caps_json).includes('cache_clear')) return reply.code(409).send({ error: 'cache_clear_unsupported' });
+    let ack: CacheClearedAck;
+    try {
+      ack = await wsHub.requestCacheClear(agent.id, CLEAR_CACHE_ACK_TIMEOUT_MS);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : 'cache_clear_timeout';
+      if (reason === 'agent_offline') return reply.code(409).send({ error: 'agent_offline' });
+      if (reason === 'cache_clear_in_progress') return reply.code(409).send({ error: 'cache_clear_in_progress' });
+      return reply.code(504).send({ error: 'cache_clear_timeout' });
+    }
+    repo.insertAuditLog(req.server.db, {
+      actor_id: req.user!.id,
+      actor_type: 'user',
+      action: ack.ok ? 'agent_cache_clear' : 'agent_cache_clear_failed',
+      target: String(agent.id),
+      ip: req.ip,
+    });
+    if (!ack.ok) return reply.code(502).send({ error: 'cache_clear_failed' });
+    app.log.info({ agentId: agent.id, freed_bytes: ack.freed_bytes ?? 0 }, 'agent attachment cache cleared');
+    return { ok: true, freed_bytes: ack.freed_bytes ?? 0 };
   });
 
   app.post('/api/agents', { preHandler: pre }, async (req, reply) => {
@@ -721,7 +763,7 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
 
   /** 预上传图片下载（agent key；聊天回合 chat_assign.images → 本地临时目录供 Read 查看）。
    *  归属校验：upload.user_id 须与 agent 属主一致（聊天会话派发给同用户同项目 agent，先例 /api/agent/artifacts） */
-  app.get<{ Params: { id: string } }>('/api/agent/uploads/:id', async (req, reply) => {
+  app.get<{ Params: { id: string } }>('/api/agent/uploads/:id', { config: AGENT_RATE_LIMIT_CONFIG }, async (req, reply) => {
     const match = /^Bearer (.+)$/.exec(String(req.headers['x-agent-key'] ?? ''));
     const agent = match ? repo.getAgentByTokenHash(req.server.db, hashAgentToken(match[1])) : null;
     if (!agent) return reply.code(401).send({ error: 'unauthorized' });
@@ -735,7 +777,7 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
   });
 
   /* ---------- agent 产物上传（X-Agent-Key + multipart） ---------- */
-  app.post('/api/agent/artifacts', async (req, reply) => {
+  app.post('/api/agent/artifacts', { config: AGENT_RATE_LIMIT_CONFIG }, async (req, reply) => {
     const match = /^Bearer (.+)$/.exec(String(req.headers['x-agent-key'] ?? ''));
     const agent = match ? repo.getAgentByTokenHash(req.server.db, hashAgentToken(match[1])) : null;
     if (!agent) return reply.code(401).send({ error: 'unauthorized' });
@@ -772,7 +814,7 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
   });
 
   /* ---------- agent 产物下载（X-Agent-Key；仅本 agent 被派任务名下产物——任务图片下发链路） ---------- */
-  app.get<{ Params: { id: string } }>('/api/agent/artifacts/:id', async (req, reply) => {
+  app.get<{ Params: { id: string } }>('/api/agent/artifacts/:id', { config: AGENT_RATE_LIMIT_CONFIG }, async (req, reply) => {
     const match = /^Bearer (.+)$/.exec(String(req.headers['x-agent-key'] ?? ''));
     const agent = match ? repo.getAgentByTokenHash(req.server.db, hashAgentToken(match[1])) : null;
     if (!agent) return reply.code(401).send({ error: 'unauthorized' });

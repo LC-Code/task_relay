@@ -215,8 +215,10 @@ export const CHAT_PROGRESS_MAX_PER_TASK = 30;
 /** Agent 能力声明（hello.caps 可选字段的已知取值）：hub 以 caps 判定「可推送升级 / 仅手动」——
  *  机器判定靠能力声明，不靠版本算术（版本只用于排序与展示，§5）。旧 agent 无此字段 → 手动路径。
  *  inject=执行中指令注入（T-δ task_inject 帧识别与 stdin 写入；hub 对无此 cap 的 agent 拒绝
- *  注入确认 inject_unsupported——旧 agent 帧被安全忽略，注入会永卡 queued，须前置拒绝）。 */
-export const AGENT_CAPS = ['upgrade', 'inject'] as const;
+ *  注入确认 inject_unsupported——旧 agent 帧被安全忽略，注入会永卡 queued，须前置拒绝）。
+ *  cache_clear=附件缓存清除（T-113 cache_clear/cache_cleared 帧；hub 对无此 cap 的 agent 拒绝
+ *  cache_clear_unsupported——旧 agent 无缓存模块，帧被安全忽略但 ack 永不会回，须前置拒绝）。 */
+export const AGENT_CAPS = ['upgrade', 'inject', 'cache_clear'] as const;
 export type AgentCap = (typeof AGENT_CAPS)[number];
 
 /** 推送升级失败阶段（upgrade_failed.stage，§6 帧表）：download/sha256 校验/换包/依赖/任务回滚/监督器重启 */

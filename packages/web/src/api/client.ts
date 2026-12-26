@@ -318,6 +318,12 @@ export class ApiClient {
     return this.request<{ ok: boolean; cancelled: string[] }>('POST', `/api/agents/${agentId}/force-upgrade`, {});
   }
 
+  /** 清除 agent 本地附件缓存（T-113）：hub 下发 cache_clear 帧等 ack 收敛；
+   *  404 非属主/不存在；409 agent_offline / cache_clear_unsupported；502 清除失败；504 ack 超时 */
+  async clearCache(agentId: number): Promise<{ ok: boolean; freed_bytes: number }> {
+    return this.request<{ ok: boolean; freed_bytes: number }>('POST', `/api/agents/${agentId}/clear-cache`, {});
+  }
+
   async requeueTask(publicId: string): Promise<{ ok: boolean }> {
     return this.request<{ ok: boolean }>('POST', `/api/tasks/${encodeURIComponent(publicId)}/requeue`, {});
   }

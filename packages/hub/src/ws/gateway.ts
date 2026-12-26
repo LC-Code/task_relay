@@ -9,6 +9,7 @@ import {
   parseDiffFileMeta,
   PERMISSION_MODES,
   WAITING_REMIND_DEFAULT_S,
+  type CacheClearedAck,
   type TaskStatus,
 } from '@taskrelay/shared';
 import type { ChatMessageRow } from '../db/types.js';
@@ -42,9 +43,13 @@ export interface WsHub {
   dispatchForAgent(agentId: number): void;
   closeAgentConnection(agentId: number, code: number): void;
   dispatchProject(projectId: number): void;
+  /** T-113：下发 cache_clear 帧并等待 cache_cleared ack（超时 reject cache_clear_timeout；
+   *  连接断开 reject agent_offline）——POST /api/agents/:id/clear-cache 收敛用 */
+  requestCacheClear(agentId: number, timeoutMs: number): Promise<CacheClearedAck>;
 }
 
 const noop = (): void => {};
+const noopReject = (): Promise<never> => Promise.reject(new Error('gateway_not_ready'));
 export const wsHub: WsHub = {
   pushUser: noop,
   closeUser: noop,
@@ -54,6 +59,7 @@ export const wsHub: WsHub = {
   dispatchForAgent: noop,
   closeAgentConnection: noop,
   dispatchProject: noop,
+  requestCacheClear: noopReject,
 };
 
 export interface GatewayOptions {
@@ -95,6 +101,37 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
   const awaitingTerminal = new Map<number, Set<string>>();
   const offlineSince = new Map<number, number>();
   const handshakeAttempts = new Map<number, number[]>();
+  // T-113：clear-cache REST 等 ack 的挂起等待表（每 agent 至多一个；重复请求先收敛旧等待）
+  interface CacheClearWaiter {
+    resolve: (ack: CacheClearedAck) => void;
+    reject: (err: Error) => void;
+    timer: NodeJS.Timeout;
+  }
+  const cacheClearWaiters = new Map<number, CacheClearWaiter>();
+
+  const settleCacheClearWaiter = (agentId: number, settle: (w: CacheClearWaiter) => void): void => {
+    const w = cacheClearWaiters.get(agentId);
+    if (!w) return;
+    clearTimeout(w.timer);
+    cacheClearWaiters.delete(agentId);
+    settle(w);
+  };
+
+  wsHub.requestCacheClear = (agentId, timeoutMs) =>
+    new Promise<CacheClearedAck>((resolve, reject) => {
+      const conn = agentConns.get(agentId);
+      if (!conn || conn.socket.readyState !== conn.socket.OPEN) {
+        reject(new Error('agent_offline'));
+        return;
+      }
+      // 同 agent 重复请求：旧等待先 reject（新帧下发后以新 ack 收敛）
+      settleCacheClearWaiter(agentId, (w) => w.reject(new Error('cache_clear_in_progress')));
+      const timer = setTimeout(() => {
+        settleCacheClearWaiter(agentId, (w) => w.reject(new Error('cache_clear_timeout')));
+      }, timeoutMs);
+      cacheClearWaiters.set(agentId, { resolve, reject, timer });
+      send(conn, { type: 'cache_clear' });
+    });
 
   const send = (conn: Conn | undefined, frame: Record<string, unknown>): void => {
     if (conn && conn.socket.readyState === conn.socket.OPEN) conn.socket.send(JSON.stringify(frame));
@@ -286,6 +323,8 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
     });
 
     socket.on('close', () => {
+      // T-113：断线收敛在途 clear-cache 等待（REST 409 agent_offline；超时轨道仍由 timer 兜底）
+      settleCacheClearWaiter(agent.id, (w) => w.reject(new Error('agent_offline')));
       const current = agentConns.get(agent.id);
       if (current === conn) {
         agentConns.delete(agent.id);
@@ -307,6 +346,12 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
     const agent = getAgentById(db, agentId);
     if (!agent) return;
     switch (frame.type) {
+      // T-113：缓存清除回执 → 收敛 clear-cache REST 等待（无挂起等待=迟到 ack，安全丢弃）
+      case 'cache_cleared': {
+        const ack = frame as unknown as CacheClearedAck;
+        settleCacheClearWaiter(agentId, (w) => w.resolve(ack));
+        return;
+      }
       case 'hello': {
         const { type: _type, ...rest } = frame;
         void _type;

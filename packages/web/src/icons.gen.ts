@@ -15,6 +15,7 @@ export const ICON_NAMES = [
   'clock',
   'copy',
   'copy-x',
+  'eraser',
   'download',
   'expand',
   'git-branch',

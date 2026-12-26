@@ -73,6 +73,16 @@ describe('validateConfig / loadConfig', () => {
     if (withBudget.ok) expect(withBudget.config.max_budget_usd).toBe(12);
   });
 
+  it('attach_cache_max_mb 可选（T-113 LRU 阈值）：缺省 undefined；显式值须为正数', () => {
+    const ok = validateConfig(base);
+    expect(ok.ok).toBe(true);
+    if (ok.ok) expect(ok.config.attach_cache_max_mb).toBeUndefined();
+    expect(validateConfig({ ...base, attach_cache_max_mb: 200 }).ok).toBe(true);
+    expect(validateConfig({ ...base, attach_cache_max_mb: 0 }).ok).toBe(false);
+    expect(validateConfig({ ...base, attach_cache_max_mb: -5 }).ok).toBe(false);
+    expect(validateConfig({ ...base, attach_cache_max_mb: '200' }).ok).toBe(false);
+  });
+
   it('claude_skills/claude_plugins/claude_mcp 透传与校验', () => {
     const ok = validateConfig({
       ...base,

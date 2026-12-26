@@ -51,9 +51,10 @@ Hub:  校验 token_hash/协议版本(4409)/
       更新 agents.status/last_seen/allowed_workdirs/max_concurrency/version/caps 入库（hostname 入库为 location）
       版本核对（caps 含 upgrade 时）：落后基线→推送 upgrade 帧（§1.9）；latest→清推送状态
 Hub→Agent: hello_ok {agent_id, server_time, executor_type}
-稳态: 下行 assign/chat_assign/cancel/answer/task_inject(T-δ 执行中指令注入)/pong/reconcile_reject/upgrade；
+稳态: 下行 assign/chat_assign/cancel/answer/task_inject(T-δ 执行中指令注入)/pong/reconcile_reject/upgrade/
+      cache_clear(T-113 清除附件缓存)；
       上行 started/event_batch/complete/fail/cancelled_ack/ignored/ping/agent_ready/flush_done/reconcile/chat_reply/chat_fail/
-      chat_progress/task_inject_ack/upgrade_accepted/upgrade_deferred/upgrade_done/upgrade_failed
+      chat_progress/task_inject_ack/upgrade_accepted/upgrade_deferred/upgrade_done/upgrade_failed/cache_cleared(T-113)
 心跳: 30s ping；**连续 3 周期无 pong→判死→缓冲+退避重连**
 看门狗: last_seen>90s→offline；自判 offline 起 grace 120s→running/waiting_confirm→interrupted、
       assigned→pending
@@ -372,6 +373,24 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
   （时间戳序判定）；回答后离开 waiting_confirm 不再扫到；新一轮 question → 时间晚于旧提醒 →
   再提醒一次。任务状态不变、无自动取消/熔断；未绑定会话/会话归档的任务自然跳过。
 
+### 1.12 附件下载可靠性与缓存（T-113：限速分桶 / 下载重试 / 缓存优先 / 清除）
+- **根因**：Hub 全局限速 120 次/分且生产 Caddy 反代未开 trustProxy——web 与各 agent 共用反代单 IP 桶，
+  并发任务/聊天回合拉附件（`GET /api/agent/uploads|artifacts/:id`）撞线 → agent 单次 429 即整体判失败。
+- **Hub 限速分桶**：`trustProxy` 开（req.ip 取真实客户端 XFF）；`/api/agent/*` 机器流量独立配额
+  **600 次/分**（rest.ts `AGENT_RATE_LIMIT_CONFIG` 路由级覆盖）；登录等严格限速路由级覆盖不动。
+- **Agent 下载重试**（attachments.ts `fetchWithRetry`）：429/5xx/网络错有界指数退避（≤4 次尝试，
+  base 500ms ×2^n，尊重 `Retry-After`（秒/HTTP-date，上限 30s））；404/403 等即失败不重试；
+  重试耗尽保持原失败码语义（`http_<status>` / 网络错误消息）。
+- **Agent 缓存优先**（attach-cache.ts）：持久根 `<配置目录>/attach-cache/<channel>/<id>/`
+  （channel=artifacts|uploads 前缀消歧——两表 id 命名空间独立可撞）；任务/聊天两通道共用机制；
+  命中直拷 destDir 免回源，未命中回源并回写；逐出=容量 LRU（entry 目录 mtime 为使用时间，
+  缺省上限 **200MB**，agent config `attach_cache_max_mb` 可调）；缓存 best-effort（FS 异常不阻断主流程）。
+- **清除缓存**：Agents 页行内「清除缓存」按钮（caps 含 cache_clear 才显示）→
+  `POST /api/agents/:id/clear-cache`（IDOR：属主/管理员可点、他人 404；前置在线+caps，
+  否则 409 agent_offline/cache_clear_unsupported）→ hub 下发 `cache_clear` 帧 → agent 删目录回
+  `cache_cleared{ok,freed_bytes?,error?}` → hub 收敛 REST（断线 409、ack 超时 504、agent 报失败 502）→
+  UI 横幅提示释放字节数或错误码。
+
 ## 2. Web 接入
 - 登录→JWT（localStorage v1 取舍）；REST Bearer；WS 一次性 ticket（POST /api/ws/ticket→
   30s 单次原子→wss://…/api/ws?ticket=；nginx 日志脱敏；timingSafeEqual）
@@ -425,11 +444,12 @@ Web: 「下达接续」→POST tasks{followup_of}→新任务注入前情→闭�
 ## 6. shared 协议 schema 交付清单（Phase 0）
 - **迁移主表**（architecture §3 全枚举）+终止态守卫常量+单测
 - WS 帧穷举：下行 hello_ok/assign(chat_id? 伴随会话寻址)/chat_assign(images? 图片元数据≤3，不内联 base64)/cancel(rollback?)/answer/task_inject(T-δ
-  {task_id,message_id,content} 执行中指令注入——hello 重连对账重发，agent 按 message_id 幂等去重)/pong/reconcile_reject/upgrade；
+  {task_id,message_id,content} 执行中指令注入——hello 重连对账重发，agent 按 message_id 幂等去重)/pong/reconcile_reject/upgrade/
+  cache_clear(T-113 {type} 清除附件缓存——agent 删 attach-cache 目录回 cache_cleared ack；旧 agent 安全忽略，hub 以 caps cache_clear 前置拒绝)；
   上行 hello(caps?)/started/event_batch/complete/fail/question/cancelled_ack/ignored/ping/agent_ready/flush_done/reconcile/chat_reply/chat_fail/chat_progress(T-γ 任务进度)/
   chat_tool_activity(T-102 §1.11 对话线程回合内工具活动快照——Hub 合成 chat.event 行转发，不落库)/
   task_inject_ack(T-δ 注入状态回执 queued/injected/dropped)/task_live_diff(T-79 乙 §1.10 执行中实时 diff)/
-  upgrade_accepted/upgrade_deferred/upgrade_done/upgrade_failed；
+  upgrade_accepted/upgrade_deferred/upgrade_done/upgrade_failed/cache_cleared(T-113 {ok,freed_bytes?,error?} 清除回执)；
   关闭码 4401/4403/4409/4410/4429（聊天/升级通道无独立关闭码：聊天断线由 Hub 懒过期兜底 §1.8，
   升级断线由 outbox 补传 + hello 对账兜底 §1.9）
 - 轮询降级 DTO（12 端点含 reconcile/state/context）
