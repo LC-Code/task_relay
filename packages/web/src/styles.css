@@ -3,6 +3,8 @@
 :root {
   --bg: #0f172a;
   --bg-soft: #1e293b;
+  /* T-123 主区域标题栏横条底色：比 --bg 内容区深一阶，与内容区形成色调分界 */
+  --bg-deep: #0b1120;
   --panel: #1e293b;
   --panel-2: #273449;
   --border: #334155;
@@ -1192,12 +1194,29 @@ button.tree-group-label:hover {
 
 /* ---------- 看板 ---------- */
 
+/* T-123 标题栏独立横条：深一阶底色 + 底部 1px 分隔线 + 常驻浅阴影，负 margin 突破
+   app-main 内边距撑满主区域全宽；说明行（.page-desc，如有）收进横条内固定不随内容滚走。
+   z-index 让阴影与分隔线盖在从横条下穿过的内容之上 */
 .board-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 12px;
+  flex-wrap: wrap;
+  row-gap: 6px;
   flex: none; /* 页面三段式：标题区不随内容区滚动 */
+  position: relative;
+  z-index: 3;
+  margin: -20px -24px 12px; /* 突破 app-main 内边距（20px 24px），横条顶到主区域顶端 */
+  padding: 14px 24px 12px;
+  background: var(--bg-deep);
+  border-bottom: 1px solid var(--border);
+  box-shadow: 0 2px 10px rgba(2, 6, 23, 0.45);
+}
+
+/* 横条内说明行：独占一行（basis 100% 强制换行到标题行下方），随横条固定 */
+.board-header .page-desc {
+  flex: 1 0 100%;
+  margin: 0;
 }
 
 /* 便利贴墙：阶段竖向编列（全幅横带自上而下堆叠），带内便利贴全宽 2D 横铺 */
@@ -2692,14 +2711,11 @@ button.tree-group-label:hover {
 }
 /* 会话页双列各自独立滚动（骨架锁高后）：列表列与详情列互不牵连——
    列表列内滚、详情列 flex 纵向分段（操作行固定 + 面板吃满），消息区在面板内滚、输入常驻底部。
-   page-body 同步改 flex 纵向分段：说明段固定 + 双列区吃剩余高度——
-   否则 desc（文档流）+ 100% 双列叠加溢出容器，内容区出现一段幽灵滚动（用户反馈） */
+   page-body 保持 flex 纵向分段让双列区吃满剩余高度（T-123 后说明行已移入标题栏横条，
+   此处仅剩双列区一个子节点） */
 .chats-page .page-body {
   display: flex;
   flex-direction: column;
-}
-.chats-page .page-desc {
-  flex: none;
 }
 .chats-layout {
   flex: 1 1 auto;
@@ -5228,10 +5244,16 @@ a.notification-main:hover {
   }
 
   /* 页头窄屏（T-69）：标题永不折行（会话页曾因右侧双控件挤压竖排成「会/话」两行）；
-     一行放不下时操作区整行换到标题下方 */
+     一行放不下时操作区整行换到标题下方。
+     T-123：横条突破 mobile-main 内边距（12px 14px）撑满全宽；移动端整页滚动由
+     mobile-main 承担，横条 sticky 常驻顶端、内容从其下穿过 */
   .board-header {
     flex-wrap: wrap;
     row-gap: 8px;
+    margin: -12px -14px 10px;
+    padding: 12px 14px 10px;
+    position: sticky;
+    top: 0;
   }
   .board-header h1 {
     white-space: nowrap;

@@ -544,14 +544,14 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
             </>
           )}
         </span>
+        {/* 页面级模块说明（T-63；T-69 移动端不再展示）；T-123 收进标题栏横条固定不随内容滚走 */}
+        {isMobile ? null : (
+          <p className="page-desc" data-testid="chats-page-desc">
+            需求沟通会话中心：点「新建会话」选项目、填主题（主题作为第一条消息开启沟通，可附截图）、开始沟通；进行中的会话可随时回来继续聊（关闭新建任务对话框不会丢失），也可直接「转为任务」——转出后成为该任务的伴随频道，任务存续期间可继续沟通补充需求；随任务完成归档的会话（已转化）直接发消息即复活续聊、也可接续新任务；已结束的会话只读留档。
+          </p>
+        )}
       </header>
       <div className="page-body">
-      {/* 页面级模块说明（T-63；T-69 移动端不再展示） */}
-      {isMobile ? null : (
-        <p className="page-desc" data-testid="chats-page-desc">
-          需求沟通会话中心：点「新建会话」选项目、填主题（主题作为第一条消息开启沟通，可附截图）、开始沟通；进行中的会话可随时回来继续聊（关闭新建任务对话框不会丢失），也可直接「转为任务」——转出后成为该任务的伴随频道，任务存续期间可继续沟通补充需求；随任务完成归档的会话（已转化）直接发消息即复活续聊、也可接续新任务；已结束的会话只读留档。
-        </p>
-      )}
       {error ? (
         <p role="alert" data-testid="chats-error" className="form-error">
           操作失败：{error}

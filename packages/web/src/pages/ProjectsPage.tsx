@@ -145,13 +145,13 @@ export function ProjectsPage({ onProjectsChanged }: ProjectsPageProps): ReactEle
           <Icon name="plus" />
           创建项目
         </button>
+        {/* 页面级模块说明（T-40）；T-123 收进标题栏横条固定不随内容滚走 */}
+        <p className="page-desc" data-testid="projects-page-desc">
+          项目 = 目标机上的一个代码仓库 + 基线分支。任务都在所属项目的仓库目录内执行；单 Agent
+          多任务并行时各任务独立 worktree 隔离、自动合并推送到合入分支（缺省 = 基线分支）。看板分类板与侧栏项目过滤也按项目组织。
+        </p>
       </div>
       <div className="page-body">
-      {/* 页面级模块说明（T-40） */}
-      <p className="page-desc" data-testid="projects-page-desc">
-        项目 = 目标机上的一个代码仓库 + 基线分支。任务都在所属项目的仓库目录内执行；单 Agent
-        多任务并行时各任务独立 worktree 隔离、自动合并推送到合入分支（缺省 = 基线分支）。看板分类板与侧栏项目过滤也按项目组织。
-      </p>
 
       {error ? (
         <p role="alert" className="form-error">

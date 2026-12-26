@@ -156,12 +156,12 @@ export function SchedulesPage(): ReactElement {
           <Icon name="plus" />
           新建调度
         </button>
+        {/* 页面级模块说明（T-40）；T-123 收进标题栏横条固定不随内容滚走 */}
+        <p className="page-desc" data-testid="schedules-page-desc">
+          调度按 cron 时间表自动创建任务并派发给指定 Agent（或进入待认领泳道等待认领），适合每日构建、周期巡检等重复性任务。
+        </p>
       </div>
       <div className="page-body">
-      {/* 页面级模块说明（T-40） */}
-      <p className="page-desc" data-testid="schedules-page-desc">
-        调度按 cron 时间表自动创建任务并派发给指定 Agent（或进入待认领泳道等待认领），适合每日构建、周期巡检等重复性任务。
-      </p>
       {error ? (
         <p role="alert" className="form-error" data-testid="schedules-error">
           {error}

@@ -35,15 +35,15 @@ export function NotificationsPage({ center }: NotificationsPageProps): ReactElem
           <Icon name="check-check" />
           全部已读
         </button>
+        {/* 页面级模块说明（T-40；T-69 移动端不再展示）；T-123 收进标题栏横条固定不随内容滚走 */}
+        {isMobile ? null : (
+          <p className="page-desc" data-testid="notifications-page-desc">
+            通知中心汇总任务关键事件：任务完成（可查看结果）、任务失败（含错误信息）、任务待确认（Agent 在等你答复）。
+            点击通知置为已读并跳转对应任务详情。
+          </p>
+        )}
       </header>
       <div className="page-body">
-      {/* 页面级模块说明（T-40；T-69 移动端不再展示） */}
-      {isMobile ? null : (
-        <p className="page-desc" data-testid="notifications-page-desc">
-          通知中心汇总任务关键事件：任务完成（可查看结果）、任务失败（含错误信息）、任务待确认（Agent 在等你答复）。
-          点击通知置为已读并跳转对应任务详情。
-        </p>
-      )}
       {error ? (
         <p role="alert" data-testid="notifications-error" className="form-error">
           加载失败：{error}

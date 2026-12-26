@@ -90,12 +90,12 @@ export function ArchivePage({ selectedProjectId = null }: ArchivePageProps): Rea
             {visibleTasks.length} 个任务
           </span>
         ) : null}
+        {/* 页面级模块说明（T-40）；T-123 收进标题栏横条固定不随内容滚走 */}
+        <p className="page-desc" data-testid="archive-page-desc">
+          归档区收纳已手动归档的终态任务（已完成/失败/已取消）留档，不再占用看板；「重新放入看板」即按原状态恢复回板，可继续接续或复核。
+        </p>
       </header>
       <div className="page-body">
-      {/* 页面级模块说明（T-40） */}
-      <p className="page-desc" data-testid="archive-page-desc">
-        归档区收纳已手动归档的终态任务（已完成/失败/已取消）留档，不再占用看板；「重新放入看板」即按原状态恢复回板，可继续接续或复核。
-      </p>
       {error ? (
         <p role="alert" data-testid="archive-error" className="form-error">
           操作失败：{error}
