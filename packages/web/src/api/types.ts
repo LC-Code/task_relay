@@ -334,6 +334,9 @@ export interface ChatMessage {
   /** 提问选项数组 JSON ["甲","乙"]（T-116：仅 kind=question 行携带；无选项 null/缺省 →
    *  「（等待输入答复）」提示；旧 hub 无此字段 → 缺省容错） */
   options_json?: string | null;
+  /** 进度行归属任务编号（T-127：仅 kind=task_progress 行携带——进度卡按行渲染任务链接；
+   *  历史旧行 null/缺省 → 回退解析 content「任务 T-x」前缀；旧 hub 无此字段 → 缺省容错） */
+  task_public_id?: string | null;
   created_at: string;
 }
 

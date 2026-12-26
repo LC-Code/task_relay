@@ -783,6 +783,7 @@ describe('DTO 映射', () => {
       verdict: null,
       tool: null,
       options_json: null, // T-116：question 行携选项 JSON，常规行恒 null
+      task_public_id: null, // T-127：归属编号仅 task_progress 行携带，常规行恒 null
       created_at: (row as { created_at: string }).created_at,
     });
     const withImg = mkMessageWithImages(sid, 'user', '照这个做', [{ id: 3, filename: 'a.png', mime_type: 'image/png', size: 9 }]);

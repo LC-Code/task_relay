@@ -158,6 +158,9 @@ export interface ChatMessageRow {
   /** 回合 SDK modelUsage JSON（T-125 对话 token 上报：与任务侧 tasks.model_usage_json 同形；
    *  历史回合/未携 usage 的回合格局 null） */
   model_usage_json: string | null;
+  /** 进度行归属任务编号（T-127：仅 kind=task_progress 行携带——hub 固定事件/agent 上报两通道
+   *  落库写入；历史旧行 null → 前端回退解析 content 前缀） */
+  task_public_id: string | null;
   created_at: string;
 }
 

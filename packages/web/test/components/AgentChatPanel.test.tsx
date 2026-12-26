@@ -517,23 +517,27 @@ describe('AgentChatPanel 任务进度卡片（T-γ）', () => {
     expect(screen.getByTestId('chat-msg-agent')).toHaveTextContent('Agent 回复在最后');
   });
 
-  it('绑定任务（伴随频道）→ 卡片带来源任务链接；未绑定无链接', async () => {
-    const bound = {
-      messages: [msg({ id: 2, kind: 'task_progress', role: 'system', content: '测试通过：全绿', milestone: null })],
-      sess: session({ task: { public_id: 'T-75', status: 'running' } }),
+  it('T-127 链接按行归属渲染：task_public_id 优先；旧行回退 content 解析；无归属不可解析 → 无链接（不再挂会话当前绑定）', async () => {
+    const state = {
+      sess: session({ task: { public_id: 'T-99', status: 'running' } }),
+      messages: [
+        // 新行（hub 落库列透出归属编号）
+        msg({ id: 2, kind: 'task_progress', role: 'system', content: '测试通过：全绿', milestone: null, task_public_id: 'T-75' }),
+        // 历史旧行：content「任务 T-x」前缀（开始/取消模板）
+        msg({ id: 3, kind: 'task_progress', role: 'system', content: '任务 T-8 开始执行', milestone: 'started' }),
+        // 历史旧行：complete/failed 收尾模板 → content 首个 T- 编号（收尾摘要惯例首提归属任务）
+        msg({ id: 4, kind: 'task_progress', role: 'system', content: '任务完成：我来处理 T-9 收尾', milestone: 'complete' }),
+        // 无归属且不可解析（agent 自由文本旧行）→ 宁缺省不误挂当前绑定
+        msg({ id: 5, kind: 'task_progress', role: 'system', content: '探索完成：已定位相关文件', milestone: null }),
+      ],
     };
-    const bound1 = renderPanel({}, bound);
-    const link = await screen.findByTitle('查看伴随任务 T-75');
-    expect(link).toHaveAttribute('href', '#/task/T-75');
-    bound1.unmount();
-
-    // 未绑定会话：进度卡无任务链接（防御场景——正常不会出现无绑定的进度行）
-    const unbound = {
-      messages: [msg({ id: 3, kind: 'task_progress', role: 'system', content: '无任务引用的进度行', milestone: null })],
-    };
-    renderPanel({}, unbound);
-    await screen.findByTestId('chat-progress-3');
-    expect(screen.queryByTitle(/查看伴随任务/)).toBeNull();
+    renderPanel({}, state);
+    expect(await screen.findByTestId('chat-progress-task-2')).toHaveAttribute('href', '#/task/T-75');
+    expect(screen.getByTestId('chat-progress-task-3')).toHaveAttribute('href', '#/task/T-8');
+    expect(screen.getByTestId('chat-progress-task-4')).toHaveAttribute('href', '#/task/T-9');
+    expect(screen.queryByTestId('chat-progress-task-5')).toBeNull();
+    // 根因回归防护：历史行不再被统一挂会话当前绑定任务编号
+    expect(screen.queryByTitle('查看归属任务 T-99')).toBeNull();
   });
 
   it('进度行不构成 pending 回合：不出现思考态、发送不禁用（纯下行不占 busy）', async () => {

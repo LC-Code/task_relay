@@ -166,13 +166,21 @@ describe('AgentChatPanel × chat.event 实时帧', () => {
     setup(state, { pollIntervalMs: 600_000 });
     const sock = await openSocket();
     // 模拟 Hub：里程碑进度行落库后推帧（面板按 id 去重合并 + 渲染进度卡片）
-    const progress = msg({ id: 2, kind: 'task_progress', role: 'system', content: '测试通过：全绿', milestone: null });
+    // T-127：帧携行归属编号 task_public_id（hub 落库列透出）→ 链接按行渲染
+    const progress = msg({
+      id: 2,
+      kind: 'task_progress',
+      role: 'system',
+      content: '测试通过：全绿',
+      milestone: null,
+      task_public_id: 'T-9',
+    });
     state.messages = [msg({ id: 1, role: 'user', content: 'q' }), progress];
     sock.simulateMessage(chatEvent(1, progress));
     await waitFor(() => expect(screen.getByTestId('chat-progress-2')).toHaveTextContent('测试通过：全绿'));
     expect(screen.getByTestId('chat-progress-2')).toHaveTextContent('进度'); // 无里程碑 → 通用徽章
-    // 伴随任务链接（session.task 绑定引用）
-    expect(screen.getByTitle('查看伴随任务 T-9')).toHaveAttribute('href', '#/task/T-9');
+    // 归属任务链接（行归属编号，与 REST 同值）
+    expect(screen.getByTitle('查看归属任务 T-9')).toHaveAttribute('href', '#/task/T-9');
   });
 
   it('chat.event 携 milestone 枚举 → 里程碑徽章标签（started）', async () => {

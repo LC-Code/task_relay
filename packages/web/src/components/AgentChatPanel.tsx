@@ -112,6 +112,24 @@ const PROGRESS_ICONS: Record<string, IconName> = {
   cancelled: 'ban',
 };
 
+/**
+ * 进度行归属任务编号（T-127）：优先取落库列 task_public_id（hub 固定事件 + agent 上报两通道
+ * 写入，REST 与 WS chat.event 同值）；历史旧行无该列 → 回退解析 content——先「任务 T-x」前缀
+ * （开始/取消模板与带标记前缀的等待确认提醒均命中），complete/failed 收尾模板行再回退 content
+ * 首个 T- 编号（收尾摘要惯例首提归属任务）；皆不命中 → null（不渲染链接，宁可缺省也不误挂
+ * 会话当前绑定任务——历史线程编号被统一为当前编号即本修复根因）。
+ */
+export function progressTaskPublicId(m: ChatMessage): string | null {
+  if (m.task_public_id) return m.task_public_id;
+  const prefixed = m.content.match(/任务\s*(T-\d+)/);
+  if (prefixed) return prefixed[1];
+  if (m.milestone === 'complete' || m.milestone === 'failed') {
+    const anyId = m.content.match(/T-\d+/);
+    if (anyId) return anyId[0];
+  }
+  return null;
+}
+
 /** 指令注入生命周期图标（T-δ）：inject_state → Icon 名；无/未知 → sparkles */
 const INJECT_ICONS: Record<string, IconName> = {
   judging: 'sparkles',
@@ -658,23 +676,26 @@ export function AgentChatPanel({
                 </div>
               );
             }
+            const progressTaskId = m.kind === 'task_progress' ? progressTaskPublicId(m) : null;
             return m.kind === 'task_progress' ? (
               /* 任务进度卡片（T-γ）：区别于对话气泡的窄条系统卡——里程碑徽章 + 一句话进展
-                 + 伴随任务链接（可辨识来源任务与里程碑）；data-milestone 供测试定位 */
+                 + 归属任务链接（T-127：按行归属编号渲染，历史线程不再统一挂会话当前绑定任务）；
+                 data-milestone 供测试定位 */
               <div key={m.id} className="chat-progress-card" data-testid={`chat-progress-${m.id}`} data-milestone={m.milestone ?? ''}>
                 <span className="chat-progress-badge">
                   <Icon name={PROGRESS_ICONS[m.milestone ?? ''] ?? 'sparkles'} size={12} />
                   {CHAT_MILESTONE_LABELS[m.milestone ?? ''] ?? '进度'}
                 </span>
                 <span className="chat-progress-text">{m.content}</span>
-                {sess?.task ? (
+                {progressTaskId ? (
                   <a
                     className="chat-progress-task"
-                    href={`#/task/${sess.task.public_id}`}
-                    title={`查看伴随任务 ${sess.task.public_id}`}
+                    data-testid={`chat-progress-task-${m.id}`}
+                    href={`#/task/${progressTaskId}`}
+                    title={`查看归属任务 ${progressTaskId}`}
                     onClick={(e) => e.stopPropagation()}
                   >
-                    {sess.task.public_id}
+                    {progressTaskId}
                   </a>
                 ) : null}
               </div>

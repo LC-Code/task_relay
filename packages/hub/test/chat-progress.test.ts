@@ -64,10 +64,10 @@ function agentBoundTask(a: { uid: number; p: { id: number }; agent: { id: number
   return f;
 }
 
-const progressRows = (sid: number): Array<{ id: number; role: string; kind: string; content: string; status: string; milestone: string | null }> =>
+const progressRows = (sid: number): Array<{ id: number; role: string; kind: string; content: string; status: string; milestone: string | null; task_public_id: string | null }> =>
   db
-    .prepare("SELECT id, role, kind, content, status, milestone FROM chat_messages WHERE chat_session_id = ? AND kind = 'task_progress' ORDER BY id ASC")
-    .all(sid) as Array<{ id: number; role: string; kind: string; content: string; status: string; milestone: string | null }>;
+    .prepare("SELECT id, role, kind, content, status, milestone, task_public_id FROM chat_messages WHERE chat_session_id = ? AND kind = 'task_progress' ORDER BY id ASC")
+    .all(sid) as Array<{ id: number; role: string; kind: string; content: string; status: string; milestone: string | null; task_public_id: string | null }>;
 
 const sessStatus = (sid: number): string | null =>
   (db.prepare('SELECT status FROM chat_sessions WHERE id = ?').get(sid) as { status: string } | undefined)?.status ?? null;
@@ -95,6 +95,7 @@ describe('handleChatProgress（chat_progress 帧：校验链 + 落库）', () =>
       content: '测试通过：单元测试全绿',
       status: 'replied',
       milestone: null,
+      task_public_id: task.public_id, // T-127：agent 上报通道落库携归属任务编号
     });
     // 会话 updated_at 刷新（活跃度信号——列表排序/预览周期）
     const sess = db.prepare('SELECT updated_at FROM chat_sessions WHERE id = ?').get(sessionId) as { updated_at: string };
@@ -114,6 +115,7 @@ describe('handleChatProgress（chat_progress 帧：校验链 + 落库）', () =>
     );
     expect(res.ok).toBe(true);
     expect(progressRows(sessionId)[0].milestone).toBe('started');
+    expect(progressRows(sessionId)[0].task_public_id).toBe(task.public_id); // T-127
   });
 
   it('他 agent/他用户/他项目回传 → not_found（归属不符=404 语义，不落库）', () => {
@@ -223,6 +225,7 @@ describe('固定事件生命周期落库（T-γ：先落库、后转 converted�
     expect(rows[0]).toMatchObject({ kind: 'task_progress', milestone: 'started', role: 'system' });
     expect(rows[0].content).toContain(task.public_id);
     expect(rows[0].content).toContain('开始执行');
+    expect(rows[0].task_public_id).toBe(task.public_id); // T-127：hub 固定事件通道落库携归属编号
   });
 
   it('handleComplete → complete 收尾行先落库、会话后转 converted（重进会话可见摘要）', () => {
@@ -235,6 +238,7 @@ describe('固定事件生命周期落库（T-γ：先落库、后转 converted�
     expect(rows).toHaveLength(1);
     expect(rows[0].milestone).toBe('complete');
     expect(rows[0].content).toContain('交付说明：全量测试通过'); // 附 result_summary 摘要
+    expect(rows[0].task_public_id).toBe(task.public_id); // T-127
     expect(sessStatus(sessionId)).toBe('converted'); // 收尾行落库后才归档
   });
 
@@ -323,5 +327,44 @@ describe('assign prompt 纪律块 + 派发帧（T-γ）', () => {
     const bPayload = dispatchNext(db, s.b.agent.id);
     expect(bPayload?.task_id).toBe(plain.public_id);
     expect(bPayload?.chat_id).toBeUndefined(); // 未绑定 → 省略键（Agent 零 chat_progress 行为）
+  });
+});
+
+describe('T-127 进度行归属编号：DTO 透出 + 存量库列迁移', () => {
+  it('toChatMessageDTO 携 task_public_id（REST 与 WS chat.event 同源 DTO）', () => {
+    const s = stack();
+    const { sessionId, task } = agentBoundTask(s.a, 'DTO 透出任务');
+    updateTaskStatus(db, task.id, s.a.uid, ['pending'], 'running');
+    const res = chatService.handleChatProgress(
+      db,
+      { chat_id: sessionId, task_id: task.public_id, content: '实现完成：核心逻辑落地' },
+      s.a.uid,
+      s.a.p.id,
+      s.a.agent.id,
+    );
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const dto = chatService.toChatMessageDTO(res.message);
+    expect(dto.task_public_id).toBe(task.public_id);
+    expect(dto.kind).toBe('task_progress');
+  });
+
+  it('存量库缺 task_public_id 列 → openDatabase PRAGMA 补列，历史行 NULL（前端回退解析 content）', () => {
+    const s = stack();
+    const { sessionId } = agentBoundTask(s.a, '存量迁移任务');
+    const sid = db.prepare('SELECT id FROM chat_sessions WHERE id = ?').get(sessionId) as { id: number };
+    expect(sid.id).toBe(sessionId);
+    // 模拟存量库：落一条进度行后删列重开（openDatabase 启动期 PRAGMA 幂等补列）
+    db.prepare(
+      "INSERT INTO chat_messages (chat_session_id, role, kind, content, status, milestone) VALUES (?, 'system', 'task_progress', '任务 T-9 开始执行', 'replied', 'started')",
+    ).run(sessionId);
+    db.prepare('ALTER TABLE chat_messages DROP COLUMN task_public_id').run();
+    db.close();
+    db = openDatabase(join(dbDir, 'hub.sqlite')).db;
+    const cols = db.prepare('PRAGMA table_info(chat_messages)').all() as Array<{ name: string }>;
+    expect(cols.some((c) => c.name === 'task_public_id')).toBe(true);
+    const rows = progressRows(sessionId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].task_public_id).toBeNull();
   });
 });

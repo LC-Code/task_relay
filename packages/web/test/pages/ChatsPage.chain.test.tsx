@@ -114,6 +114,41 @@ describe('ChatsPage × 会话头接续链条（T-80）', () => {
     expect(screen.queryByTestId('chat-chain-chip-T-4')).toBeNull();
   });
 
+  it('T-127：active + 绑定任务已终态（复活/终态分支）链条恒可见，状态按钮照旧', async () => {
+    const user = userEvent.setup();
+    const chain = [ref('T-7'), ref('T-8')];
+    harness({
+      items: [item({ id: 4, status: 'active', task: { public_id: 'T-8', status: 'done' } })],
+      detail: sess({ id: 4, status: 'active', task: { public_id: 'T-8', status: 'done' }, task_chain: chain }),
+      messages: [],
+    });
+    await waitFor(() => expect(screen.getByTestId('chats-item-4')).toBeInTheDocument());
+    await user.click(screen.getByTestId('chats-item-4'));
+    // 此前该分支（转为任务 + 结束会话）不渲染链条 → 链条整条消失；现恒可见
+    await waitFor(() => expect(screen.getByTestId('chat-chain')).toBeInTheDocument());
+    expect(screen.getByTestId('chat-chain-chip-T-7')).toHaveTextContent('T-7');
+    expect(screen.getByTestId('chat-chain-chip-T-8')).toHaveClass('current');
+    expect(screen.getByTestId('chats-to-task')).toBeInTheDocument(); // 状态按钮照旧
+    // 历史节点可点跳
+    await user.click(screen.getByTestId('chat-chain-chip-T-7'));
+    await waitFor(() => expect(window.location.hash).toBe('#/task/T-7'));
+  });
+
+  it('T-127：closed 只读分支链条同样恒可见（无状态按钮）', async () => {
+    const user = userEvent.setup();
+    const chain = [ref('T-7'), ref('T-8')];
+    harness({
+      items: [item({ id: 5, status: 'closed', task: { public_id: 'T-8', status: 'done' } })],
+      detail: sess({ id: 5, status: 'closed', task: { public_id: 'T-8', status: 'done' }, task_chain: chain }),
+      messages: [],
+    });
+    await waitFor(() => expect(screen.getByTestId('chats-item-5')).toBeInTheDocument());
+    await user.click(screen.getByTestId('chats-item-5'));
+    await waitFor(() => expect(screen.getByTestId('chat-chain')).toBeInTheDocument());
+    expect(screen.queryByTestId('chats-followup')).toBeNull();
+    expect(screen.queryByTestId('chats-to-task')).toBeNull();
+  });
+
   it('单绑定（无链条）沿用 chats-bound-task 链接；active 空闲会话不渲染链条', async () => {
     const user = userEvent.setup();
     harness({

@@ -650,22 +650,24 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
                 {CHAT_STATUS_LABELS[selected.status] ?? selected.status}
               </span>
               <span className="chats-detail-actions">
+                {/* 接续链条（T-80/T-127）：task_chain ≥2 恒可见——提出状态分支之外（此前仅
+                    converted / active-伴随分支渲染，会话被复活为 active + 绑定任务终态后走
+                    「转为任务」分支链条整条消失）；状态按钮照旧 */}
+                {taskChain.length >= 2 ? chainEl : null}
                 {selected.status === 'active' ? (
                   accompanyTask ? (
-                    /* 伴随中：接续链条（T-80，≥2 代）或伴随任务链接（「结束」被任务存续期锁定——Hub 409 chat_session_bound） */
-                    <>
-                      {taskChain.length >= 2 ? chainEl : (
-                        <button
-                          type="button"
-                          className="meta-link"
-                          data-testid="chats-accompany-task"
-                          title={`查看伴随任务 ${accompanyTask.public_id}（会话为该任务的伴随频道）`}
-                          onClick={() => navigate(`#/task/${accompanyTask.public_id}`)}
-                        >
-                          伴随 {accompanyTask.public_id}
-                        </button>
-                      )}
-                    </>
+                    /* 伴随中：链条 <2 代时沿用伴随任务链接（「结束」被任务存续期锁定——Hub 409 chat_session_bound） */
+                    taskChain.length >= 2 ? null : (
+                      <button
+                        type="button"
+                        className="meta-link"
+                        data-testid="chats-accompany-task"
+                        title={`查看伴随任务 ${accompanyTask.public_id}（会话为该任务的伴随频道）`}
+                        onClick={() => navigate(`#/task/${accompanyTask.public_id}`)}
+                      >
+                        伴随 {accompanyTask.public_id}
+                      </button>
+                    )
                   ) : (
                     <>
                       <button type="button" data-testid="chats-to-task" onClick={() => setCreateOpen(true)}>
@@ -679,7 +681,6 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
                   )
                 ) : selected.status === 'converted' ? (
                   <>
-                    {taskChain.length >= 2 ? chainEl : null}
                     <button type="button" data-testid="chats-followup" disabled={followupLoading} onClick={() => void handleFollowup()}>
                       <Icon name="git-branch" />
                       {followupLoading ? '取源任务中…' : '接续任务'}
@@ -723,12 +724,16 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
                     </span>
                   ) : null}
                   <span className="chats-detail-actions">
+                    {/* 接续链条（T-80/T-127）：task_chain ≥2 恒可见——提出状态分支之外（此前仅
+                        converted / active-伴随分支渲染，会话被复活为 active + 绑定任务终态后走
+                        「转为任务」分支链条整条消失）；状态按钮照旧 */}
+                    {taskChain.length >= 2 ? chainEl : null}
                     {selected.status === 'active' ? (
                       accompanyTask ? (
-                        /* 伴随中：接续链条（T-80，≥2 代）或伴随任务链接 +「结束会话」禁用
+                        /* 伴随中：链条 <2 代时沿用伴随任务链接 +「结束会话」禁用
                            （任务存续期锁定；Hub 409 chat_session_bound） */
                         <>
-                          {taskChain.length >= 2 ? chainEl : (
+                          {taskChain.length >= 2 ? null : (
                             <button
                               type="button"
                               className="meta-link"
@@ -763,21 +768,19 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
                         </>
                       )
                     ) : selected.status === 'converted' ? (
-                      /* 已转化：接续链条（T-80，≥2 代）或绑定任务链接 + 接续入口（只读） */
+                      /* 已转化：链条 <2 代时沿用绑定任务链接 + 接续入口（只读） */
                       <>
-                        {taskChain.length >= 2 ? chainEl : (
-                          boundTask ? (
-                            <button
-                              type="button"
-                              className="meta-link"
-                              data-testid="chats-bound-task"
-                              title={`跳转到绑定任务 ${boundTask.public_id}（本会话随其终态归档）`}
-                              onClick={() => navigate(`#/task/${boundTask.public_id}`)}
-                            >
-                              {boundTask.public_id}
-                            </button>
-                          ) : null
-                        )}
+                        {taskChain.length >= 2 ? null : boundTask ? (
+                          <button
+                            type="button"
+                            className="meta-link"
+                            data-testid="chats-bound-task"
+                            title={`跳转到绑定任务 ${boundTask.public_id}（本会话随其终态归档）`}
+                            onClick={() => navigate(`#/task/${boundTask.public_id}`)}
+                          >
+                            {boundTask.public_id}
+                          </button>
+                        ) : null}
                         <button type="button" data-testid="chats-followup" disabled={followupLoading} onClick={() => void handleFollowup()}>
                           <Icon name="git-branch" />
                           {followupLoading ? '取源任务中…' : '接续任务'}

@@ -273,7 +273,10 @@ export const ChatSessionSchema = z
  *  kind=session_read = 已读游标推进合成行（T-126：已读上报成功后 Hub 经 chat.event 推给账号
  *  全部在线端，实时清零未读徽标；id=-(会话 id) 合成负数 id、**永不落库**——REST 响应不含该 kind）。
  *  options_json = 提问选项数组 JSON（T-116：仅 kind=question 行携带 ["甲","乙"]，
- *  无选项/其余 kind 恒 null；与任务侧 Message.options_json 同列名同语义） */
+ *  无选项/其余 kind 恒 null；与任务侧 Message.options_json 同列名同语义）。
+ *  task_public_id = 进度行归属任务编号（T-127：仅 kind=task_progress 行携带——hub 固定事件
+ *  与 agent 上报两通道落库时写入；进度卡据此按行渲染任务链接而非会话当前绑定任务；
+ *  历史旧行 NULL → 前端回退解析 content「任务 T-x」前缀；旧 hub 缺省容错 null） */
 export const ChatMessageSchema = z
   .object({
     id: z.number().int(),
@@ -288,6 +291,7 @@ export const ChatMessageSchema = z
     verdict: ChatInjectVerdictSchema.nullable(),
     tool: z.string().min(1).max(200).nullable().default(null),
     options_json: z.string().nullable(),
+    task_public_id: PublicId.nullable().default(null),
     created_at: z.string(),
   })
   .strict();

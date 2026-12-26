@@ -95,6 +95,9 @@ CREATE INDEX IF NOT EXISTS idx_chat_sessions_user ON chat_sessions(user_id, stat
 -- model_usage_json=回合 SDK modelUsage（T-125 对话 token 上报：chat_reply.model_usage 落库，
 -- 与任务侧 tasks.model_usage_json 同形——stats-service 按项目聚合对话 token 全景；
 -- 历史回合/失败回合 NULL 留空不造数；存量库经 PRAGMA 列迁移补列）
+-- task_public_id=进度行归属任务编号（T-127：仅 kind=task_progress 行携带——hub 固定事件持
+-- 任务引用、agent 上报 chat_progress 帧本携 task_id，两通道落库写入；进度卡按行渲染链接；
+-- 历史旧行 NULL → 前端回退解析 content 前缀；存量库经 PRAGMA 列迁移补列）
 CREATE TABLE IF NOT EXISTS chat_messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   chat_session_id INTEGER NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
@@ -109,6 +112,7 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   verdict_json TEXT,
   options_json TEXT,
   model_usage_json TEXT,
+  task_public_id TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(chat_session_id, id);

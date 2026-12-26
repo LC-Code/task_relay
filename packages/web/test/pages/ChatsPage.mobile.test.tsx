@@ -368,4 +368,25 @@ describe('ChatsPage 移动端（列表 ↔ 全屏对话）', () => {
       main.remove();
     }
   });
+
+  it('T-127 移动端：active + 绑定任务已终态（复活分支）链条恒可见，状态按钮照旧', async () => {
+    harness({
+      sessionId: 11,
+      detail: sess({
+        id: 11,
+        status: 'active',
+        task: { public_id: 'T-8', status: 'done' },
+        task_chain: [
+          { public_id: 'T-7', status: 'done' },
+          { public_id: 'T-8', status: 'done' },
+        ],
+      }),
+    });
+    await screen.findByTestId('chats-mobile-detail');
+    // 此前移动端头部同桌面：仅 converted / active-伴随分支渲染链条，复活后整条消失
+    expect(screen.getByTestId('chat-chain')).toBeInTheDocument();
+    expect(screen.getByTestId('chat-chain-chip-T-8')).toHaveClass('current');
+    expect(screen.getByTestId('chats-to-task')).toBeInTheDocument();
+    expect(screen.getByTestId('chats-end')).toBeInTheDocument();
+  });
 });

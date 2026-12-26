@@ -147,6 +147,7 @@ export function toChatMessageDTO(row: ChatMessageRow): ChatMessageDTO {
     verdict: parseVerdictJson(row.verdict_json),
     tool: null, // 持久化行恒 null（tool 仅 chat.event 下行的 tool_activity 合成行携带，T-102）
     options_json: row.options_json ?? null, // T-116：question 行携选项数组 JSON，其余 null
+    task_public_id: row.task_public_id ?? null, // T-127：进度行归属任务编号（历史旧行 null）
     created_at: row.created_at,
   };
 }
@@ -1081,8 +1082,10 @@ export function recordTaskProgress(
     .get(task.chat_session_id) as { id: number; user_id: number; status: string } | undefined;
   if (!session || session.user_id !== task.user_id || session.status !== 'active') return null;
   const info = db
-    .prepare("INSERT INTO chat_messages (chat_session_id, role, kind, content, status, milestone) VALUES (?, 'system', 'task_progress', ?, 'replied', ?)")
-    .run(session.id, content, milestone);
+    .prepare(
+      "INSERT INTO chat_messages (chat_session_id, role, kind, content, status, milestone, task_public_id) VALUES (?, 'system', 'task_progress', ?, 'replied', ?, ?)",
+    )
+    .run(session.id, content, milestone, task.public_id);
   db.prepare("UPDATE chat_sessions SET updated_at = datetime('now') WHERE id = ?").run(session.id);
   return db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(Number(info.lastInsertRowid)) as ChatMessageRow;
 }
@@ -1124,6 +1127,7 @@ export function handleChatToolActivity(
     verdict: null,
     tool: frame.tool,
     options_json: null, // 合成行恒 null（options_json 仅持久化 question 行携带，T-116）
+    task_public_id: null, // 合成行恒 null（task_public_id 仅持久化 task_progress 行携带，T-127）
     created_at: new Date().toISOString(),
   };
   return { ok: true, sessionId: session.id, message };
@@ -1224,8 +1228,10 @@ export function handleChatProgress(
     .get(session.id) as { n: number }).n;
   if (counted >= CHAT_PROGRESS_MAX_PER_TASK) return { ok: false, code: 'progress_cap' };
   const info = db
-    .prepare("INSERT INTO chat_messages (chat_session_id, role, kind, content, status, milestone) VALUES (?, 'system', 'task_progress', ?, 'replied', ?)")
-    .run(session.id, frame.content, frame.milestone ?? null);
+    .prepare(
+      "INSERT INTO chat_messages (chat_session_id, role, kind, content, status, milestone, task_public_id) VALUES (?, 'system', 'task_progress', ?, 'replied', ?, ?)",
+    )
+    .run(session.id, frame.content, frame.milestone ?? null, frame.task_id);
   db.prepare("UPDATE chat_sessions SET updated_at = datetime('now') WHERE id = ?").run(session.id);
   const message = db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(Number(info.lastInsertRowid)) as ChatMessageRow;
   return { ok: true, message };

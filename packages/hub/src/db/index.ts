@@ -81,6 +81,8 @@ export function openDatabase(path: string): HubDb {
     ['options_json', 'options_json TEXT'],
     // T-125 对话 token 上报：回合 SDK modelUsage JSON（统计看板对话侧聚合源；历史回合 NULL）
     ['model_usage_json', 'model_usage_json TEXT'],
+    // T-127 进度卡编号归属：task_progress 行归属任务编号（历史旧行 NULL 前端回退解析 content）
+    ['task_public_id', 'task_public_id TEXT'],
   ];
   for (const [name, ddl] of chatMsgAdds) {
     if (!chatMsgCols.some((c) => c.name === name)) db.prepare(`ALTER TABLE chat_messages ADD COLUMN ${ddl}`).run();

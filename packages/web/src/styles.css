@@ -5405,6 +5405,15 @@ a.notification-main:hover {
     padding: 10px 0 8px;
     border-bottom: 1px solid var(--border);
     margin-bottom: 10px;
+    flex-wrap: wrap; /* T-127：接续链条提出状态分支后头部元素增多——允许整体换行，避免横向挤压 */
+  }
+  /* T-127：操作区自身换行 + 按钮不折字（链条占整行时按钮整组下移，不竖排） */
+  .chats-mobile-head .chats-detail-actions {
+    flex-wrap: wrap;
+    margin-left: auto;
+  }
+  .chats-mobile-head .chats-detail-actions button {
+    white-space: nowrap;
   }
   .chats-mobile-back {
     flex: none;
