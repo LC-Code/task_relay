@@ -25,6 +25,7 @@ import { useChatDraftPersistence } from '../hooks/useChatDraft';
 import { usePendingImagesLightbox } from '../hooks/usePendingImagesLightbox';
 import { clearChatDraft, loadChatDraft } from '../chat-draft';
 import type { ChatMessage, ChatSession, ChatSessionResponse } from '../api/types';
+import { fetchUploadCached, getCachedUploadUrl, rememberUploadUrl } from '../api/uploadCache';
 
 export type { ChatSummarySettled } from './chatSummary';
 
@@ -222,17 +223,8 @@ export function AgentChatPanel({
   const fileInputRef = useRef<HTMLInputElement>(null);
   // 每个附件 id 只拉取一次（含发送时本地预览种子——同内容免再 fetch）
   const attFetchRef = useRef<Set<number>>(new Set());
-  const attUrlsRef = useRef<Record<number, string | null>>({});
-  attUrlsRef.current = attUrls;
-  // 卸载时回收全部附件缩略图 object URL（待发送预览由 hook 自回收）
-  useEffect(
-    () => () => {
-      for (const url of Object.values(attUrlsRef.current)) {
-        if (url) URL.revokeObjectURL(url);
-      }
-    },
-    [],
-  );
+  // T-128：缩略图 objectURL 升级为模块级缓存页面级持有（uploadCache.ts），不随面板卸载
+  // revoke——重挂载/切会话直接复用缓存，失效 id 靠负缓存全生命周期只 404 一次
   // 回调/追踪 id 经 ref 读取：轮询 effect 不因父层渲染频率重建（避免 setInterval 抖动）
   const summarizeFromIdRef = useRef<number | null>(summarizeFromId ?? null);
   summarizeFromIdRef.current = summarizeFromId ?? null;
@@ -347,15 +339,21 @@ export function AgentChatPanel({
     });
   }, [store, sessionId]);
 
-  // 气泡缩略图 URL：消息附件 → fetchUpload blob → objectURL（null=拉取失败，如建任务转存后 404 → 占位）
+  // 气泡缩略图 URL：消息附件 → 模块级缓存（T-128）→ fetchUpload blob → objectURL。
+  // 缓存命中（objectURL 复用 / 负缓存占位）直接置值零请求；未命中经 fetchUploadCached
+  // 拉取（内部记负缓存/blob 缓存 + in-flight 去重）。null=失效占位（建任务转存后 404）
   useEffect(() => {
     for (const m of messages) {
       for (const a of m.attachments ?? []) {
         if (attFetchRef.current.has(a.id)) continue;
         attFetchRef.current.add(a.id);
-        void api
-          .fetchUpload(a.id)
-          .then((blob) => setAttUrls((prev) => (prev[a.id] !== undefined ? prev : { ...prev, [a.id]: URL.createObjectURL(blob) })))
+        const cached = getCachedUploadUrl(a.id);
+        if (cached !== undefined) {
+          setAttUrls((prev) => (prev[a.id] !== undefined ? prev : { ...prev, [a.id]: cached }));
+          continue;
+        }
+        void fetchUploadCached(a.id, () => api.fetchUpload(a.id))
+          .then((url) => setAttUrls((prev) => (prev[a.id] !== undefined ? prev : { ...prev, [a.id]: url })))
           .catch(() => setAttUrls((prev) => (prev[a.id] !== undefined ? prev : { ...prev, [a.id]: null })));
       }
     }
@@ -466,7 +464,10 @@ export function AgentChatPanel({
         // 缩略图），否则队列残留导致下一条回复重复携带同批图
         if (reviveMode && imageIds && imageIds.length > 0) {
           const seeds = images.takeForSend(imageIds);
-          for (const id of Object.keys(seeds)) attFetchRef.current.add(Number(id));
+          for (const [idStr, url] of Object.entries(seeds)) {
+            attFetchRef.current.add(Number(idStr));
+            rememberUploadUrl(Number(idStr), url); // 种子 URL 移交页面级缓存（重挂载免再 fetch）
+          }
           if (Object.keys(seeds).length > 0) setAttUrls((prev) => ({ ...prev, ...seeds }));
         }
       } catch (err) {
@@ -490,7 +491,10 @@ export function AgentChatPanel({
       // （发送在途期间新入队的图保留在队列，不吞不丢）
       if (imageIds && imageIds.length > 0) {
         const seeds = images.takeForSend(imageIds);
-        for (const id of Object.keys(seeds)) attFetchRef.current.add(Number(id));
+        for (const [idStr, url] of Object.entries(seeds)) {
+          attFetchRef.current.add(Number(idStr));
+          rememberUploadUrl(Number(idStr), url); // 种子 URL 移交页面级缓存（重挂载免再 fetch）
+        }
         if (Object.keys(seeds).length > 0) setAttUrls((prev) => ({ ...prev, ...seeds }));
       }
     } catch (err) {

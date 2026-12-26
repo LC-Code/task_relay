@@ -1,10 +1,11 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { UserEvent } from '@testing-library/user-event';
 import type { ComponentProps } from 'react';
 import { AgentChatPanel, type ChatSummarySettled } from '../../src/components/AgentChatPanel';
 import { fakeApi } from '../helpers/fakeApi';
+import { resetUploadCacheForTest } from '../../src/api/uploadCache';
 import type { ChatMessage, ChatSession } from '../../src/api/types';
 
 /**
@@ -51,6 +52,9 @@ function renderPanel(props: Partial<ComponentProps<typeof AgentChatPanel>> = {},
   const view = render(<AgentChatPanel session={state.sess ?? session()} pollIntervalMs={10} onClose={() => undefined} {...props} />);
   return { calls, unmount: view.unmount };
 }
+
+// T-128：模块级附件缓存（负缓存/blob 缓存）跨用例存活，逐用例复位保证隔离
+beforeEach(() => resetUploadCacheForTest());
 
 describe('AgentChatPanel 渲染与轮询', () => {
   it('空会话：引导提示；轮询后渲染用户/Agent 消息', async () => {
@@ -332,12 +336,39 @@ describe('AgentChatPanel 图片收发', () => {
     const state = {
       messages: [msg({ id: 1, role: 'user', content: '', attachments: [{ id: 301, filename: 'gone.png', mime_type: 'image/png', size: 5 }] })],
     };
-    fakeApi(imageRoutes(state, { blob404: true }));
-    render(<AgentChatPanel session={session()} pollIntervalMs={10} onClose={() => undefined} />);
+    const route = imageRoutes(state, { blob404: true });
+    const { calls } = fakeApi(route);
+    const { unmount } = render(<AgentChatPanel session={session()} pollIntervalMs={10} onClose={() => undefined} />);
     await waitFor(() => expect(screen.getByTestId('chat-thumb-gone-301')).toBeInTheDocument());
     expect(screen.getByTestId('chat-thumb-gone-301')).toHaveTextContent('gone.png');
     expect(screen.queryByTestId('chat-thumb-301')).toBeNull();
     expect(screen.queryByTestId('chat-send-error')).toBeNull(); // 静默回落，不打扰
+    // T-128：失效 id 全生命周期只 404 一次——重挂载（attFetchRef 已随实例销毁）后零重复请求
+    expect(calls.filter((c) => c.method === 'GET' && c.path === '/api/uploads/301')).toHaveLength(1);
+    unmount();
+    const second = fakeApi(route);
+    render(<AgentChatPanel session={session()} pollIntervalMs={10} onClose={() => undefined} />);
+    await waitFor(() => expect(screen.getByTestId('chat-thumb-gone-301')).toBeInTheDocument());
+    await new Promise((r) => setTimeout(r, 40)); // 数个轮询周期，确认无补发
+    expect(second.calls.filter((c) => c.method === 'GET' && c.path === '/api/uploads/301')).toHaveLength(0);
+  });
+
+  it('成功图片重挂载 → blob 缓存复用 objectURL，零重复下载（T-128）', async () => {
+    // 历史消息附件首次拉取成功入 blob 缓存；面板重挂载后直接复用，不发下载请求
+    const state = {
+      messages: [msg({ id: 1, role: 'user', content: '', attachments: [{ id: 302, filename: 'ok.png', mime_type: 'image/png', size: 5 }] })],
+    };
+    const route = imageRoutes(state);
+    const { calls } = fakeApi(route);
+    const { unmount } = render(<AgentChatPanel session={session()} pollIntervalMs={10} onClose={() => undefined} />);
+    await waitFor(() => expect(screen.getByTestId('chat-thumb-302')).toBeInTheDocument());
+    expect(calls.filter((c) => c.method === 'GET' && c.path === '/api/uploads/302')).toHaveLength(1);
+    unmount();
+    const second = fakeApi(route);
+    render(<AgentChatPanel session={session()} pollIntervalMs={10} onClose={() => undefined} />);
+    await waitFor(() => expect(screen.getByTestId('chat-thumb-302')).toBeInTheDocument());
+    await new Promise((r) => setTimeout(r, 40)); // 数个轮询周期，确认无补发
+    expect(second.calls.filter((c) => c.method === 'GET' && c.path === '/api/uploads/302')).toHaveLength(0);
   });
 
   it('上传失败（413 size_exceeded）→ 中文指引；选图按钮在上传中被禁用', async () => {
