@@ -211,4 +211,80 @@ describe('useChatUnread（T-115 会话未读）', () => {
     expect(hook.result.current.totalUnread).toBe(0);
     expect(calls).toHaveLength(0);
   });
+
+  it('T-126 读帧（session_read）→ 该会话未读本地实时清零（跨端无滞后，其余会话不受影响）', async () => {
+    fakeApi(
+      routeTable({
+        'GET /api/chat/sessions': {
+          body: {
+            sessions: [
+              listItem({ id: 1, unread_count: 2, topic: '甲' }),
+              listItem({ id: 2, unread_count: 3, topic: '乙' }),
+            ],
+          },
+        },
+      }),
+    );
+    const { socketStore, hook } = setup(null);
+    await waitFor(() => expect(hook.result.current.totalUnread).toBe(5));
+    socketStore.connect();
+    await vi.waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
+    lastSocket().simulateOpen();
+    // 他端已读上报 → hub 推合成行（id 负数、kind=session_read）→ 本端即时清零（act 同步刷新）
+    act(() => {
+      lastSocket().simulateMessage({
+        type: 'chat.event',
+        session_id: 2,
+        message: { id: -2, role: 'system', kind: 'session_read', content: '已读上报：未读已清零', status: 'replied' },
+      });
+    });
+    expect(hook.result.current.totalUnread).toBe(2);
+    expect(hook.result.current.sessions?.find((s) => s.id === 2)?.unread_count).toBe(0);
+    expect(hook.result.current.sessions?.find((s) => s.id === 1)?.unread_count).toBe(2);
+    expect(hook.result.current.toasts).toEqual([]); // 读帧不触发回复提醒
+    socketStore.disconnect();
+  });
+
+  it('T-126 已读上报乐观清零即时生效；失败重试一次仍败 → 刷新回滚服务端真值（无残留）', async () => {
+    const { calls } = fakeApi(
+      routeTable({
+        'GET /api/chat/sessions': { body: { sessions: [listItem({ id: 4, unread_count: 2 })] } },
+        'POST *': { status: 500 }, // 上报持续失败（服务端真值保持未读 2）
+      }),
+    );
+    const { hook, socketStore } = setup(null);
+    await waitFor(() => expect(hook.result.current.totalUnread).toBe(2));
+    act(() => {
+      hook.rerender({ active: 4 });
+    });
+    // 乐观清零：markRead 同步生效，徽标立即消失（不等上报往返）
+    expect(hook.result.current.totalUnread).toBe(0);
+    // 首次失败 → 1s 后重试一次 → 仍失败 → refresh 回滚服务端真值（未读恢复 2，不留错误清零）
+    await waitFor(() => expect(hook.result.current.totalUnread).toBe(2), { timeout: 4000 });
+    const posts = calls.filter((c) => c.method === 'POST' && c.path === '/api/chat/sessions/4/read');
+    expect(posts).toHaveLength(2); // 首报 + 重试一次
+    socketStore.disconnect();
+  });
+
+  it('T-126 已读上报成功 → 乐观清零 + REST 校准（服务端清零一致，不回弹）', async () => {
+    let serverUnread = 2; // 模型 hub 游标推进：read 成功后列表 unread_count 归 0
+    const { calls } = fakeApi(
+      routeTable({
+        'GET /api/chat/sessions': () => ({ body: { sessions: [listItem({ id: 4, unread_count: serverUnread })] } }),
+        'POST *': () => {
+          serverUnread = 0;
+          return { status: 204 };
+        },
+      }),
+    );
+    const { hook, socketStore } = setup(null);
+    await waitFor(() => expect(hook.result.current.totalUnread).toBe(2));
+    act(() => {
+      hook.rerender({ active: 4 });
+    });
+    expect(hook.result.current.totalUnread).toBe(0); // 乐观清零即时
+    await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.path === '/api/chat/sessions/4/read')).toBe(true));
+    await waitFor(() => expect(hook.result.current.totalUnread).toBe(0)); // 校准后与服务端一致
+    socketStore.disconnect();
+  });
 });

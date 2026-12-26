@@ -18,6 +18,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import { usePendingImagesLightbox } from '../hooks/usePendingImagesLightbox';
 import { useAuth } from '../state/auth';
 import { navigate } from '../router';
+import type { ChatUnreadState } from '../state/chatUnread';
 import type { ChatSession, ChatSessionListItem, ChatSessionResponse, Project } from '../api/types';
 
 export interface ChatsPageProps {
@@ -31,12 +32,26 @@ export interface ChatsPageProps {
   /** 路由注入新建会话意图（#/chats?new[=<projectId>]，App 传入）：打开「新建会话」表单并
    *  预选该项目（null = 预选默认；undefined = 无意图不动）。移动端新建任务对话框「聊一聊」跳入 */
   newSessionProjectId?: number | null;
+  /** 会话未读单源（T-126）：App 注入 useChatUnread 状态——列表卡片与侧边栏徽标共享同一份
+   *  会话数据，消除双态（已读后徽标即时清零、退出会话不回显旧值；他端读帧同步清零）。
+   *  缺省（独立渲染/测试直连）回落页内自取列表 + 10s 轻轮询 */
+  chatUnread?: ChatUnreadState | null;
 }
 
-/** 会话列表轻轮询间隔（状态/预览同步——他端建任务关会话、Agent 回复后预览更新） */
+/** 会话列表轻轮询间隔（状态/预览同步——他端建任务关会话、Agent 回复后预览更新；
+ *  T-126 起单源模式下兼作单源数据的兜底校准） */
 const LIST_POLL_MS = 10_000;
 /** 搜索防抖毫秒（与选择已有会话弹窗同一手感） */
 const SEARCH_DEBOUNCE_MS = 300;
+
+/** chatUnread 缺省空源（单源判定用稳定引用，防 props 对象每渲染换身份抖动轮询依赖） */
+const NO_CHAT_UNREAD: ChatUnreadState = {
+  sessions: null,
+  totalUnread: 0,
+  toasts: [],
+  dismissToast: () => undefined,
+  refresh: () => undefined,
+};
 
 /**
  * 会话中心（T-63）：按项目浏览全部聊一聊会话。会话三态（T-β 全生命周期）：
@@ -53,13 +68,19 @@ const SEARCH_DEBOUNCE_MS = 300;
  * 布局：左列会话列表（active 优先 + 时间倒序），右列选中会话面板（复用 AgentChatPanel，
  * key=session.id 切换重挂载）+ 操作行（按三态分派，见 render 局部）。
  */
-export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId = null, newSessionProjectId }: ChatsPageProps): ReactElement {
+export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId = null, newSessionProjectId, chatUnread }: ChatsPageProps): ReactElement {
   const { client } = useAuth();
   const isMobile = useIsMobile();
+  // T-126 单源模式判定（boolean 依赖稳定；refresh 为 useCallback 恒稳身份）
+  const shared = chatUnread ?? NO_CHAT_UNREAD;
+  const hasShared = chatUnread !== null && chatUnread !== undefined;
+  const sharedRefresh = shared.refresh;
   // T-117 查询缓存：无检索词全量列表以 'chat:sessions' 为键种子化——二次进入立即渲染
   // 旧列表（10s 轮询/重取后台静默更新）；搜索结果为瞬态不缓存（重进时 searchQ 复位 ''，
   // 种子键恒为全量列表，语义一致）
   const [sessions, setSessions] = useState<ChatSessionListItem[] | null>(() => queryCacheGet(cacheKeys.chatSessions) ?? null);
+  /** 搜索结果行（T-126 单源模式瞬态：仅检索词非空时自取持有，不入单源/不缓存） */
+  const [searchRows, setSearchRows] = useState<ChatSessionListItem[] | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [error, setError] = useState<string | null>(null);
   /** 搜索框（T-81）：search=输入原值（受控），searchQ=防抖后实际检索词（300ms）；
@@ -80,7 +101,32 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
     [],
   );
 
-  const load = useCallback(() => {
+  /** 项目列表（与会话列表源解耦：侧栏过滤名/新建表单项目选择依赖） */
+  const loadProjects = useCallback(() => {
+    client
+      .listProjects()
+      .then((p) => {
+        if (aliveRef.current) setProjects(p);
+      })
+      .catch(() => undefined);
+  }, [client]);
+
+  /** 搜索结果行（检索词非空才自取；清空复位 null——单源模式搜索态专用瞬态） */
+  const loadSearch = useCallback(() => {
+    if (searchQ === '') {
+      setSearchRows(null);
+      return;
+    }
+    client
+      .listChatSessions(undefined, undefined, searchQ)
+      .then((rows) => {
+        if (aliveRef.current) setSearchRows(rows);
+      })
+      .catch(() => undefined);
+  }, [client, searchQ]);
+
+  /** 回落路径（未注入 chatUnread 的独立渲染/测试直连）：全量列表（含检索词）+ 项目一次取 */
+  const loadLegacy = useCallback(() => {
     Promise.all([client.listChatSessions(undefined, undefined, searchQ === '' ? undefined : searchQ), client.listProjects()])
       .then(([s, p]) => {
         if (!aliveRef.current) return;
@@ -95,6 +141,18 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
       });
   }, [client, searchQ]);
 
+  /** 列表刷新入口：单源模式 → 单源 refresh（侧栏+列表同份数据）+ 项目 + 搜索行；
+   *  回落模式 → 全量自取照旧。10s 轻轮询调本入口作兜底校准（T-126） */
+  const refreshList = useCallback((): void => {
+    if (hasShared) {
+      sharedRefresh();
+      loadProjects();
+      loadSearch();
+    } else {
+      loadLegacy();
+    }
+  }, [hasShared, sharedRefresh, loadProjects, loadSearch, loadLegacy]);
+
   // 搜索防抖 300ms（与选择已有会话弹窗同手感）：输入停顿才发起检索；清空立即恢复
   useEffect(() => {
     const t = setTimeout(() => setSearchQ(search.trim()), SEARCH_DEBOUNCE_MS);
@@ -102,10 +160,10 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
   }, [search]);
 
   useEffect(() => {
-    load();
-    const timer = setInterval(load, LIST_POLL_MS);
+    refreshList();
+    const timer = setInterval(refreshList, LIST_POLL_MS);
     return () => clearInterval(timer);
-  }, [load]);
+  }, [refreshList]);
 
   /** 路由注入选中（#/chats/:id ↔ 列表点击双向同源）：hash 变化回写本地选中，
    *  点击侧同步写 URL（见 openSession/closeSession）——直连渲染（无路由壳）时本地态独立生效 */
@@ -159,7 +217,7 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
     try {
       await client.deleteChatSession(selectedId);
       setSelected((prev) => (prev ? { ...prev, status: 'closed' } : prev));
-      load();
+      refreshList();
     } catch (err) {
       setError(err instanceof ApiError ? chatErrorText(err.code) : 'request_failed');
     } finally {
@@ -175,7 +233,7 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
     if (selected === null) return;
     const res = await client.reviveChatSession(selected.id, content, imageIds);
     setSelected(res.session);
-    load();
+    refreshList();
   };
 
   /** 重取选中会话完整行（T-92）：建任务对话框关闭后同步服务端已存摘要——对话框内生成的
@@ -198,7 +256,7 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
     setCreateOpen(false);
     setSelected((prev) => (prev ? { ...prev, task: { public_id: publicId, status: 'pending' } } : prev));
     refreshSelected();
-    load();
+    refreshList();
   };
 
   /* ---------- 接续任务（converted 会话：「接续任务」入口） ---------- */
@@ -305,7 +363,7 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
       const res = await client.createChatSessionWithMessage(Number(newProjectId), topic, imageIds.length > 0 ? { imageIds } : undefined);
       newImages.clearAll();
       setNewOpen(false);
-      load();
+      refreshList();
       openSession(res.session.id);
     } catch (err) {
       setNewError(err instanceof ApiError ? chatErrorText(err.code) : '创建失败，请重试');
@@ -331,7 +389,10 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
     setNewProjectId(value);
   };
 
-  const visible = (sessions ?? []).filter((s) => selectedProjectId === null || s.project_id === selectedProjectId);
+  /** 列表渲染源（T-126 单源统一）：单源模式无检索词 → 单源 sessions（与侧边栏徽标同份数据）；
+   *  单源模式检索态 → 搜索行瞬态；回落模式 → 页内自取列表照旧 */
+  const listRows = !hasShared ? sessions : searchQ === '' ? shared.sessions : searchRows;
+  const visible = (listRows ?? []).filter((s) => selectedProjectId === null || s.project_id === selectedProjectId);
 
   // 会话三态派生（T-β）：boundTask=选中会话的绑定任务引用（无绑定 null，旧 hub 缺省容错）；
   //  accompanyTask=伴随中（active + 非终态绑定）→ 操作行「结束会话」禁用 + 伴随任务链接；
@@ -381,7 +442,8 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
    *  旧 hub 无 topic 字段 → 回退 preview/summary.title；空会话 → 占位文案 */
   const topicLineOf = (s: ChatSessionListItem): string => s.topic ?? s.preview ?? (s.summary ? s.summary.title : null) ?? '（暂无消息）';
 
-  /** 卡片未读数（T-115）：正打开的会话视为已读（本地投影即时清零；服务端由 useChatUnread 上报） */
+  /** 卡片未读数（T-115/T-126）：单源模式下 unread_count 即服务端真值（乐观清零/读帧实时收敛，
+   *  退出会话不回显旧值）；正打开会话的本地投影仅作上报往返窗口的即时反馈兜底 */
   const unreadOf = (s: ChatSessionListItem): number => (s.id === selectedId ? 0 : (s.unread_count ?? 0));
 
   /** 卡片任务号互跳（T-115）：绑定任务引用（converted 归档/active 伴随）→ T-<n> 链接。
@@ -558,8 +620,8 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
         </p>
       ) : null}
 
-      {sessions === null ? (
-        /* 首次进入无缓存：骨架屏占位（T-117；缓存命中直接走列表渲染） */
+      {listRows === null ? (
+        /* 首次进入无缓存/单源未就绪：骨架屏占位（T-117 缓存命中或单源已加载直接走列表渲染） */
         <Skeleton testId="chats-skeleton" rows={5} />
       ) : visible.length === 0 && !selected ? (
         searchQ !== '' ? (

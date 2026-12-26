@@ -270,6 +270,8 @@ export const ChatSessionSchema = z
  *  非终态任务期间的用户消息行携带，其余恒 null）。
  *  tool = 工具名（T-102：仅 chat.event 下行的回合内工具活动合成行 kind=tool_activity 携带，
  *  content 携单行摘要、id=-(回合 message_id)；持久化行恒 null——该 kind 永不落库）。
+ *  kind=session_read = 已读游标推进合成行（T-126：已读上报成功后 Hub 经 chat.event 推给账号
+ *  全部在线端，实时清零未读徽标；id=-(会话 id) 合成负数 id、**永不落库**——REST 响应不含该 kind）。
  *  options_json = 提问选项数组 JSON（T-116：仅 kind=question 行携带 ["甲","乙"]，
  *  无选项/其余 kind 恒 null；与任务侧 Message.options_json 同列名同语义） */
 export const ChatMessageSchema = z

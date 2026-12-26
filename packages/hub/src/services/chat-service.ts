@@ -550,6 +550,28 @@ export function markChatSessionRead(db: Database.Database, userId: number, sessi
   return true;
 }
 
+/** 已读游标推进合成行（T-126）：已读上报成功后路由层经 pushUser 推**账号所有者全部连接**
+ *  （天然覆盖多端）——不落库（REST 响应不含该 kind）：id=-(会话 id) 合成负数 id（沿用
+ *  tool_activity 负数 id 先例；前端按 kind 判别，两类合成行命名空间互不冲突）、role=system、
+ *  content 单行说明。前端收到即实时清零该会话未读徽标（跨端无滞后，无需重连/等下条消息）。 */
+export function buildSessionReadMessage(sessionId: number): ChatMessageDTO {
+  return {
+    id: -sessionId,
+    role: 'system',
+    kind: 'session_read',
+    content: '已读上报：未读已清零',
+    status: 'replied',
+    error: null,
+    attachments: [],
+    milestone: null,
+    inject_state: null,
+    verdict: null,
+    tool: null,
+    options_json: null,
+    created_at: new Date().toISOString(),
+  };
+}
+
 /** 项目内在线 Agent（聊天派发目标；连接存活由路由层经 wsHub.agentConnected 复核） */
 export function findOnlineChatAgent(db: Database.Database, projectId: number, userId: number): number | null {
   const row = db

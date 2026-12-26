@@ -156,6 +156,7 @@ function Shell(): ReactElement {
           onSelectProject={projectFilter.selectProject}
           sessionId={route.sessionId}
           newSessionProjectId={route.newSessionProjectId}
+          chatUnread={chats}
         />
       ) : null}
       {route.name === 'stats' ? <StatsPage /> : null}

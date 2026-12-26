@@ -25,6 +25,9 @@ let dbDir: string;
 
 const origAgentSend = wsHub.agentSend;
 const origAgentConnected = wsHub.agentConnected;
+const origPushUser = wsHub.pushUser;
+/** pushUser 捕获帧（T-126 跨端读帧推送断言用） */
+let pushedFrames: Array<Record<string, unknown>> = [];
 
 beforeAll(async () => {
   dbDir = mkdtempSync(join(tmpdir(), 'tr-chat-unread-'));
@@ -32,11 +35,15 @@ beforeAll(async () => {
   app = await buildApp({ db: hub.db, jwtSecret: SECRET });
   wsHub.agentConnected = () => true;
   wsHub.agentSend = () => true;
+  wsHub.pushUser = (userId, event) => {
+    pushedFrames.push({ user_id: userId, ...event });
+  };
 });
 
 afterAll(async () => {
   wsHub.agentSend = origAgentSend;
   wsHub.agentConnected = origAgentConnected;
+  wsHub.pushUser = origPushUser;
   await app.close();
   hub.close();
   rmSync(dbDir, { recursive: true, force: true });
@@ -195,6 +202,31 @@ describe('会话未读数与已读上报（T-115）', () => {
     expect(bad.statusCode).toBe(404);
     const missing = await app.inject({ method: 'POST', url: '/api/chat/sessions/999999/read', headers: auth(tokA) });
     expect(missing.statusCode).toBe(404);
+  });
+
+  it('T-126 已读上报成功 → pushUser 推 session_read 合成帧（负数 id、role=system、不落库）', async () => {
+    pushedFrames = [];
+    const r = await app.inject({ method: 'POST', url: `/api/chat/sessions/${sUnread}/read`, headers: auth(tokA) });
+    expect(r.statusCode).toBe(204);
+    const frame = pushedFrames.find((f) => f.type === 'chat.event' && (f.message as { kind?: string }).kind === 'session_read');
+    expect(frame).toBeDefined();
+    expect(frame?.user_id).toBe(idA);
+    expect(frame?.session_id).toBe(sUnread);
+    const msg = frame?.message as { id: number; role: string; kind: string; status: string };
+    expect(msg.id).toBe(-sUnread); // 合成负数 id（沿用 tool_activity 先例，前端按 kind 判别）
+    expect(msg.role).toBe('system');
+    expect(msg.kind).toBe('session_read');
+    expect(msg.status).toBe('replied');
+    // 不落库：REST 会话消息列表不含 session_read 行
+    const detail = await app.inject({ method: 'GET', url: `/api/chat/sessions/${sUnread}`, headers: auth(tokA) });
+    expect((detail.json().messages as Array<{ kind: string }>).every((m) => m.kind !== 'session_read')).toBe(true);
+  });
+
+  it('T-126 非属主 read → 404 且不推读帧（归属隔离）', async () => {
+    pushedFrames = [];
+    const r = await app.inject({ method: 'POST', url: `/api/chat/sessions/${sUnread}/read`, headers: auth(tokB) });
+    expect(r.statusCode).toBe(404);
+    expect(pushedFrames.filter((f) => f.type === 'chat.event')).toHaveLength(0);
   });
 
   it('用户发消息推进游标：回复后旧回复不再计未读（自发消息即已读）', async () => {

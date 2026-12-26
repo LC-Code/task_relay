@@ -126,6 +126,9 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
     const id = parseSessionId(req, reply);
     if (id === null) return;
     if (!chatService.markChatSessionRead(req.server.db, req.user!.id, id)) return notFound(reply);
+    // T-126 跨端实时清零：游标推进成功后向账号所有者全部连接推 session_read 合成行
+    // （不落库；各端收到即清零未读徽标，含本上报端自身——pushUser 触达属主全部连接）
+    wsHub.pushUser(req.user!.id, { type: 'chat.event', session_id: id, message: chatService.buildSessionReadMessage(id) });
     return reply.code(204).send();
   });
 

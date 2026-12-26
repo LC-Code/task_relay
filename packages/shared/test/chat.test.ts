@@ -225,7 +225,7 @@ describe('聊天 REST DTO', () => {
 
   it('枚举常量与契约一致（role/kind/turn/status/fail reason）', () => {
     expect([...CHAT_ROLES]).toEqual(['user', 'agent', 'system']);
-    expect([...CHAT_MESSAGE_KINDS]).toEqual(['message', 'summarize_request', 'summary', 'task_progress', 'tool_activity', 'question']);
+    expect([...CHAT_MESSAGE_KINDS]).toEqual(['message', 'summarize_request', 'summary', 'task_progress', 'tool_activity', 'question', 'session_read']);
     // T-γ 任务进度行：kind=task_progress + milestone 枚举 + role=system 合法组合（本 it 内自建最小行）
     const row = {
       id: 5,

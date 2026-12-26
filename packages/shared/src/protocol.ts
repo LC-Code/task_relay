@@ -482,7 +482,10 @@ export const USER_PUSH = z.discriminatedUnion('type', [
     .strict(),
   z.object({ type: z.literal('agent.status'), agent_id: z.string().min(1).max(64), status: z.enum(['online', 'offline']), last_seen_at: z.string().nullable() }).strict(),
   z.object({ type: z.literal('schedule.fired'), schedule_id: z.number().int(), task_id: PublicId }).strict(),
-  /** 聊天消息实时下行（P1 第 8 帧）：reply/failed/summary 均以落库消息行为载荷；仅 Hub→Web */
+  /** 聊天消息实时下行（P1 第 8 帧）：reply/failed/summary 均以落库消息行为载荷；仅 Hub→Web。
+   *  载荷另含两类**不落库合成行**（REST 响应不含）：tool_activity（T-102，id=-(回合 message_id)）、
+   *  session_read（T-126 已读游标推进——已读上报成功后推账号全部在线端，实时清零未读徽标，
+   *  id=-(会话 id)） */
   z.object({ type: z.literal('chat.event'), session_id: z.number().int().min(1), message: ChatMessageSchema }).strict(),
 ]);
 

@@ -482,7 +482,9 @@ Web: 「下达接续」→POST tasks{followup_of}→新任务注入前情→闭�
   均以落库消息行为载荷 + T-79 乙新增 task.live_diff{task_id,files,truncated,updated_at}——执行中实时
   diff 最新态下行（T-98 帧瘦身：files=清单元数据 LiveDiffFile[]，diff 全文仅
   GET /api/tasks/:publicId/diff 按需返回），仅 Hub→Web。chat.event 载荷含 T-102 回合内合成行
-  （kind='tool_activity'、id=-(回合 message_id) 负数、tool 列——不落库，REST 不含该 kind））
+  （kind='tool_activity'、id=-(回合 message_id) 负数、tool 列——不落库，REST 不含该 kind）
+  与 T-126 已读合成行（kind='session_read'、id=-(会话 id) 负数、role=system——已读上报成功后
+  推账号所有者全部在线连接，各端实时清零未读徽标跨端无滞后；不落库，REST 不含该 kind））
 - 标记行解析 parseMarkers(text)→{ask?,options[],files[],splits[]}（三层共用+去重键+顺序保证）
 - fail 原因枚举：workdir_not_allowed/workdir_dirty/timeout/idle_timeout（T-102 §1.11 活性熔断——
   与 timeout 墙钟兜底语义分离）/budget_exceeded/resume_not_found/split_failed/executor_error/internal_error（与 shared FAIL_REASONS 一致）
