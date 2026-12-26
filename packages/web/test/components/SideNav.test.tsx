@@ -71,6 +71,17 @@ describe('SideNav 侧边导航', () => {
     renderNav({ active: 'notifications' });
     expect(screen.getByTestId('nav-notifications')).toHaveAttribute('aria-current', 'page');
   });
+
+  it('统计入口常驻（nav-stats → #/stats，T-110）；stats 路由高亮', () => {
+    renderNav();
+    const item = within(screen.getByTestId('sidenav')).getByTestId('nav-stats');
+    expect(item).toHaveAttribute('href', '#/stats');
+    expect(item).toHaveTextContent('统计');
+
+    cleanup();
+    renderNav({ active: 'stats' });
+    expect(screen.getByTestId('nav-stats')).toHaveAttribute('aria-current', 'page');
+  });
 });
 
 describe('SideNav 三段布局：中部项目过滤区 + 底部用户面板入口', () => {

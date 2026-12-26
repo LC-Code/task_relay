@@ -79,6 +79,11 @@ cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web
   进度卡/指令注入/独立线程只读约束/图片与 svg 定稿转存）→ `docs/client-connection.md` §1.8；
   执行中实时 diff → §1.10；超时双轨与活性可视化 → §1.11；升级通道与取消回滚 →
   `docs/agent-upgrade.md` + §1.9。
+- **统计看板（T-110 一期）**：`tasks.waiting_since`（待确认停留时间戳，进/出 waiting_confirm 写/清）
+  + `tasks.state_log_json`（状态流转记录，updateTaskStatus 单一执行点挂钩）；聚合 API =
+  `GET /api/stats/overview`（hub `stats-service.ts` + `stats-routes.ts`，两级权限：普通用户恒 mine、
+  管理员 global/mine + 项目下钻）；DTO 契约 `shared/stats.ts`；web 独立页 `#/stats`
+  （`pages/StatsPage.tsx` + `components/stats/`，维度冻结布局可调）。
 
 ## 测试约定
 

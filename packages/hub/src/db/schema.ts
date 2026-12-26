@@ -133,6 +133,12 @@ CREATE TABLE IF NOT EXISTS tasks (
   live_diff TEXT,
   live_diff_truncated INTEGER,
   live_diff_at TEXT,
+  -- 待确认停留度量（T-110 统计看板）：进入 waiting_confirm 写时间戳、离开（answer/complete/
+  -- cancel 等任意迁移）清空；重入重新计时。存量库经 PRAGMA 列迁移补列（db/index.ts）
+  waiting_since TEXT,
+  -- 状态流转记录（T-110 时间构成聚合）：updateTaskStatus 单一执行点追加 {from,to,at} 轻量
+  -- 流转数组（JSON，上限截断保近期）；存量任务 NULL → 聚合侧用 created/started/finished 近似
+  state_log_json TEXT,
   archived_at TEXT,
   starred_at TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),

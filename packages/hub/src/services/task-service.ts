@@ -601,12 +601,14 @@ export function requeueTask(db: Database.Database, publicId: string, userId: num
   }
   updateTaskStatus(db, task.id, task.user_id, [task.status], 'pending');
   db.prepare('UPDATE tasks SET agent_id = NULL WHERE id = ?').run(task.id);
-  // 重跑前重置执行结果列：旧一轮的产物/成本/会话记录全部清空，新一轮执行重新回写（含 T-79 live diff 快照）
+  // 重跑前重置执行结果列：旧一轮的产物/成本/会话记录全部清空，新一轮执行重新回写（含 T-79 live diff 快照）；
+  // waiting_since 一并防御性清空（T-110：重排来源 interrupted/cancelled 本就不在待确认停留中；
+  // state_log_json 保留——流转记录是追加式历史，重排后新一轮迁移继续追加）
   db.prepare(
     `UPDATE tasks SET result_summary = NULL, error = NULL, cost_usd = NULL, num_turns = NULL,
        model_usage_json = NULL, diff_snapshot = NULL, commits_json = NULL, session_id = NULL,
        started_at = NULL, finished_at = NULL, live_diff = NULL, live_diff_truncated = NULL,
-       live_diff_at = NULL WHERE id = ?`,
+       live_diff_at = NULL, waiting_since = NULL WHERE id = ?`,
   ).run(task.id);
   return { ok: true };
 }

@@ -11,7 +11,7 @@ export interface SideNavProps {
   user: AuthUser;
   wsStatus: SocketStatus;
   /** 当前路由名（task 详情归看板高亮，由调用方折算） */
-  active: 'board' | 'notifications' | 'archive' | 'chats' | 'agents' | 'projects' | 'schedules' | 'admin';
+  active: 'board' | 'notifications' | 'archive' | 'stats' | 'chats' | 'agents' | 'projects' | 'schedules' | 'admin';
   /** 系统通知未读数（通知中心模块；0/缺省 → 不显示角标） */
   unreadCount?: number;
   onLogout: () => void;
@@ -37,6 +37,7 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'board', href: '#/board', label: '看板', testid: 'nav-board', icon: BoardIcon },
   { key: 'notifications', href: '#/notifications', label: '通知', testid: 'nav-notifications', icon: BellIcon },
   { key: 'archive', href: '#/archive', label: '归档', testid: 'nav-archive', icon: ArchiveIcon },
+  { key: 'stats', href: '#/stats', label: '统计', testid: 'nav-stats', icon: StatsIcon },
   { key: 'chats', href: '#/chats', label: '会话', testid: 'nav-chats', icon: ChatsIcon },
   { key: 'agents', href: '#/agents', label: 'Agents', testid: 'nav-agents', icon: AgentsIcon },
   { key: 'projects', href: '#/projects', label: '项目', testid: 'nav-projects', icon: ProjectsIcon },
@@ -273,6 +274,18 @@ function SchedulesIcon(): ReactElement {
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <circle cx="12" cy="12" r="8.5" />
       <path d="M12 7.5V12l3 2.5" />
+    </svg>
+  );
+}
+
+/** 统计入口（T-110）：柱状图 glyph（与侧栏其余内联图标同风格） */
+function StatsIcon(): ReactElement {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M4 4v16h16" />
+      <path d="M8.5 16.5v-4" />
+      <path d="M13 16.5V8.5" />
+      <path d="M17.5 16.5v-6" />
     </svg>
   );
 }

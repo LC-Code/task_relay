@@ -20,6 +20,9 @@ import type {
   RegisteredUser,
   Schedule,
   ScheduleInput,
+  StatsOverview,
+  StatsRange,
+  StatsScope,
   Task,
   TaskDetail,
   TaskDiff,
@@ -553,6 +556,21 @@ export class ApiClient {
     const qs = query.toString();
     const res = await this.request<{ logs: AuditLog[] }>('GET', `/api/audit-logs${qs ? `?${qs}` : ''}`);
     return res.logs;
+  }
+
+  /* ---------- 统计看板（T-110 一期） ---------- */
+
+  /** 统计总览：range=7d/30d/all（缺省服务端 30d）；scope=global（仅管理员）/mine；
+   *  projectId=项目下钻（普通用户须属主，否则服务端 404） */
+  async getStats(
+    opts: { range?: StatsRange; scope?: StatsScope; projectId?: number | null } = {},
+  ): Promise<StatsOverview> {
+    const query = new URLSearchParams();
+    if (opts.range) query.set('range', opts.range);
+    if (opts.scope) query.set('scope', opts.scope);
+    if (opts.projectId !== undefined && opts.projectId !== null) query.set('project_id', String(opts.projectId));
+    const qs = query.toString();
+    return this.request<StatsOverview>('GET', `/api/stats/overview${qs ? `?${qs}` : ''}`);
   }
 }
 

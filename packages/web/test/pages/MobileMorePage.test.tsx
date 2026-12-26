@@ -22,6 +22,7 @@ describe('MobileMorePage（移动端「我的」）', () => {
     expect(screen.getByTestId('more-projects')).toHaveAttribute('href', '#/projects');
     expect(screen.getByTestId('more-schedules')).toHaveAttribute('href', '#/schedules');
     expect(screen.getByTestId('more-archive')).toHaveAttribute('href', '#/archive');
+    expect(screen.getByTestId('more-stats')).toHaveAttribute('href', '#/stats');
     expect(screen.queryByTestId('more-admin')).toBeNull();
   });
 

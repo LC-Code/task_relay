@@ -11,6 +11,7 @@ export type Route =
   | { name: 'chats'; sessionId: number | null; newSessionProjectId?: number | null }
   | { name: 'archive' }
   | { name: 'notifications' }
+  | { name: 'stats' }
   | { name: 'more' }
   | { name: 'admin' }
   | { name: 'notfound' };
@@ -61,6 +62,8 @@ export function parseRoute(hash: string): Route {
       return { name: 'notfound' };
     case 'notifications':
       return segments.length === 1 ? { name: 'notifications' } : { name: 'notfound' };
+    case 'stats':
+      return segments.length === 1 ? { name: 'stats' } : { name: 'notfound' };
     case 'more':
       return segments.length === 1 ? { name: 'more' } : { name: 'notfound' };
     case 'admin':

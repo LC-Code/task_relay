@@ -267,7 +267,17 @@ export function getTaskChain(db: Database.Database, task: TaskRow): TaskChainNod
   }));
 }
 
-/** 状态更新（带 from 集合乐观校验）；running 记 started_at，终态记 finished_at。返回受影响行数。 */
+/** 状态流转记录上限（T-110）：仅保最近 N 条——单任务典型流转 ≤15 次，上限防极端行膨胀；
+ *  时间构成聚合对截断不敏感（合成首段以 created_at 起算） */
+const STATE_LOG_MAX = 100;
+
+/** 状态更新（带 from 集合乐观校验）；running 记 started_at，终态记 finished_at。返回受影响行数。
+ *  T-110 统计看板挂钩（本函数 = 状态机唯一执行点，全部迁移路径经此）：
+ *  ① waiting_since——进 waiting_confirm 写时间戳（重入重新计时），离开任意迁移清空
+ *     （CASE 中 status 列引用经实测见更新前旧值：SQLite SET 子句按原行求值）；
+ *  ② state_log_json——追加 {from,to,at} 轻量流转记录（时间构成聚合数据源）。
+ *  注：assignTask 直写 assigned 不经本函数——pending/assigned 同映射 queued 阶段，
+ *  聚合侧以合成首段（created_at→首条记录）补偿早段历史，构成时长不失真。 */
 export function updateTaskStatus(
   db: Database.Database,
   id: number,
@@ -278,16 +288,60 @@ export function updateTaskStatus(
   if (fromStatuses.length === 0) return 0;
   const placeholders = fromStatuses.map(() => '?').join(', ');
   const now = new Date().toISOString();
-  const info = db
-    .prepare(
-      `UPDATE tasks SET status = ?,
+  return db.transaction(() => {
+    // 旧状态先读（state_log 的 from 字段；与 UPDATE 同一事务，乐观谓词不变）
+    const cur = db
+      .prepare(`SELECT status FROM tasks WHERE id = ? AND user_id = ? AND status IN (${placeholders})`)
+      .get(id, userId, ...fromStatuses) as { status: string } | undefined;
+    if (!cur) return 0;
+    const info = db
+      .prepare(
+        `UPDATE tasks SET status = ?,
          started_at  = CASE WHEN ? = 'running' AND started_at IS NULL THEN ? ELSE started_at END,
          finished_at = CASE WHEN ? IN ('done','failed','cancelled') THEN ? ELSE finished_at END,
-         assigned_at = CASE WHEN ? = 'assigned' AND assigned_at IS NULL THEN ? ELSE assigned_at END
+         assigned_at = CASE WHEN ? = 'assigned' AND assigned_at IS NULL THEN ? ELSE assigned_at END,
+         waiting_since = CASE WHEN ? = 'waiting_confirm' THEN ?
+                              WHEN status = 'waiting_confirm' THEN NULL
+                              ELSE waiting_since END
        WHERE id = ? AND user_id = ? AND status IN (${placeholders})`,
-    )
-    .run(toStatus, toStatus, now, toStatus, now, toStatus, now, id, userId, ...fromStatuses);
-  return info.changes;
+      )
+      .run(
+        toStatus,
+        toStatus,
+        now,
+        toStatus,
+        now,
+        toStatus,
+        now,
+        toStatus,
+        now,
+        id,
+        userId,
+        ...fromStatuses,
+      );
+    if (info.changes !== 1) return info.changes;
+    appendStateLog(db, id, cur.status, toStatus, now);
+    return info.changes;
+  })();
+}
+
+/** 追加状态流转记录（updateTaskStatus 事务内调用）：损坏 JSON 视为空重启——
+ *  流转记录是统计补充数据，不得反噬状态机主路径 */
+function appendStateLog(db: Database.Database, id: number, from: string, to: string, at: string): void {
+  const row = db.prepare('SELECT state_log_json FROM tasks WHERE id = ?').get(id) as
+    | { state_log_json: string | null }
+    | undefined;
+  let log: Array<{ from: string; to: string; at: string }> = [];
+  if (row?.state_log_json) {
+    try {
+      const parsed: unknown = JSON.parse(row.state_log_json);
+      if (Array.isArray(parsed)) log = parsed as Array<{ from: string; to: string; at: string }>;
+    } catch {
+      log = [];
+    }
+  }
+  log.push({ from, to, at });
+  db.prepare('UPDATE tasks SET state_log_json = ? WHERE id = ?').run(JSON.stringify(log.slice(-STATE_LOG_MAX)), id);
 }
 
 export interface TaskListFilters {

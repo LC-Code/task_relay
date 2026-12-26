@@ -26,6 +26,11 @@ describe('parseRoute', () => {
     expect(parseRoute('#/archive')).toEqual({ name: 'archive' });
   });
 
+  it('统计看板页（T-110：#/stats 单段路由）', () => {
+    expect(parseRoute('#/stats')).toEqual({ name: 'stats' });
+    expect(parseRoute('#/stats/x')).toEqual({ name: 'notfound' });
+  });
+
   it('通知中心页（系统通知模块）', () => {
     expect(parseRoute('#/notifications')).toEqual({ name: 'notifications' });
     expect(parseRoute('#/notifications/x')).toEqual({ name: 'notfound' });

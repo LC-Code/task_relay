@@ -2,6 +2,18 @@ import type { NotificationType, Priority, TaskStatus } from '@taskrelay/shared';
 
 export type { Priority, TaskStatus, NotificationType };
 
+/* ---------- 统计看板（T-110）：DTO 契约以 shared 为单一事实源 ---------- */
+export type {
+  StatsOverview,
+  StatsRange,
+  StatsScope,
+  StatsSummary,
+  StatsDailyRow,
+  StatsTokens,
+  FailureCategory,
+  TimeCompositionKey,
+} from '@taskrelay/shared';
+
 export interface AuthUser {
   id: number;
   email: string;

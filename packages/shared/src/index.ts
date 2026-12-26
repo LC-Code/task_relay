@@ -8,3 +8,4 @@ export * from './tool-target.js';
 export * from './svg.js';
 export * from './summary.js';
 export * from './version.js';
+export * from './stats.js';

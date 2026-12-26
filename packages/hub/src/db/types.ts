@@ -89,6 +89,10 @@ export interface TaskRow {
   live_diff: string | null;
   live_diff_truncated: number | null;
   live_diff_at: string | null;
+  /** 待确认停留起点（T-110 统计看板）：进 waiting_confirm 写、离开清空；重入重新计时 */
+  waiting_since: string | null;
+  /** 状态流转记录（T-110 时间构成聚合）：{from,to,at} 数组 JSON；存量任务 NULL */
+  state_log_json: string | null;
   archived_at: string | null;
   starred_at: string | null;
   created_at: string;

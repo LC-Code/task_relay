@@ -5427,3 +5427,508 @@ a.notification-main:hover {
     max-height: 120px;
   }
 }
+
+/* ---------- 统计看板（T-110 一期） ---------- */
+
+.stats-topbar {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.stats-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* 项目检索：输入 + 匹配下拉 / 选中 chip */
+.stats-project-search {
+  position: relative;
+}
+.stats-project-search input[type='search'] {
+  width: 150px;
+  padding: 5px 10px;
+  font-size: 12px;
+}
+.stats-project-list {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 30;
+  min-width: 180px;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+.stats-project-list button {
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: none;
+  padding: 5px 8px;
+  font-size: 12px;
+  color: var(--text);
+  border-radius: 4px;
+}
+@media (hover: hover) {
+  .stats-project-list button:hover {
+    background: var(--accent-soft);
+  }
+}
+.stats-project-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+}
+.stats-project-chip button {
+  background: none;
+  border: none;
+  padding: 0 2px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+}
+
+/* 段控件（时间范围 / 全局|我的 / 色阶指标）：aria-pressed 高亮 */
+.stats-seg {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  flex: none;
+}
+.stats-seg button {
+  border: none;
+  border-radius: 0;
+  background: var(--panel);
+  color: var(--muted);
+  padding: 5px 12px;
+  font-size: 12px;
+}
+.stats-seg button + button {
+  border-left: 1px solid var(--border);
+}
+.stats-seg button[aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.stats-seg-sm button {
+  padding: 3px 9px;
+  font-size: 11px;
+}
+
+.stats-refresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.stats-refresh-btn {
+  padding: 4px 10px;
+  font-size: 14px;
+  line-height: 1;
+}
+
+/* 顶部细数字摘要条（不占卡片位——线框 v10） */
+.stats-summary {
+  display: flex;
+  flex-wrap: wrap;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 8px;
+  margin-bottom: 12px;
+}
+.stats-sum-item {
+  flex: 1 1 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 14px;
+  min-width: 0;
+}
+.stats-sum-item + .stats-sum-item {
+  border-left: 1px solid var(--border);
+}
+.stats-sum-label {
+  font-size: 11px;
+  color: var(--muted);
+}
+.stats-sum-item strong {
+  font-size: 18px;
+}
+.stats-sum-note {
+  font-size: 11px;
+  color: var(--muted);
+}
+.stats-sum-note a {
+  color: var(--accent);
+  text-decoration: none;
+}
+@media (hover: hover) {
+  .stats-sum-note a:hover {
+    text-decoration: underline;
+  }
+}
+
+/* 双列区块（左窄右宽——热力图 7 列窄网格不占整行） */
+.stats-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: 12px;
+  align-items: start;
+}
+.stats-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.stats-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  min-width: 0;
+}
+.stats-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.stats-card-head h3 {
+  margin: 0;
+  font-size: 13px;
+}
+.stats-card-sub {
+  font-size: 11px;
+}
+/* 刷新保留旧帧：重取期间降透明度（不闪骨架、不跳布局） */
+.stats-frame.refreshing {
+  opacity: 0.55;
+}
+
+@media (max-width: 980px) {
+  .stats-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 热力图：纵=周 横=星期（标签顶部逐列、行尾月份）；格 14px + 3px 面隙 */
+.hm-scroll {
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.hm-grid {
+  position: relative;
+  display: grid;
+  gap: 3px;
+  width: max-content;
+}
+.hm-weekdays,
+.hm-row {
+  display: grid;
+  grid-template-columns: repeat(7, 14px) max-content;
+  gap: 3px;
+  align-items: center;
+}
+.hm-weekdays span {
+  font-size: 9px;
+  color: var(--muted);
+  text-align: center;
+  width: 14px;
+}
+.hm-cell {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+}
+.hm-cell-out {
+  background: transparent;
+}
+@media (hover: hover) {
+  .hm-cell:hover {
+    outline: 1px solid var(--text);
+  }
+}
+.hm-month {
+  font-size: 9px;
+  color: var(--muted);
+  padding-left: 6px;
+  white-space: nowrap;
+}
+.hm-note {
+  margin: 8px 0 0;
+  font-size: 10px;
+}
+/* 色阶图例（少→多）+ 当前指标注记：填充卡片右侧留白、读法自明 */
+.hm-legend {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 10px;
+  font-size: 10px;
+}
+.hm-legend-chip {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+.hm-legend-metric {
+  margin-left: auto;
+}
+.hm-tip {
+  position: absolute;
+  z-index: 20;
+  min-width: 160px;
+  padding: 6px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+  pointer-events: none;
+}
+.hm-tip-date {
+  color: var(--muted);
+  font-size: 10px;
+}
+.hm-tip-body {
+  color: var(--text);
+}
+
+/* 时间构成环形图 */
+.donut-body {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.donut-svg {
+  width: 120px;
+  height: 120px;
+  flex: none;
+}
+.donut-center {
+  fill: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+.donut-legend {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  flex: 1;
+  min-width: 130px;
+}
+.donut-legend li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.legend-chip {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  flex: none;
+}
+.legend-label {
+  color: var(--muted);
+}
+.legend-value {
+  margin-left: auto;
+  font-weight: 600;
+  min-width: 38px;
+  text-align: right;
+}
+.donut-note {
+  margin: 10px 0 0;
+  font-size: 10px;
+}
+
+/* 完成时长直方图（竖条 + 直接计数标签） */
+.hist-plot {
+  display: flex;
+  gap: 8px;
+}
+.hist-col {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.hist-count {
+  font-size: 11px;
+  height: 14px;
+}
+.hist-bar-slot {
+  height: 90px;
+  width: 100%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+.hist-bar {
+  width: 70%;
+  max-width: 44px;
+  background: #338ced;
+  border-radius: 3px 3px 0 0;
+}
+.hist-label {
+  font-size: 9px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* 优先级 / 失败原因横条（直接标签承载身份，颜色仅量级） */
+.prio-list,
+.fail-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.prio-row,
+.fail-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.prio-label,
+.fail-label {
+  width: 88px;
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.prio-bar-slot,
+.fail-bar-slot {
+  flex: 1;
+  height: 10px;
+  background: var(--panel-2);
+  border-radius: 3px;
+  overflow: hidden;
+  display: block;
+  min-width: 40px;
+}
+.prio-bar,
+.fail-bar {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+}
+.fail-bar {
+  background: #eb6263;
+}
+.prio-value,
+.fail-value {
+  width: 64px;
+  flex: none;
+  text-align: right;
+  font-weight: 600;
+  font-size: 11px;
+}
+
+/* 待确认最久列表（失败卡内） */
+.stats-card-failure {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.waiting-list {
+  border-top: 1px dashed var(--border);
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.waiting-title {
+  font-size: 11px;
+  color: var(--muted);
+}
+.waiting-list ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: 12px;
+}
+.waiting-list a {
+  color: var(--accent);
+  text-decoration: none;
+}
+@media (hover: hover) {
+  .waiting-list a:hover {
+    text-decoration: underline;
+  }
+}
+.waiting-empty {
+  margin: 8px 0 0;
+}
+
+/* token 明细表（任务侧、按模型分组） */
+.token-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+.token-table th {
+  text-align: right;
+  color: var(--muted);
+  font-weight: 500;
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--border);
+}
+.token-table th:first-child {
+  text-align: left;
+}
+.token-table td {
+  text-align: right;
+  padding: 3px 6px;
+  border-bottom: 1px solid rgba(51, 65, 85, 0.5);
+}
+.token-model {
+  text-align: left;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.token-sum-row td {
+  font-weight: 600;
+  border-bottom: none;
+}
+.token-projects,
+.token-foot {
+  margin: 8px 0 0;
+  font-size: 10px;
+}

@@ -10,6 +10,7 @@ import { NotificationsPage } from './pages/NotificationsPage';
 import { ProjectsPage } from './pages/ProjectsPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { SchedulesPage } from './pages/SchedulesPage';
+import { StatsPage } from './pages/StatsPage';
 import { TaskDetailPage } from './pages/TaskDetailPage';
 import { MobileMorePage } from './pages/MobileMorePage';
 import { NotificationToasts } from './components/NotificationToasts';
@@ -38,6 +39,7 @@ function activeNavOf(route: Route): SideNavProps['active'] {
     case 'archive':
     case 'chats':
     case 'notifications':
+    case 'stats':
     case 'admin':
       return route.name;
     default:
@@ -57,6 +59,7 @@ function mobileTabOf(route: Route): MobileTab {
     case 'projects':
     case 'schedules':
     case 'archive':
+    case 'stats':
     case 'admin':
       return 'more';
     default:
@@ -147,6 +150,7 @@ function Shell(): ReactElement {
           newSessionProjectId={route.newSessionProjectId}
         />
       ) : null}
+      {route.name === 'stats' ? <StatsPage /> : null}
       {route.name === 'agents' ? <AgentsPage /> : null}
       {route.name === 'projects' ? <ProjectsPage onProjectsChanged={projectFilter.refresh} /> : null}
       {route.name === 'schedules' ? <SchedulesPage /> : null}
