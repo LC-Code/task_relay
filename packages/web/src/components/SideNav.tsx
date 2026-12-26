@@ -12,7 +12,7 @@ export interface SideNavProps {
   wsStatus: SocketStatus;
   /** 当前路由名（task 详情归看板高亮，由调用方折算） */
   active: 'board' | 'notifications' | 'archive' | 'stats' | 'chats' | 'agents' | 'projects' | 'schedules' | 'admin';
-  /** 系统通知未读数（通知中心模块；0/缺省 → 不显示角标） */
+  /** 系统通知未读数（通知中心模块；挂在用户区铃铛按钮右上角，0/缺省 → 不显示角标） */
   unreadCount?: number;
   /** 会话未读数之和（T-115：各会话未读 Agent 回复数求和；0/缺省 → 不显示角标） */
   chatsUnreadCount?: number;
@@ -37,7 +37,6 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { key: 'board', href: '#/board', label: '看板', testid: 'nav-board', icon: BoardIcon },
-  { key: 'notifications', href: '#/notifications', label: '通知', testid: 'nav-notifications', icon: BellIcon },
   { key: 'archive', href: '#/archive', label: '归档', testid: 'nav-archive', icon: ArchiveIcon },
   { key: 'stats', href: '#/stats', label: '统计', testid: 'nav-stats', icon: StatsIcon },
   { key: 'chats', href: '#/chats', label: '会话', testid: 'nav-chats', icon: ChatsIcon },
@@ -60,9 +59,9 @@ function readProjectsCollapsed(): boolean {
 }
 
 /**
- * 全局侧边导航三段结构（T-39）：
- * 上＝品牌 + 页面菜单（含通知入口/未读角标）；中＝用户所属项目过滤区；
- * 下＝用户操作区（用户名/登录状态/基本信息，点击展开用户面板：查看信息 + 修改密码）+ 登出。
+ * 全局侧边导航三段结构（T-39；T-122 通知入口迁至用户区铃铛）：
+ * 上＝品牌 + 页面菜单；中＝用户所属项目过滤区；
+ * 下＝用户操作区（用户信息行＝头像/姓名/邮箱点击展开用户面板 + 右端铃铛通知入口挂未读角标）+ 登出。
  * 管理入口仅 role=admin。
  */
 export function SideNav({
@@ -175,22 +174,39 @@ export function SideNav({
 
       <div className="sidenav-foot">
         <WsStatusIndicator status={wsStatus} />
-        <button
-          type="button"
-          className="sidenav-user sidenav-user-button"
-          data-testid="user-panel-button"
-          aria-haspopup="dialog"
-          aria-label="打开用户面板"
-          onClick={() => setPanelOpen(true)}
-        >
-          <span className="sidenav-avatar" aria-hidden="true">
-            {initial}
-          </span>
-          <span className="sidenav-user-text">
-            <strong>{user.name || user.email}</strong>
-            <small>{user.email}</small>
-          </span>
-        </button>
+        {/* 用户行：用户信息（开用户面板）+ 铃铛通知入口（T-122，并列元素避免嵌套可点击） */}
+        <div className="sidenav-user-row">
+          <button
+            type="button"
+            className="sidenav-user sidenav-user-button"
+            data-testid="user-panel-button"
+            aria-haspopup="dialog"
+            aria-label="打开用户面板"
+            onClick={() => setPanelOpen(true)}
+          >
+            <span className="sidenav-avatar" aria-hidden="true">
+              {initial}
+            </span>
+            <span className="sidenav-user-text">
+              <strong>{user.name || user.email}</strong>
+              <small>{user.email}</small>
+            </span>
+          </button>
+          <a
+            className={active === 'notifications' ? 'sidenav-bell active' : 'sidenav-bell'}
+            data-testid="notifications-bell"
+            href="#/notifications"
+            aria-label="通知中心"
+            aria-current={active === 'notifications' ? 'page' : undefined}
+          >
+            <BellIcon />
+            {unreadCount !== undefined && unreadCount > 0 ? (
+              <span className="nav-badge" data-testid="notifications-badge" aria-label={`${unreadCount} 条未读通知`}>
+                {unreadCount > 99 ? '99+' : unreadCount}
+              </span>
+            ) : null}
+          </a>
+        </div>
         <button type="button" data-testid="logout-button" onClick={onLogout}>
           <Icon name="log-out" />
           登出

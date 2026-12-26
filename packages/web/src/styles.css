@@ -861,6 +861,51 @@ button.tree-group-label:hover {
   }
 }
 
+/* 用户行（T-122）：用户信息按钮（占主体）+ 铃铛通知入口（靠右）并列 */
+.sidenav-user-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.sidenav-user-row .sidenav-user-button {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+/* 铃铛入口：独立可点元素跳 #/notifications；数字角标挂右上角（复用 .nav-badge 数据源） */
+.sidenav-bell {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  color: var(--muted);
+}
+@media (hover: hover) {
+  .sidenav-bell:hover {
+    background: var(--panel);
+    color: var(--text);
+  }
+}
+.sidenav-bell.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.sidenav-bell .nav-badge {
+  position: absolute;
+  top: -5px;
+  right: -7px;
+  margin-left: 0;
+  min-width: 17px;
+  padding: 0 4px;
+  font-size: 10px;
+  line-height: 15px;
+  border-radius: 8px;
+  box-shadow: 0 0 0 2px var(--bg);
+}
+
 /* —— 用户面板（模态内信息 + 改密表单）—— */
 .user-panel-section {
   display: flex;
@@ -1101,6 +1146,14 @@ button.tree-group-label:hover {
   }
   .sidenav-user {
     justify-content: center;
+  }
+  /* 用户行窄栏（64px）纵向堆叠：头像上、铃铛下，避免横排溢出 */
+  .sidenav-user-row {
+    flex-direction: column;
+    gap: 6px;
+  }
+  .sidenav-user-row .sidenav-user-button {
+    flex: none;
   }
   .sidenav-foot > button,
   .sidenav-foot .ws-indicator {

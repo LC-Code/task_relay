@@ -47,29 +47,35 @@ describe('SideNav 侧边导航', () => {
     expect(onLogout).toHaveBeenCalledOnce();
   });
 
-  it('通知入口常驻（nav-notifications → #/notifications）', () => {
+  it('通知入口不在菜单（T-122 迁出）；铃铛入口在用户区（notifications-bell → #/notifications）', () => {
     renderNav();
-    const item = within(screen.getByTestId('sidenav')).getByTestId('nav-notifications');
-    expect(item).toHaveAttribute('href', '#/notifications');
-    expect(item).toHaveTextContent('通知');
+    const aside = screen.getByTestId('sidenav');
+    const menu = aside.querySelector('.sidenav-menu') as HTMLElement;
+    expect(within(menu).queryByTestId('nav-notifications')).toBeNull();
+    const foot = aside.querySelector('.sidenav-foot') as HTMLElement;
+    const bell = within(foot).getByTestId('notifications-bell');
+    expect(bell).toHaveAttribute('href', '#/notifications');
+    expect(within(bell).queryByTestId('notifications-badge')).toBeNull();
   });
 
-  it('未读角标：缺省/0 隐藏；正数显示；>99 封顶 99+', () => {
+  it('未读角标挂铃铛右上角：缺省/0 隐藏；正数显示；>99 封顶 99+', () => {
     renderNav();
     expect(screen.queryByTestId('notifications-badge')).toBeNull();
 
     cleanup();
     renderNav({ unreadCount: 3 });
-    expect(screen.getByTestId('notifications-badge')).toHaveTextContent('3');
+    const badge = within(screen.getByTestId('notifications-bell')).getByTestId('notifications-badge');
+    expect(badge).toHaveTextContent('3');
+    expect(badge).toHaveAttribute('aria-label', '3 条未读通知');
 
     cleanup();
     renderNav({ unreadCount: 120 });
-    expect(screen.getByTestId('notifications-badge')).toHaveTextContent('99+');
+    expect(within(screen.getByTestId('notifications-bell')).getByTestId('notifications-badge')).toHaveTextContent('99+');
   });
 
-  it('notifications 路由高亮（aria-current）', () => {
+  it('notifications 路由高亮（铃铛 aria-current）', () => {
     renderNav({ active: 'notifications' });
-    expect(screen.getByTestId('nav-notifications')).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByTestId('notifications-bell')).toHaveAttribute('aria-current', 'page');
   });
 
   it('统计入口常驻（nav-stats → #/stats，T-110）；stats 路由高亮', () => {
@@ -127,6 +133,15 @@ describe('SideNav 三段布局：中部项目过滤区 + 底部用户面板入�
   it('底部用户区点击 → 打开用户面板（模态对话框）', async () => {
     const user = userEvent.setup();
     renderNav();
+    await user.click(screen.getByTestId('user-panel-button'));
+    expect(await screen.findByRole('dialog', { name: '用户面板' })).toBeInTheDocument();
+  });
+
+  it('铃铛与用户行互不干扰：点铃铛不开用户面板（T-122）', async () => {
+    const user = userEvent.setup();
+    renderNav({ unreadCount: 2 });
+    await user.click(screen.getByTestId('notifications-bell'));
+    expect(screen.queryByRole('dialog', { name: '用户面板' })).toBeNull();
     await user.click(screen.getByTestId('user-panel-button'));
     expect(await screen.findByRole('dialog', { name: '用户面板' })).toBeInTheDocument();
   });
