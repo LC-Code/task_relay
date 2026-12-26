@@ -4,8 +4,9 @@
  * - POST /api/tasks（带 chat_session_id）：svg 围栏转任务附件（定稿 final-<消息id>.svg）、
  *   会话关闭、无 svg 会话行为不变；
  * - 合并总额 ≤20：定稿优先保留；
- * - assign 链路：dispatchNext 附件含 svg（TASK_ATTACHMENT_MIMES）、buildAssignPrompt 烘入
- *   【验收样例】块（定稿点名验收基线）；
+ * - assign 链路：dispatchNext 附件含 svg（TASK_ATTACHMENT_MIMES）且过滤草稿/降级旧定稿、
+ *   buildAssignPrompt 烘入【验收样例】块（仅每方面最新定稿点名验收基线）；
+ * - 单定稿约束（T-111）：按方面分组取最新，旧定稿降级 old-final-*；不同方面共存；
  * - 下载安全：svg 附件 Content-Disposition=attachment + CSP sandbox（直接打开不执行脚本）；
  * - 沟通系统提示词第 5 条含 ```svg final 约定。
  */
@@ -32,6 +33,7 @@ let dbDir: string;
 const SVG_A = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="80"><rect x="10" y="10" width="80" height="40" /></svg>';
 const SVG_B = '<svg xmlns="http://www.w3.org/2000/svg"><text x="10" y="20">B</text></svg>';
 const SVG_C = '<svg xmlns="http://www.w3.org/2000/svg"><circle cx="10" cy="10" r="8" /></svg>';
+const SVG_D = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0 L10 10" stroke="black" /></svg>';
 
 beforeAll(async () => {
   dbDir = mkdtempSync(join(tmpdir(), 'tr-chat-svg-'));
@@ -127,16 +129,60 @@ describe('materializeChatSvgUploads（单元：落盘/去重/文件名升级）'
     expect(readFileSync(join(dataDir, rows[1]!.storage_path as string), 'utf8')).toBe(SVG_B);
   });
 
-  it('同消息多张定稿：文件名带出现序后缀；同内容去重复用行', async () => {
+  it('同消息多张定稿（同默认方面）：仅最新定稿保 final 名，其余降级 old-final；同内容去重复用行', async () => {
     const sid = newSession();
     const m = insertAgentMessage(sid, `\`\`\`svg final\n${SVG_A}\n\`\`\`\n\`\`\`svg final\n${SVG_B}\n\`\`\`\n\`\`\`svg final\n${SVG_A}\n\`\`\``);
     const out = await materializeChatSvgUploads(hub.db, dataDir, userId, sid);
     expect(out).toHaveLength(3);
     const names = out.map((o) => (hub.db.prepare('SELECT filename FROM uploads WHERE id = ?').get(o.id) as { filename: string }).filename);
+    // 默认方面单定稿：最新出现（第 3 围栏，复用第 1 行）为定稿；第 2 围栏行被降级
     expect(names[0]).toBe(`final-${m}.svg`);
-    expect(names[1]).toBe(`final-${m}-2.svg`);
+    expect(names[1]).toBe(`old-final-${m}-2.svg`);
+    expect(out[0]!.final).toBe(true);
+    expect(out[1]!.final).toBe(false);
     expect(out[2]!.id).toBe(out[0]!.id); // 同内容复用
     expect(names[2]).toBe(`final-${m}.svg`);
+    expect(out[2]!.final).toBe(true);
+  });
+
+  it('同方面重新定稿：旧定稿行降级 old-final-<消息id>.svg 且返回 final=false', async () => {
+    const sid = newSession();
+    const m1 = insertAgentMessage(sid, `\`\`\`svg final 布局\n${SVG_A}\n\`\`\``);
+    const m2 = insertAgentMessage(sid, `\`\`\`svg final 布局\n${SVG_B}\n\`\`\``);
+    const out = await materializeChatSvgUploads(hub.db, dataDir, userId, sid);
+    expect(out.map((o) => o.final)).toEqual([false, true]);
+    const name1 = (hub.db.prepare('SELECT filename FROM uploads WHERE id = ?').get(out[0]!.id) as { filename: string }).filename;
+    const name2 = (hub.db.prepare('SELECT filename FROM uploads WHERE id = ?').get(out[1]!.id) as { filename: string }).filename;
+    expect(name1).toBe(`old-final-${m1}.svg`);
+    expect(name2).toBe(`final-${m2}.svg`);
+  });
+
+  it('不同方面定稿共存：各保 final 名不互相降级；未带方面词归默认方面受单定稿约束', async () => {
+    const sid = newSession();
+    const m1 = insertAgentMessage(sid, `\`\`\`svg final 布局\n${SVG_A}\n\`\`\``);
+    const m2 = insertAgentMessage(sid, `\`\`\`svg final 配色\n${SVG_B}\n\`\`\``);
+    const m3 = insertAgentMessage(sid, `\`\`\`svg final\n${SVG_C}\n\`\`\``);
+    const m4 = insertAgentMessage(sid, `\`\`\`svg final\n${SVG_D}\n\`\`\``);
+    const out = await materializeChatSvgUploads(hub.db, dataDir, userId, sid);
+    // 布局(m1)/配色(m2) 共存；默认方面 m3 被 m4 取代降级
+    expect(out.map((o) => o.final)).toEqual([true, true, false, true]);
+    const names = out.map((o) => (hub.db.prepare('SELECT filename FROM uploads WHERE id = ?').get(o.id) as { filename: string }).filename);
+    expect(names).toEqual([`final-${m1}.svg`, `final-${m2}.svg`, `old-final-${m3}.svg`, `final-${m4}.svg`]);
+  });
+
+  it('旧定稿内容同时是另一方面的最新定稿 → 不降级（该方面验收基线不丢）', async () => {
+    const sid = newSession();
+    const m1 = insertAgentMessage(sid, `\`\`\`svg final 布局\n${SVG_A}\n\`\`\``);
+    const m2 = insertAgentMessage(sid, `\`\`\`svg final 配色\n${SVG_A}\n\`\`\``);
+    const m3 = insertAgentMessage(sid, `\`\`\`svg final 布局\n${SVG_B}\n\`\`\``);
+    const out = await materializeChatSvgUploads(hub.db, dataDir, userId, sid);
+    // m1 行（SVG_A）布局方面被 m3 取代，但仍是配色方面(m2)最新定稿 → 保 final 名
+    expect(out.map((o) => o.final)).toEqual([true, true, true]);
+    const names = out.map((o) => (hub.db.prepare('SELECT filename FROM uploads WHERE id = ?').get(o.id) as { filename: string }).filename);
+    expect(out[1]!.id).toBe(out[0]!.id); // SVG_A 同内容复用行（m1/m2 两围栏）
+    expect(names[0]).toBe(`final-${m1}.svg`);
+    expect(names[1]).toBe(names[0]);
+    expect(names[2]).toBe(`final-${m3}.svg`);
   });
 
   it('同内容先草稿后定稿 → 复用行且文件名升级为定稿名', async () => {
@@ -201,13 +247,13 @@ describe('POST /api/tasks（带 chat_session_id）转存链路', () => {
       const unique = `<svg xmlns="http://www.w3.org/2000/svg"><rect width="${10 + i}" height="10"/></svg>`;
       insertAgentMessage(sid, `\`\`\`svg\n${unique}\n\`\`\``);
     }
-    insertAgentMessage(sid, `\`\`\`svg final\n${SVG_B}\n\`\`\``);
-    insertAgentMessage(sid, `\`\`\`svg final\n${SVG_C}\n\`\`\``);
+    insertAgentMessage(sid, `\`\`\`svg final 布局\n${SVG_B}\n\`\`\``);
+    insertAgentMessage(sid, `\`\`\`svg final 配色\n${SVG_C}\n\`\`\``);
     const { taskId } = await createTaskFromSession(sid);
     const arts = artifactsOf(taskId);
     expect(arts).toHaveLength(20);
     const finals = arts.filter((a) => /^final-\d+\.svg$/.test(a.filename));
-    expect(finals).toHaveLength(2); // 定稿全部保留（截断只吃草稿尾段）
+    expect(finals).toHaveLength(2); // 两方面定稿全部保留（截断只吃草稿尾段）
   });
 
   it('svg 附件下载：disposition=attachment + CSP sandbox + Content-Type=svg（直接打开不执行脚本）', async () => {
@@ -229,7 +275,7 @@ describe('POST /api/tasks（带 chat_session_id）转存链路', () => {
 });
 
 describe('assign 链路（Agent 可读性）', () => {
-  it('dispatchNext 附件含 svg（TASK_ATTACHMENT_MIMES）；buildAssignPrompt 烘入【验收样例】块', async () => {
+  it('dispatchNext 附件只含当前定稿 svg（草稿过滤）；buildAssignPrompt 验收块只列定稿', async () => {
     const sid = newSession();
     const m1 = insertAgentMessage(sid, `\`\`\`svg\n${SVG_A}\n\`\`\``);
     const m2 = insertAgentMessage(sid, `\`\`\`svg final\n${SVG_B}\n\`\`\``);
@@ -237,16 +283,60 @@ describe('assign 链路（Agent 可读性）', () => {
     const payload = dispatchNext(hub.db, agentId) as AssignPayload | null;
     expect(payload).not.toBeNull();
     const svgAttachments = payload!.attachments?.filter((a) => a.mime_type === 'image/svg+xml') ?? [];
-    expect(svgAttachments.map((a) => a.filename).sort()).toEqual([`final-${m2}.svg`, `svg-${m1}.svg`].sort());
+    // 草稿（svg-<消息id>.svg）不进执行上下文；当前定稿照常下发
+    expect(svgAttachments.map((a) => a.filename)).toEqual([`final-${m2}.svg`]);
+    expect(payload!.attachments?.some((a) => a.filename === `svg-${m1}.svg`)).toBe(false);
 
     const task = hub.db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as Record<string, unknown>;
     const prompt = buildAssignPrompt(hub.db, task as never);
     expect(prompt).toContain('【验收样例 · 需求沟通定稿图转存】');
     expect(prompt).toContain(`final-${m2}.svg`);
-    expect(prompt).toContain(`svg-${m1}.svg`);
+    // 草稿不列举（不在执行上下文，列出即误导）
+    expect(prompt).not.toContain(`svg-${m1}.svg`);
     expect(prompt).toContain('验收基线');
     // dispatchNext 副作用已指派该任务 → 清理状态避免影响后续用例
     hub.db.prepare("UPDATE tasks SET status = 'cancelled' WHERE id = ?").run(taskId);
+  });
+
+  it('重新定稿场景：assign 附件与验收块只含每方面最新定稿（草稿/降级旧定稿均排除）', async () => {
+    const sid = newSession();
+    const m1 = insertAgentMessage(sid, `\`\`\`svg final 布局\n${SVG_A}\n\`\`\``);
+    const m2 = insertAgentMessage(sid, `\`\`\`svg\n${SVG_D}\n\`\`\``); // 草稿（独立内容，不被复用吞名）
+    const m3 = insertAgentMessage(sid, `\`\`\`svg final 布局\n${SVG_B}\n\`\`\``);
+    const m4 = insertAgentMessage(sid, `\`\`\`svg final 配色\n${SVG_C}\n\`\`\``);
+    const { taskId, publicId } = await createTaskFromSession(sid);
+    // 侧边栏全量：附件区保留全部 4 件（草稿与降级旧定稿供人回溯）
+    const arts = artifactsOf(taskId);
+    expect(arts.map((a) => a.filename).sort()).toEqual(
+      [`final-${m3}.svg`, `final-${m4}.svg`, `old-final-${m1}.svg`, `svg-${m2}.svg`].sort(),
+    );
+    // 用户上传截图保留在执行上下文（显式 image_ids 通道）
+    const png = hub.db
+      .prepare('INSERT INTO uploads (user_id, filename, mime_type, size, storage_path, sha256) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(userId, 'shot.png', 'image/png', 3, 'uploads/x/shot.png', 'sha-png-1');
+    const r = await app.inject({
+      method: 'POST',
+      url: '/api/tasks',
+      headers: { ...auth, authorization: `Bearer ${token}` },
+      payload: { project_id: projectId, title: '带截图', description: '描述', image_ids: [Number(png.lastInsertRowid)] },
+    });
+    expect(r.statusCode).toBe(201);
+    const pngPublicId = r.json().task.public_id as string;
+    // 并发额度 5：两次 dispatch 依次派 svg 会话任务（创建序在前）与截图任务
+    const svgPayload = dispatchNext(hub.db, agentId) as AssignPayload | null;
+    expect(svgPayload?.task_id).toBe(publicId);
+    const svgNames = (svgPayload!.attachments ?? []).map((a) => a.filename).sort();
+    expect(svgNames).toEqual([`final-${m3}.svg`, `final-${m4}.svg`].sort());
+    const svgTask = hub.db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as Record<string, unknown>;
+    const prompt = buildAssignPrompt(hub.db, svgTask as never);
+    expect(prompt).toContain(`final-${m3}.svg`);
+    expect(prompt).toContain(`final-${m4}.svg`);
+    expect(prompt).not.toContain(`old-final-${m1}.svg`);
+    expect(prompt).not.toContain(`svg-${m2}.svg`);
+    const pngPayload = dispatchNext(hub.db, agentId) as AssignPayload | null;
+    expect(pngPayload?.task_id).toBe(pngPublicId);
+    expect((pngPayload!.attachments ?? []).map((a) => a.filename)).toContain('shot.png');
+    hub.db.prepare("UPDATE tasks SET status = 'cancelled' WHERE public_id IN (?, ?)").run(publicId, pngPublicId);
   });
 
   it('无 svg 附件任务的 prompt 不含验收样例块（行为不变）', async () => {
@@ -260,11 +350,15 @@ describe('assign 链路（Agent 可读性）', () => {
 });
 
 describe('沟通系统提示词约定', () => {
-  it('buildChatTurnPrompt 首轮角色块第 5 条含 ```svg final 定稿约定', () => {
+  it('buildChatTurnPrompt 首轮角色块含定稿纪律：先询问确认 + 方面词 + 单定稿覆盖', () => {
     const session = hub.db.prepare('SELECT * FROM chat_sessions WHERE user_id = ? ORDER BY id DESC LIMIT 1').get(userId) as Record<string, unknown>;
     const prompt = chatService.buildChatTurnPrompt(hub.db, session as never, '你好', null);
     expect(prompt).toContain('```svg final');
     expect(prompt).toContain('定稿');
     expect(prompt).toContain('验收样例');
+    // T-111 纪律：定稿判定权在用户（先询问确认）、方面词约定、单方面最新定稿覆盖
+    expect(prompt).toContain('询问用户确认');
+    expect(prompt).toContain('方面词');
+    expect(prompt).toContain('旧定稿自动降级');
   });
 });

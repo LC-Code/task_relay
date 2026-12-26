@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  downgradeSvgFilename,
   extractSvgFences,
   isAcceptanceSvgFilename,
+  isDraftSvgFilename,
+  isSupersededSvgFilename,
   sanitizeSvgDocument,
+  SVG_DEFAULT_ASPECT,
   SVG_FENCE_MAX_CHARS,
   TASK_ATTACHMENT_MIMES,
   INLINE_PREVIEW_MIMES,
@@ -59,15 +63,23 @@ describe('extractSvgFences', () => {
     ].join('\n');
     const fences = extractSvgFences(text);
     expect(fences).toHaveLength(2);
-    expect(fences[0]).toEqual({ final: false, svg: SVG_A });
-    expect(fences[1]).toEqual({ final: true, svg: SVG_B });
+    expect(fences[0]).toEqual({ final: false, svg: SVG_A, aspect: '' });
+    expect(fences[1]).toEqual({ final: true, svg: SVG_B, aspect: SVG_DEFAULT_ASPECT });
   });
 
-  it('同消息多张定稿 + final 大小写不敏感 + final 后可带附加词', () => {
+  it('同消息多张定稿 + final 大小写不敏感 + final 后附加词 = 方面词', () => {
     const text = ['```SVG FINAL', SVG_A, '```', '```svg final v2', SVG_B, '```'].join('\n');
     const fences = extractSvgFences(text);
     expect(fences).toHaveLength(2);
     expect(fences.map((f) => f.final)).toEqual([true, true]);
+    expect(fences.map((f) => f.aspect)).toEqual([SVG_DEFAULT_ASPECT, 'v2']);
+  });
+
+  it('方面词解析：多词以空格连接；非定稿围栏 aspect 为空', () => {
+    const text = ['```svg final 布局 结构', SVG_A, '```', '```svg', SVG_B, '```'].join('\n');
+    const fences = extractSvgFences(text);
+    expect(fences[0]).toMatchObject({ final: true, aspect: '布局 结构' });
+    expect(fences[1]).toMatchObject({ final: false, aspect: '' });
   });
 
   it('非 svg 语言围栏跳过；svg-final（连字符）不属约定围栏（两侧一致跳过）', () => {
@@ -80,7 +92,7 @@ describe('extractSvgFences', () => {
     const text = ['```svg', evil, '```', '```svg final', SVG_A, '```', '```svg', '纯文本', '```'].join('\n');
     const fences = extractSvgFences(text);
     expect(fences).toHaveLength(1);
-    expect(fences[0]).toEqual({ final: true, svg: SVG_A });
+    expect(fences[0]).toEqual({ final: true, svg: SVG_A, aspect: SVG_DEFAULT_ASPECT });
   });
 
   it('未闭合围栏跳过（Agent 中断输出场景）；空 info 围栏跳过', () => {
@@ -89,7 +101,42 @@ describe('extractSvgFences', () => {
   });
 
   it('\\r\\n 换行归一化（info 词尾不残留 \\r）', () => {
-    expect(extractSvgFences(`\`\`\`svg final\r\n${SVG_A}\r\n\`\`\``)).toEqual([{ final: true, svg: SVG_A }]);
+    expect(extractSvgFences(`\`\`\`svg final\r\n${SVG_A}\r\n\`\`\``)).toEqual([
+      { final: true, svg: SVG_A, aspect: SVG_DEFAULT_ASPECT },
+    ]);
+  });
+});
+
+describe('文件名约定（草稿 / 降级旧定稿 / 定稿改名）', () => {
+  it('isDraftSvgFilename：草稿名识别；定稿/旧定稿名不识别', () => {
+    expect(isDraftSvgFilename('svg-12.svg')).toBe(true);
+    expect(isDraftSvgFilename('svg-12-3.svg')).toBe(true);
+    expect(isDraftSvgFilename('SVG-12.svg')).toBe(true);
+    expect(isDraftSvgFilename('final-12.svg')).toBe(false);
+    expect(isDraftSvgFilename('old-final-12.svg')).toBe(false);
+    expect(isDraftSvgFilename('svg-x.svg')).toBe(false);
+  });
+
+  it('isSupersededSvgFilename：降级旧定稿名识别；定稿/草稿名不识别', () => {
+    expect(isSupersededSvgFilename('old-final-12.svg')).toBe(true);
+    expect(isSupersededSvgFilename('old-final-12-2.svg')).toBe(true);
+    expect(isSupersededSvgFilename('final-12.svg')).toBe(false);
+    expect(isSupersededSvgFilename('svg-12.svg')).toBe(false);
+    expect(isSupersededSvgFilename('old-final-x.svg')).toBe(false);
+  });
+
+  it('downgradeSvgFilename：定稿名 → old-final 名（保留消息 id/序后缀）；非定稿名 → null', () => {
+    expect(downgradeSvgFilename('final-12.svg')).toBe('old-final-12.svg');
+    expect(downgradeSvgFilename('final-12-3.svg')).toBe('old-final-12-3.svg');
+    expect(downgradeSvgFilename('svg-12.svg')).toBeNull();
+    expect(downgradeSvgFilename('old-final-12.svg')).toBeNull();
+  });
+
+  it('降级名不再被验收/草稿判定误认（三类文件名互斥）', () => {
+    const name = 'old-final-7.svg';
+    expect(isAcceptanceSvgFilename(name)).toBe(false);
+    expect(isDraftSvgFilename(name)).toBe(false);
+    expect(isSupersededSvgFilename(name)).toBe(true);
   });
 });
 

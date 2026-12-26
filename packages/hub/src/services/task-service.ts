@@ -3,8 +3,11 @@ import {
   canCancel,
   canTransition,
   isAcceptanceSvgFilename,
+  isDraftSvgFilename,
+  isSupersededSvgFilename,
   isTerminal,
   PRIORITIES,
+  SVG_MIME,
   TASK_ATTACHMENT_MIMES,
   type Priority,
   type TaskStatus,
@@ -132,7 +135,8 @@ export function createTaskForUser(
     // 经 assign 帧 attachments 元数据直接可见；聊天沟通记录块中注记文件名与之呼应）
     chatImageIds = collectChatImageIds(db, input.chat_session_id);
   }
-  // 会话 SVG 围栏转存（chat-svg.materializeChatSvgUploads 已前置落盘+建行）：定稿优先于草稿
+  // 会话 SVG 围栏转存（chat-svg.materializeChatSvgUploads 已前置落盘+建行+按方面降级旧定稿）：
+  // 当前定稿优先于草稿/降级旧定稿
   const chatSvgs = input.chat_svg ?? [];
   const finalSvgIds = chatSvgs.filter((s) => s.final).map((s) => s.id);
   const draftSvgIds = chatSvgs.filter((s) => !s.final).map((s) => s.id);
@@ -298,32 +302,22 @@ export const CHAT_PROGRESS_DISCIPLINE_BLOCK = [
 ].join('\n');
 
 /**
- * 验收样例块（需求沟通定稿线框转存）：任务 svg 附件按文件名约定分为定稿（验收基线）与
- * 草稿（参考）。定稿图已随 assign 帧 attachments 下发（Agent 下载后本地路径在 prompt 开头
- * 【任务参考图片】块），此处点名要求 Read 对照、作为验收标准执行。无 svg 附件 → null。
+ * 验收样例块（需求沟通定稿线框转存）：只列每个方面的最新定稿（final-<消息id>.svg 文件名约定，
+ * 被同方面新定稿取代的旧定稿已降级为 old-final-*、草稿为 svg-*，二者均不进执行上下文故不列举）。
+ * 定稿图已随 assign 帧 attachments 下发（Agent 下载后本地路径在 prompt 开头【任务参考图片】块），
+ * 此处点名要求 Read 对照、作为验收标准执行。无定稿附件 → null（纯草稿会话不产生验收块）。
  */
 function buildAcceptanceSamplesBlock(db: Database.Database, task: TaskRow): string | null {
   const rows = db
     .prepare("SELECT filename FROM artifacts WHERE task_id = ? AND mime_type = 'image/svg+xml' ORDER BY id ASC")
     .all(task.id) as Array<{ filename: string }>;
-  if (rows.length === 0) return null;
-  const names = rows.map((r) => r.filename);
-  const finals = names.filter(isAcceptanceSvgFilename);
-  const drafts = names.filter((f) => !isAcceptanceSvgFilename(f));
-  if (finals.length === 0 && drafts.length === 0) return null;
-  const lines = [
+  const finals = rows.map((r) => r.filename).filter(isAcceptanceSvgFilename);
+  if (finals.length === 0) return null;
+  return [
     '【验收样例 · 需求沟通定稿图转存】',
-    '本任务附件含需求沟通阶段的 SVG 线框图（已随 assign 帧 attachments 下发，本地路径见 prompt 开头【任务参考图片】块；SVG 为文本矢量源码，用 Read 工具直接查看）：',
-  ];
-  if (finals.length > 0) {
-    lines.push(
-      `- 定稿（验收基线，共 ${finals.length} 张）：${finals.join('、')}——实现完成后的界面结构与布局须与定稿线框一致，这是任务验收标准的一部分；`,
-    );
-  }
-  if (drafts.length > 0) {
-    lines.push(`- 草稿（沟通过程稿，仅供参考、非验收基线）：${drafts.join('、')}。`);
-  }
-  return lines.join('\n');
+    '本任务附件含需求沟通阶段经用户确认定稿的 SVG 线框图（每个方面仅最新定稿入列；已随 assign 帧 attachments 下发，本地路径见 prompt 开头【任务参考图片】块；SVG 为文本矢量源码，用 Read 工具直接查看）：',
+    `- 定稿（验收基线，共 ${finals.length} 张）：${finals.join('、')}——实现完成后的界面结构与布局须与定稿线框一致，这是任务验收标准的一部分；`,
+  ].join('\n');
 }
 
 /** 上下文烘入（接续主机制）：任务标题行恒定置首（【任务】T-xxx · 标题）+ 源摘要≤800 + 源线程最近
@@ -397,13 +391,19 @@ export function dispatchNext(db: Database.Database, agentId: number, exclude: Re
   if (changes !== 1) return null;
   const project = getProject(db, next.project_id, next.user_id);
   // 任务附件（用户上传截图 + 会话转存 SVG 线框）：TASK_ATTACHMENT_MIMES 白名单（内联四类
-  // 位图 + svg），Agent 下载后烘入执行；svg 直接打开的脚本风险由净化 + 下载路由 CSP sandbox 兜底
+  // 位图 + svg），Agent 下载后烘入执行；svg 直接打开的脚本风险由净化 + 下载路由 CSP sandbox 兜底。
+  // 执行上下文定稿过滤（T-111）：会话 svg 的草稿（svg-*）与被降级的旧定稿（old-final-*）不进
+  // assign 帧（过程产物占 token 且误导照旧稿实现；侧边栏仍全量展示供人回溯）；用户上传截图与
+  // 当前定稿（final-*）照常下发
   const placeholders = TASK_ATTACHMENT_MIMES.map(() => '?').join(',');
-  const attachments = db
+  const rows = db
     .prepare(
       `SELECT id, filename, mime_type, size FROM artifacts WHERE task_id = ? AND mime_type IN (${placeholders}) ORDER BY id ASC LIMIT 50`,
     )
     .all(next.id, ...TASK_ATTACHMENT_MIMES) as AssignAttachment[];
+  const attachments = rows.filter(
+    (a) => a.mime_type !== SVG_MIME || !(isDraftSvgFilename(a.filename) || isSupersededSvgFilename(a.filename)),
+  );
   return {
     task_id: next.public_id,
     prompt: buildAssignPrompt(db, next),

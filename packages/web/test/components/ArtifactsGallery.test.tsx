@@ -387,6 +387,19 @@ describe('ArtifactsGallery SVG 附件预览与统一缩略图（T-82）', () => 
     expect(screen.queryByTestId('artifact-download-42')).toBeNull();
   });
 
+  it('降级旧定稿（old-final-*.svg）→ 侧边栏全量展示可预览、但不挂验收徽章', async () => {
+    renderSvgGallery([
+      artifact({ id: 47, filename: 'old-final-5.svg', mime_type: 'image/svg+xml', kind: 'screenshot' }),
+      artifact({ id: 48, filename: 'final-6.svg', mime_type: 'image/svg+xml', kind: 'screenshot' }),
+    ]);
+    // 全量展示供人回溯：旧定稿照常渲染预览
+    const old = await screen.findByAltText('old-final-5.svg');
+    expect(old).toHaveAttribute('src', expect.stringContaining('data:image/svg+xml'));
+    // 验收徽章只标当前定稿（文件名约定单一事实源）
+    expect(screen.queryByTestId('artifact-acceptance-47')).toBeNull();
+    expect(screen.getByTestId('artifact-acceptance-48').textContent).toBe('验收样例');
+  });
+
   it('恶意 svg（含 <script>）→ 净化拒收回落下载按钮，不渲染 <img>、不进灯箱序列', async () => {
     renderSvgGallery(
       [
