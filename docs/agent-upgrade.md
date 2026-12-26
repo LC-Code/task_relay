@@ -204,6 +204,22 @@ Windows schtasks end+start）→ 重连上报新版本。
 二次升级跳过 deps → 运行时导入通过；`ci --ignore-scripts` 降级树导入通过；未裁剪 root + 裁剪
 lockfile / 清单留 devDeps + 裁剪 lockfile 均 EUSAGE（三项裁剪必要性的负向对照）。
 
+**deps 阶段 PATH 增强（2026-12-26 第二十五次发版事故 · agent 0.3.16）**：
+
+事故：T-100 定位链生效（npm 能被找到）后本机（WSL）发版升级暴露新失败面——真实 npm 是
+`#!/usr/bin/env node` 脚本，内核解析 shebang 时 `env` 按**继承 PATH** 找 node；本机 node 装在
+`~/.local/opt/node/bin`（不在 systemd daemon 受限 PATH 内）→ `/usr/bin/env: 'node': No such file
+or directory`，npm 启动即挂；三级阶梯（含 `--ignore-scripts` 降级）全部同样失败——npm 本体根本没
+跑起来，降级无从救起。Raisethink 机器 node 在系统路径故无感。
+
+修复 = `buildDepsEnv`（upgrade.ts）：installDeps 构造子进程 env 时把 `dirname(process.execPath)`
+（运行中 node 的目录必含 node）与 npm 所在 bin 目录（去重）前置入 PATH，原 PATH 条目保留在后；
+win32 分隔符 `;`、键名沿用 base env 现有大小写（Path/PATH）、按目标平台取 path 语义
+（`path.win32`/`path.posix`，host≠target 测试场景仍正确）。三级阶梯共用同一 spawnOpts
+（单一构造点；入口 A 安装器 --upgrade / 入口 B 推送同获修复）。实测 A/B（本机活体）：
+`env -i PATH=/usr/bin:/bin` 受限环境下修复前副本三级全败（error 与发版实录逐字一致），修复后
+真实 npm ci 完成（第 1 级 --workspace 失败 → 第 2 级裸 ci 成功）+ 完整 PATH 对照组成功。
+
 confDir（config.json / .env / settings.json）**升级不触碰**——配置零迁移。
 
 ## 11. 失败与回滚语义

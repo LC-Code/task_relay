@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, posix, resolve, win32 } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 /**
@@ -137,6 +137,34 @@ export function resolveNpmCommand(execPath: string = process.execPath, platform:
   return isWin ? 'npm.cmd' : 'npm';
 }
 
+/**
+ * deps 子进程 env 构造（2026-12-26 第二十五次发版事故根治）：真实 npm 是 `#!/usr/bin/env node` 脚本——
+ * T-100 定位链在受限 PATH 下能找到 npm 绝对路径，但内核解析 shebang 时 `env` 仍按**继承 PATH** 找 node，
+ * 找不到即 `/usr/bin/env: 'node': No such file or directory`（npm 启动即挂，`--ignore-scripts` 降级
+ * 救不了——npm 本体根本没跑起来；本机 WSL node 在 ~/.local/opt/node/bin 即此形态）。
+ * 修复：PATH 前置 `dirname(execPath)`（运行中 node 的目录必含 node）与 npm 所在 bin 目录（去重），
+ * 原 PATH 条目保留在后；installDeps 三级降级阶梯共用本构造（唯一 env 注入点）。
+ * Windows：分隔符 `;`，键名沿用 base env 现有大小写（Path/PATH）。不可变：不 mutate baseEnv。
+ */
+export function buildDepsEnv(
+  execPath: string = process.execPath,
+  platform: NodeJS.Platform = process.platform,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const delim = platform === 'win32' ? ';' : ':';
+  // 按目标平台显式取 path 语义（host≠target 时测试/交叉场景仍正确）
+  const p = platform === 'win32' ? win32 : posix;
+  const dirs = [p.dirname(execPath)];
+  const npm = resolveNpmCommand(execPath, platform);
+  const npmPath = npm.startsWith('"') ? npm.slice(1, -1) : npm; // Windows shell 引号路径剥引号
+  if (npmPath.includes('/') || npmPath.includes('\\')) dirs.push(p.dirname(npmPath));
+  const pathKey = Object.keys(baseEnv).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+  const extra = [...new Set(dirs)].join(delim);
+  const base = baseEnv[pathKey] ?? '';
+  const path = [extra, base].filter((s) => s.length > 0).join(delim);
+  return { ...baseEnv, [pathKey]: path };
+}
+
 const outputText = (v: string | Buffer | undefined): string => (v === undefined ? '' : typeof v === 'string' ? v : v.toString('utf8'));
 
 /**
@@ -209,9 +237,12 @@ export function installDeps(
 ): { ok: boolean; error?: string } {
   const spawnImpl = opts.spawnImpl ?? defaultSpawn;
   const platform = opts.platform ?? process.platform;
-  const npm = resolveNpmCommand(opts.execPath ?? process.execPath, platform);
+  const execPath = opts.execPath ?? process.execPath;
+  const npm = resolveNpmCommand(execPath, platform);
   const log = opts.log ?? (() => undefined);
-  const spawnOpts = { cwd: npmRoot, stdio: 'pipe', shell: platform === 'win32' };
+  // env PATH 前置 node/npm 目录（三级阶梯共用）：npm shebang `#!/usr/bin/env node` 在受限 PATH 下
+  // 解析不到 node 的根治（buildDepsEnv 注释含事故全貌）
+  const spawnOpts = { cwd: npmRoot, stdio: 'pipe', shell: platform === 'win32', env: buildDepsEnv(execPath, platform) };
   const attempts: Array<{ args: string[]; degraded?: boolean }> = [
     { args: ['ci', '--workspace', '@taskrelay/agent', '--omit=dev'] },
     { args: ['ci'] },

@@ -9,6 +9,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  buildDepsEnv,
   collectOutputTail,
   depsLockHash,
   depsUpToDate,
@@ -71,12 +72,12 @@ function mkDepsMarker(npmRoot: string, lock: string): void {
   writeDepsMarker(npmRoot);
 }
 
-/** 记录型 spawn 替身：按调用序返回预置 status（耗尽后沿用最后一个） */
-function recordingSpawn(statuses: number[]): { spawn: SpawnLike; calls: Array<{ cmd: string; args: string[] }> } {
-  const calls: Array<{ cmd: string; args: string[] }> = [];
+/** 记录型 spawn 替身：按调用序返回预置 status（耗尽后沿用最后一个）；opts 一并记录（env 断言用） */
+function recordingSpawn(statuses: number[]): { spawn: SpawnLike; calls: Array<{ cmd: string; args: string[]; opts?: Record<string, unknown> }> } {
+  const calls: Array<{ cmd: string; args: string[]; opts?: Record<string, unknown> }> = [];
   let i = 0;
-  const spawn: SpawnLike = (cmd, args) => {
-    calls.push({ cmd, args: [...args] });
+  const spawn: SpawnLike = (cmd, args, opts) => {
+    calls.push({ cmd, args: [...args], opts });
     const status = statuses[Math.min(i, statuses.length - 1)] ?? 0;
     i += 1;
     return { status };
@@ -345,6 +346,77 @@ describe('installDeps 受限 PATH 模拟（systemd --user：PATH 不含 nvm bin�
     }
     expect(r.ok).toBe(false);
     expect(r.error).toMatch(/spawn(Sync)? npm ENOENT/);
+  });
+
+  it.runIf(process.platform !== 'win32')(
+    '假 npm 带 #!/usr/bin/env node shebang + PATH 清空 → PATH 增强后 npm 正常启动（第二十五次发版事故复现）',
+    () => {
+      const root = tmp();
+      const bin = join(root, 'bin');
+      mkdirSync(bin, { recursive: true });
+      const nodeLog = join(root, 'node-invocations.log');
+      // 真实 npm 是 #!/usr/bin/env node 脚本：受限 PATH 下 env 找不到 node → npm 启动即挂
+      // （`/usr/bin/env: 'node': No such file or directory`，--ignore-scripts 降级也救不了）
+      writeFileSync(join(bin, 'npm'), '#!/usr/bin/env node\nexit 0\n');
+      chmodSync(join(bin, 'npm'), 0o755);
+      // 假 node：记录 env 解析后传入的脚本参数并成功退出（模拟 node 执行 npm-cli.js）
+      writeFileSync(join(bin, 'node'), `#!/bin/sh\necho "node $@" >> ${JSON.stringify(nodeLog)}\nexit 0\n`);
+      chmodSync(join(bin, 'node'), 0o755);
+      const npmRoot = join(root, 'install');
+      mkdirSync(npmRoot, { recursive: true });
+      writeFileSync(join(npmRoot, 'package.json'), '{"name":"taskrelay","type":"module"}');
+      writeFileSync(join(npmRoot, 'package-lock.json'), '{"lock":true}');
+      mkdirSync(join(root, 'empty-path'), { recursive: true });
+      const restore = stripPath(join(root, 'empty-path'));
+      let r: { ok: boolean; error?: string };
+      try {
+        r = installDeps(npmRoot, { execPath: join(bin, 'node') });
+      } finally {
+        restore();
+      }
+      expect(r).toEqual({ ok: true });
+      // env shebang 解析到 bin/node 并以 npm 脚本为参数执行（PATH 前置生效的直接证据）
+      expect(readFileSync(nodeLog, 'utf8')).toContain(join(bin, 'npm'));
+    },
+  );
+});
+
+describe('buildDepsEnv（deps 子进程 PATH 增强——npm shebang 在受限 PATH 下解析 node 根治）', () => {
+  it('PATH 首段 = execPath 目录（运行中 node 的目录必含 node）；原 PATH 条目保留在后', () => {
+    const env = buildDepsEnv('/opt/custom/bin/node', 'linux', { PATH: '/usr/bin:/bin' });
+    expect(env.PATH?.split(':')[0]).toBe('/opt/custom/bin');
+    expect(env.PATH).toContain('/usr/bin');
+    expect(env.PATH).toContain('/bin');
+  });
+
+  it('其余 env 键原样保留且不变更原对象（不可变）', () => {
+    const base: NodeJS.ProcessEnv = { PATH: '/usr/bin', HOME: '/home/x', CUSTOM: 'v' };
+    const env = buildDepsEnv('/opt/bin/node', 'linux', base);
+    expect(env.HOME).toBe('/home/x');
+    expect(env.CUSTOM).toBe('v');
+    expect(base.PATH).toBe('/usr/bin'); // 原对象未被 mutate
+  });
+
+  it('win32：分隔符 ";" 且键名沿用 base env 现有大小写（Path）', () => {
+    const env = buildDepsEnv('C:\\node\\node.exe', 'win32', { Path: 'C:\\Windows' });
+    expect(env.Path).toBe('C:\\node;C:\\Windows');
+  });
+
+  it('base 无 PATH → 仅前置目录（无尾随分隔符）', () => {
+    const env = buildDepsEnv('/opt/bin/node', 'linux', {});
+    expect(env.PATH).toBe('/opt/bin');
+  });
+
+  it('installDeps 三级阶梯共用同一 env 构造：每级 spawn opts.env.PATH 首段含 execPath 目录', () => {
+    const bin = tmp();
+    writeFileSync(join(bin, 'npm'), '#!/bin/sh\n');
+    const { spawn, calls } = recordingSpawn([1, 1, 0]); // 走到第三级（降级）验证阶梯全程带 env
+    installDeps('/tmp/x', { spawnImpl: spawn, execPath: join(bin, 'node') });
+    expect(calls).toHaveLength(3);
+    for (const c of calls) {
+      const env = c.opts?.env as NodeJS.ProcessEnv | undefined;
+      expect(env?.PATH?.split(':')[0]).toBe(bin);
+    }
   });
 });
 
