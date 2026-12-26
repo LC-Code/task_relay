@@ -256,28 +256,48 @@ describe('createTaskForUser 接续四校验放宽（converted 仅接续放行）
   });
 });
 
-describe('chatSessionTaskChain（绑定链 followup_of 串接）', () => {
-  it('两代接续：祖先→链尾有序；链尾=最新绑定（与 boundTaskRefOf 一致）', () => {
+describe('chatSessionTaskChain（绑定任务 followup_of 谱系追溯）', () => {
+  // 真实流程：接续接管时 createTask 清空旧任务 chat_session_id（绑定排他），故会话恒 ≤1 绑定；
+  // 谱系追溯跨会话——祖先未绑定本会话但 followup_of 引用在，仍可入链（T-120 修复核心）
+  it('真实谱系：仅最新代绑定会话，祖先经 followup_of 追溯入链；链尾=最新绑定', () => {
     const sid = mkSession({});
-    const t1 = mkTask({ chatSessionId: sid, status: 'done' });
+    const t1 = mkTask({ status: 'done' }); // 接管时绑定被清空（真实流程）
     const t2 = mkTask({ chatSessionId: sid, followupOf: t1.id, status: 'done' });
     const chain = chatService.chatSessionTaskChain(hub.db, sid);
     expect(chain.map((r) => r.public_id)).toEqual([t1.public_id, t2.public_id]);
     expect(chatService.boundTaskRefOf(hub.db, sid)?.public_id).toBe(t2.public_id);
   });
 
-  it('悬空 followup_of（指向链外任务）视为链头；无绑定 → 空数组', () => {
-    const outside = mkTask({ status: 'done' }); // 不绑定本会话
+  it('绑定任务的后代（未绑定本会话）亦入链：谱系含分支延续', () => {
     const sid = mkSession({});
-    const t = mkTask({ chatSessionId: sid, followupOf: outside.id, status: 'done' });
+    const t1 = mkTask({ status: 'done' });
+    const t2 = mkTask({ chatSessionId: sid, followupOf: t1.id, status: 'done' });
+    const t3 = mkTask({ followupOf: t2.id, status: 'running' }); // 后代未绑定
+    expect(chatService.chatSessionTaskChain(hub.db, sid).map((r) => r.public_id)).toEqual([
+      t1.public_id,
+      t2.public_id,
+      t3.public_id,
+    ]);
+  });
+
+  it('跨用户 followup_of 引用不可解析 → 视为链头（IDOR 防线）；无绑定 → 空数组', () => {
+    // followup_of 有 FK 保证行存在；「悬空」实际形态 = 指向他用户任务（user_id 过滤不命中）
+    const projB = createProject(hub.db, { user_id: idB, name: 'projRevB', repo_path: '/home/lc/revb', base_branch: 'main' });
+    const outsideB = createTask(hub.db, {
+      user_id: idB, project_id: projB.id, title: '他用户任务', description: null, priority: 'medium',
+      permission_mode: null, timeout_s: null, max_budget_usd: null, auto_commit_push: 0,
+      followup_of: null, parent_source: null, chat_session_id: null,
+    });
+    const sid = mkSession({});
+    const t = mkTask({ chatSessionId: sid, followupOf: outsideB.id, status: 'done' });
     expect(chatService.chatSessionTaskChain(hub.db, sid).map((r) => r.public_id)).toEqual([t.public_id]);
     const emptySid = mkSession({});
     expect(chatService.chatSessionTaskChain(hub.db, emptySid)).toEqual([]);
   });
 
-  it('toChatSessionDTO 携带 task_chain；REST 会话详情可见链条', async () => {
+  it('toChatSessionDTO 携带 task_chain；REST 会话详情可见链条（真实谱系）', async () => {
     const sid = mkSession({ status: 'converted' });
-    const t1 = mkTask({ chatSessionId: sid, status: 'done' });
+    const t1 = mkTask({ status: 'done' });
     const t2 = mkTask({ chatSessionId: sid, followupOf: t1.id, status: 'done' });
     const dto = chatService.toChatSessionDTO(hub.db, hub.db.prepare('SELECT * FROM chat_sessions WHERE id = ?').get(sid) as never);
     expect(dto.task_chain.map((r) => r.public_id)).toEqual([t1.public_id, t2.public_id]);

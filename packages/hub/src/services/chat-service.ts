@@ -30,7 +30,7 @@ import {
   type ChatSessionTaskRef,
   type TaskStatus,
 } from '@taskrelay/shared';
-import { getProject, getTask, getTaskByPublicId, insertMessage } from '../db/repositories.js';
+import { getProject, getTask, getTaskByPublicId, getTaskChain, insertMessage } from '../db/repositories.js';
 import { parseCaps } from './upgrade-service.js';
 import type { ChatMessageRow, ChatSessionRow, ProjectRow, TaskRow, UploadRow } from '../db/types.js';
 
@@ -96,66 +96,21 @@ export function boundTaskRefOf(db: Database.Database, sessionId: number): ChatSe
   return row ? { public_id: row.public_id, status: row.status as ChatSessionTaskRef['status'] } : null;
 }
 
-/** 绑定任务链上限（防御性；正常链长 = 接续代数，个位量级） */
-const SESSION_CHAIN_MAX = 50;
-
 /**
- * 会话绑定任务链（T-80 接续复活）：本会话全部绑定任务（tasks.chat_session_id 指向本会话，
- * 含终态/软解绑残留引用行）按 followup_of 串接为祖先→链尾有序数组；链尾=最新绑定（与
- * boundTaskRefOf 同一引用）。链内 followup_of 指向链外任务（如某代接续未绑定本会话）视为
- * 链头（悬空引用不追溯）；环引用按 id 序兜底截断；多根（理论不可达，防御）按根 id 序拼接。
+ * 会话绑定任务链（T-120 谱系追溯）：数据源 = **绑定任务的 followup_of 谱系**——复用详情页
+ * 链条 getTaskChain 语义（祖先 → 绑定任务 → 后代，含分支 fan-out）。
+ * 会话绑定是排他的（接续接管时 createTask 清空旧任务 chat_session_id），按会话绑定取任务恒
+ * ≤1（旧实现「同会话双绑定」脱离真实流程）；谱系活在 tasks.followup_of 上——祖先未绑定本会话
+ * 但引用在，仍可追溯，正是「接续会话继承同一谱系」的语义。链尾=最新绑定（与 boundTaskRefOf 一致）。
  * 无绑定任务 → 空数组。会话头接续链条渲染（当前高亮/历史可点）数据源。
  */
 export function chatSessionTaskChain(db: Database.Database, sessionId: number): ChatSessionTaskRef[] {
-  interface ChainRow {
-    id: number;
-    public_id: string;
-    status: string;
-    followup_of: number | null;
-  }
-  const rows = db
-    .prepare('SELECT id, public_id, status, followup_of FROM tasks WHERE chat_session_id = ? ORDER BY id ASC')
-    .all(sessionId) as ChainRow[];
-  if (rows.length === 0) return [];
-  const byPublicId = new Map(rows.map((r) => [r.public_id, r]));
-  const inChain = new Set<number>();
-  const out: ChatSessionTaskRef[] = [];
-  const pushRow = (r: ChainRow): void => {
-    inChain.add(r.id);
-    out.push({ public_id: r.public_id, status: r.status as ChatSessionTaskRef['status'] });
-  };
-  // 根 = followup_of 为空 / 悬空（指向链外任务，如某代接续未绑定本会话）；多根按 id 序拼接
-  const isRoot = (r: ChainRow): boolean => {
-    if (r.followup_of === null) return true;
-    const prevPublicId = publicIdOfInternal(db, r.followup_of);
-    return prevPublicId === null || !byPublicId.has(prevPublicId);
-  };
-  const roots = rows.filter(isRoot);
-  for (const root of roots) {
-    if (out.length >= SESSION_CHAIN_MAX) break;
-    if (inChain.has(root.id)) continue;
-    pushRow(root);
-    // 沿链尾向后继走：next = 链内 followup_of 指向当前行的最小 id 行（rows 本就 id 升序）
-    let cur = root;
-    while (out.length < SESSION_CHAIN_MAX) {
-      const next = rows.find((r) => !inChain.has(r.id) && r.followup_of === cur.id);
-      if (!next) break;
-      pushRow(next);
-      cur = next;
-    }
-  }
-  // 兜底：环引用等未入链行按 id 序补齐（防数据异常静默丢任务）
-  for (const r of rows) {
-    if (out.length >= SESSION_CHAIN_MAX) break;
-    if (!inChain.has(r.id)) pushRow(r);
-  }
-  return out;
-}
-
-/** 内部 id → public_id（chatSessionTaskChain 链内判定用；悬空 → null） */
-function publicIdOfInternal(db: Database.Database, internalId: number): string | null {
-  const row = db.prepare('SELECT public_id FROM tasks WHERE id = ?').get(internalId) as { public_id: string } | undefined;
-  return row?.public_id ?? null;
+  // 绑定任务 = chat_session_id 指向本会话的 id 最大行（latest-by-id，与 boundTaskRefOf 同引用）
+  const bound = db
+    .prepare('SELECT * FROM tasks WHERE chat_session_id = ? ORDER BY id DESC LIMIT 1')
+    .get(sessionId) as TaskRow | undefined;
+  if (bound === undefined) return [];
+  return getTaskChain(db, bound).map((n) => ({ public_id: n.public_id, status: n.status }));
 }
 
 /** 会话行 → DTO（含绑定任务引用与绑定链；db 由调用方传入——路由层单例 req.server.db） */

@@ -2553,11 +2553,10 @@ button.tree-group-label:hover {
   align-items: center;
   gap: 4px;
 }
-.chat-chain-arrow {
-  color: var(--muted);
-  font-size: 12px;
-}
 .chat-chain-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 11px;
   padding: 2px 10px;
   border-radius: 999px;
@@ -2570,14 +2569,34 @@ button.tree-group-label:hover {
   color: var(--text);
   border-color: var(--muted);
 }
+/* T-120：chip 边框跟随任务状态色（与详情页链条节点同一映射） */
+.chat-chain-chip[data-status='done'] {
+  border-color: var(--ok);
+}
+.chat-chain-chip[data-status='failed'],
+.chat-chain-chip[data-status='cancelled'],
+.chat-chain-chip[data-status='interrupted'] {
+  border-color: var(--danger);
+}
+.chat-chain-chip[data-status='running'],
+.chat-chain-chip[data-status='waiting_confirm'] {
+  border-color: var(--warn);
+}
+.chat-chain-chip[data-status='pending'] {
+  border-color: var(--accent);
+}
+.chat-chain-chip[data-status='assigned'] {
+  border-color: var(--violet);
+}
+/* T-120：当前高亮从硬编码填充改为 accent 描边 + chip 内带边框「当前」标记（与详情页一致） */
 .chat-chain-chip.current {
-  color: #fff;
-  background: #2563eb;
-  border-color: #2563eb;
+  color: var(--accent);
+  background: transparent;
+  border-color: var(--accent);
   cursor: pointer;
 }
 .chat-chain-chip.current:hover {
-  background: #1d4fd7;
+  background: var(--accent-soft);
 }
 .chat-chain-ellipsis {
   color: var(--muted);
@@ -2981,9 +3000,12 @@ button.tree-group-label:hover {
   gap: 8px;
   flex: none;
 }
-.chain-arrow {
-  color: var(--muted);
+/* 代际连接细线（T-120：替代 → 字符；步进器连接线语义更清晰） */
+.chain-link {
   flex: none;
+  width: 16px;
+  height: 1px;
+  background: var(--border);
 }
 .chain-col {
   display: grid;
@@ -3000,15 +3022,64 @@ button.tree-group-label:hover {
   padding: 5px 10px;
   text-align: left;
 }
-.chain-node-current {
+/* T-120：节点边框跟随任务状态色（复用状态徽章配色，扫一眼即知状态） */
+.chain-node[data-status='done'] {
+  border-color: var(--ok);
+}
+.chain-node[data-status='failed'],
+.chain-node[data-status='cancelled'],
+.chain-node[data-status='interrupted'] {
+  border-color: var(--danger);
+}
+.chain-node[data-status='running'],
+.chain-node[data-status='waiting_confirm'] {
+  border-color: var(--warn);
+}
+.chain-node[data-status='pending'] {
+  border-color: var(--accent);
+}
+.chain-node[data-status='assigned'] {
+  border-color: var(--violet);
+}
+/* 当前节点保持 accent 边框（双 class 提升特异度 + 源序后置，覆盖状态色） */
+.chain-node.chain-node-current {
   border-color: var(--accent);
   cursor: default;
 }
+/* T-120：标题两行截断（丢信息不再单行 240px 裁切），hover 经 title 属性显全文 */
 .chain-node-title {
   max-width: 240px;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+/* T-120：折叠一行态状态色点（摘要即状态扫描） */
+.chain-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.chain-dot[data-status='done'] {
+  background: var(--ok);
+}
+.chain-dot[data-status='failed'],
+.chain-dot[data-status='cancelled'],
+.chain-dot[data-status='interrupted'] {
+  background: var(--danger);
+}
+.chain-dot[data-status='running'],
+.chain-dot[data-status='waiting_confirm'] {
+  background: var(--warn);
+}
+.chain-dot[data-status='pending'] {
+  background: var(--accent);
+}
+.chain-dot[data-status='assigned'] {
+  background: var(--violet);
 }
 .chain-current-mark {
   flex: none;

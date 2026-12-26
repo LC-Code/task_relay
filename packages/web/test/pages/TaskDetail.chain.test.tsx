@@ -74,6 +74,9 @@ describe('TaskDetailPage 任务链条（前置任务追溯）', () => {
     expect(within(summary).getByText('T-3')).toBeTruthy();
     // 当前任务（T-2）强调色标记
     expect(within(summary).getByText('T-2').className).toContain('chain-summary-current');
+    // T-120：折叠一行态状态色点（可见节点每个一枚，data-status 驱动 CSS 映射）
+    expect(section.querySelectorAll('.chain-dot').length).toBe(3);
+    expect(section.querySelector('.chain-dot[data-status="done"]')).toBeTruthy();
     // 折叠态不渲染完整谱系带与标题/状态徽章
     expect(within(section).queryByTestId('chain-band')).toBeNull();
     expect(within(section).queryByText('源任务')).toBeNull();
@@ -124,6 +127,42 @@ describe('TaskDetailPage 任务链条（前置任务追溯）', () => {
     expect(within(currentBtn).getByTestId('chain-current')).toBeTruthy();
     // 非当前节点不高亮
     expect(within(section).getByTestId('chain-node-T-1').className).not.toContain('chain-node-current');
+    // T-120：节点边框跟随状态色（data-status → CSS 映射）
+    expect(within(section).getByTestId('chain-node-T-1').getAttribute('data-status')).toBe('done');
+    expect(currentBtn.getAttribute('data-status')).toBe('running');
+    expect(within(section).getByTestId('chain-node-T-3').getAttribute('data-status')).toBe('pending');
+    // T-120：代际细线连接（不再用 → 字符）
+    expect(within(section).queryByText('→')).toBeNull();
+    expect(section.querySelectorAll('.chain-link').length).toBe(2);
+  });
+
+  it('T-120：节点标题 hover 显全文（title 属性持完整标题，两行截断见 CSS line-clamp）', async () => {
+    const longTitle = '长标题截断验证：'.repeat(8);
+    renderDetail([
+      chainNode({ public_id: 'T-1', title: '源任务', status: 'done' }),
+      chainNode({ public_id: 'T-2', title: longTitle, status: 'running', followup_of: 'T-1' }),
+    ]);
+    const section = await expandChain();
+    expect(within(section).getByText(longTitle).getAttribute('title')).toBe(longTitle);
+  });
+
+  it('T-120：展开时自动滚动定位当前节点（scrollIntoView 居中，纵向不拖页）', async () => {
+    let scrolled: Element | null = null;
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      value: function (this: Element): void {
+        scrolled = this;
+      },
+      configurable: true,
+    });
+    try {
+      const user = userEvent.setup();
+      renderDetail(linearChain());
+      await screen.findByRole('region', { name: /任务链条/ });
+      await user.click(screen.getByTestId('chain-toggle'));
+      expect((scrolled as HTMLElement | null)?.getAttribute('data-testid')).toBe('chain-node-T-2');
+    } finally {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
   });
 
   it('点击非当前节点 → hash 导航到该任务详情', async () => {

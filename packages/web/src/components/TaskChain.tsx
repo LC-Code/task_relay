@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type ReactElement, type RefObject } from 'react';
 import { Icon } from './Icon';
 import { STATUS_LABELS } from '../constants';
 import { formatDateTime } from '../format';
@@ -18,8 +18,16 @@ export interface TaskChainProps {
   collapsible?: boolean;
 }
 
-/** 单列（同代节点纵向堆叠）：分叉不丢信息 */
-function ChainColumn({ nodes, currentPublicId }: { nodes: TaskChainNode[]; currentPublicId: string }): ReactElement {
+/** 单列（同代节点纵向堆叠）：分叉不丢信息；节点边框按状态色（data-status → CSS 映射） */
+function ChainColumn({
+  nodes,
+  currentPublicId,
+  currentRef,
+}: {
+  nodes: TaskChainNode[];
+  currentPublicId: string;
+  currentRef: RefObject<HTMLButtonElement | null>;
+}): ReactElement {
   return (
     <div className="chain-col">
       {nodes.map((node) => {
@@ -28,15 +36,19 @@ function ChainColumn({ nodes, currentPublicId }: { nodes: TaskChainNode[]; curre
           <div key={node.public_id} className="chain-item" data-testid={`chain-item-${node.public_id}`}>
             <button
               type="button"
+              ref={isCurrent ? currentRef : undefined}
               className={`chain-node${isCurrent ? ' chain-node-current' : ''}`}
               data-testid={`chain-node-${node.public_id}`}
+              data-status={node.status}
               title={`创建于 ${formatDateTime(node.created_at)}`}
               onClick={() => {
                 if (!isCurrent) navigate(`#/task/${node.public_id}`);
               }}
             >
               <span className="task-pid">{node.public_id}</span>
-              <span className="chain-node-title">{node.title}</span>
+              <span className="chain-node-title" title={node.title}>
+                {node.title}
+              </span>
               <span className={`status-badge status-${node.status}`}>{STATUS_LABELS[node.status]}</span>
               {isCurrent ? (
                 <span className="chain-current-mark" data-testid="chain-current">
@@ -51,7 +63,7 @@ function ChainColumn({ nodes, currentPublicId }: { nodes: TaskChainNode[]; curre
   );
 }
 
-/** 折叠态摘要（一行）：前 COLLAPSED_VISIBLE 个 pid 以 → 串联（当前任务强调色），
+/** 折叠态摘要（一行）：前 COLLAPSED_VISIBLE 个 pid 以状态色点 + 细线串联（当前任务强调色），
  *  其余收进「+N 后续」；整条为展开按钮，点击见完整谱系带。 */
 function ChainCollapsedSummary({ chain, currentPublicId, onExpand }: { chain: TaskChainNode[]; currentPublicId: string; onExpand: () => void }): ReactElement {
   const visible = chain.slice(0, COLLAPSED_VISIBLE);
@@ -70,11 +82,8 @@ function ChainCollapsedSummary({ chain, currentPublicId, onExpand }: { chain: Ta
         <span className="chain-summary" data-testid="chain-summary">
           {visible.map((n, i) => (
             <span key={n.public_id} className="chain-summary-item">
-              {i > 0 ? (
-                <span className="chain-arrow" aria-hidden="true">
-                  →
-                </span>
-              ) : null}
+              {i > 0 ? <span className="chain-link" aria-hidden="true" /> : null}
+              <span className="chain-dot" data-status={n.status} aria-hidden="true" />
               <span className={`task-pid${n.public_id === currentPublicId ? ' chain-summary-current' : ''}`}>{n.public_id}</span>
             </span>
           ))}
@@ -95,6 +104,12 @@ function ChainCollapsedSummary({ chain, currentPublicId, onExpand }: { chain: Ta
  */
 export function TaskChain({ chain, currentPublicId, collapsible = false }: TaskChainProps): ReactElement | null {
   const [expanded, setExpanded] = useState(false);
+  // 展开时自动滚动定位当前节点（T-120：长链条免手动横滚）；jsdom 无 scrollIntoView → 可选调用
+  const currentRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (collapsible && !expanded) return;
+    currentRef.current?.scrollIntoView?.({ inline: 'center', block: 'nearest' });
+  }, [expanded, collapsible]);
   if (chain.length <= 1) return null;
   if (collapsible && !expanded) {
     return <ChainCollapsedSummary chain={chain} currentPublicId={currentPublicId} onExpand={() => setExpanded(true)} />;
@@ -149,12 +164,8 @@ export function TaskChain({ chain, currentPublicId, collapsible = false }: TaskC
       <div className="chain-band" data-testid="chain-band">
         {columns.map((col, i) => (
           <span key={col[0]?.public_id ?? `col-${i}`} className="chain-band-cell">
-            {i > 0 ? (
-              <span className="chain-arrow" aria-hidden="true">
-                →
-              </span>
-            ) : null}
-            <ChainColumn nodes={col} currentPublicId={currentPublicId} />
+            {i > 0 ? <span className="chain-link" aria-hidden="true" /> : null}
+            <ChainColumn nodes={col} currentPublicId={currentPublicId} currentRef={currentRef} />
           </span>
         ))}
       </div>
