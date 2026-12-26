@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent } from 'react';
 import { CHAT_IMAGE_MAX_BYTES, CHAT_IMAGE_MAX_PER_MSG } from '@taskrelay/shared';
 import { ApiClient, ApiError, getDefaultClient } from '../api/client';
+import type { ChatDraftImage } from '../chat-draft';
 
 /**
  * 聊天图片上传管线（共用 hook）：选图/Ctrl+V 粘贴截图 → 客户端粗筛（类型/单张 ≤5MB/
@@ -45,6 +46,10 @@ export interface ChatImages {
    *  保留在队列，下一条消息继续携带）：返回 被移除条目 id→预览 URL 种子表（所有权移交
    *  调用方——气泡缩略图免再 fetch，卸载不再回收） */
   takeForSend: (sentIds: number[]) => Record<number, string>;
+  /** 草稿恢复种子（T-124）：恢复图入队（previewUrl 空 → 回落文件名占位）→ 异步经附件
+   *  下载通道（GET /api/uploads/:id）重拉 blob 回填缩略图；拉取失败/环境不支持 object URL
+   *  保持文件名占位（与无预览回落语义一致） */
+  restore: (items: ChatDraftImage[]) => void;
 }
 
 export function useChatImages(opts: UseChatImagesOptions = {}): ChatImages {
@@ -185,5 +190,45 @@ export function useChatImages(opts: UseChatImagesOptions = {}): ChatImages {
     return seeds;
   };
 
-  return { pendingImages, uploading, pickImages, onFilePicked, onPaste, removePendingImage, clearAll, pendingIds, takeForSend };
+  /** 草稿恢复种子（T-124）：入队 + 异步重拉预览。入队同步去重（同 id 不重复入队——
+   *  挂载恢复 effect 重复触发不致双缩略图）；回填时队列已无该条目（用户移除/已随消息
+   *  发出）→ 回收拉到的 URL 防泄漏 */
+  const restore = (items: ChatDraftImage[]): void => {
+    // 校验 + id 去重（种子表理论无重复 id；防御重复入队双缩略图）
+    const seen = new Set<number>();
+    const fresh: ChatDraftImage[] = [];
+    for (const im of items) {
+      if (Number.isInteger(im.id) && im.id > 0 && typeof im.filename === 'string' && im.filename.length > 0 && !seen.has(im.id)) {
+        seen.add(im.id);
+        fresh.push({ id: im.id, filename: im.filename });
+      }
+    }
+    if (fresh.length === 0) return;
+    setPendingImages((prev) => {
+      const add = fresh.filter((im) => !prev.some((existing) => existing.id === im.id));
+      if (add.length === 0) return prev;
+      return [...prev, ...add.map((im) => ({ id: im.id, filename: im.filename, previewUrl: '' }))];
+    });
+    for (const im of fresh) {
+      void api
+        .fetchUpload(im.id)
+        .then((blob) => {
+          let previewUrl = '';
+          try {
+            if (typeof URL.createObjectURL === 'function') previewUrl = URL.createObjectURL(blob);
+          } catch {
+            /* jsdom 等环境不支持 object URL → 无预览回落文件名 */
+          }
+          if (!previewUrl) return;
+          if (!pendingRef.current.some((existing) => existing.id === im.id)) {
+            URL.revokeObjectURL(previewUrl);
+            return;
+          }
+          setPendingImages((prev) => prev.map((existing) => (existing.id === im.id && existing.previewUrl === '' ? { ...existing, previewUrl } : existing)));
+        })
+        .catch(() => undefined); // 拉取失败（如建任务转存后 404）→ 保持文件名占位
+    }
+  };
+
+  return { pendingImages, uploading, pickImages, onFilePicked, onPaste, removePendingImage, clearAll, pendingIds, takeForSend, restore };
 }
