@@ -1777,6 +1777,27 @@ button.tree-group-label:hover {
 .chat-progress-card + .chat-progress-card {
   margin-top: -4px;
 }
+
+/* 待确认提问气泡（T-116 kind=question，定稿「布局交互」）：虚线框卡片形态——布局/交互由定稿
+   线框管辖（气泡左移贴 Agent 侧、待答复/已答复两态、选项按钮、终止态禁点、等待输入提示）；
+   配色随主题体系（--warn 琥珀=待答语义；线框黄色虚线仅标注用途、不管辖配色） */
+.chat-question {
+  border-style: dashed;
+  border-color: var(--warn);
+  max-width: 85%;
+}
+.chat-question-options {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 8px;
+}
+/* 选项按钮=胶囊形（定稿线框 rx≈13）；禁点置灰沿用全局 button:disabled */
+.chat-qopt {
+  border-radius: 13px;
+  padding: 4px 14px;
+}
 .chat-progress-badge {
   flex: none;
   display: inline-flex;
@@ -3201,6 +3222,13 @@ button.tree-group-label:hover {
   gap: 8px;
   font-size: 11px;
   color: var(--muted);
+}
+
+/* 任务详情对话流提问气泡（T-116）：与聊天会话同一虚线框 question 形态（定稿线框图例——
+   本形态两处通用、交互一致）；选项按钮/已答复标记/等待输入提示/终止态禁点由 MessageBubble 原有 */
+.msg.kind-question {
+  border-style: dashed;
+  border-color: var(--warn);
 }
 
 .msg-options {

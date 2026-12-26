@@ -19,6 +19,7 @@ import {
   WAITING_REMIND_MARKER,
   parseSummaryJson,
   isTerminal,
+  stripAskMarkerLines,
   type ChatImageAttachment,
   type ChatInjectVerdict,
   type ChatMessageDTO,
@@ -190,6 +191,7 @@ export function toChatMessageDTO(row: ChatMessageRow): ChatMessageDTO {
     inject_state: (row.inject_state as ChatMessageDTO['inject_state']) ?? null,
     verdict: parseVerdictJson(row.verdict_json),
     tool: null, // 持久化行恒 null（tool 仅 chat.event 下行的 tool_activity 合成行携带，T-102）
+    options_json: row.options_json ?? null, // T-116：question 行携选项数组 JSON，其余 null
     created_at: row.created_at,
   };
 }
@@ -863,7 +865,7 @@ export function buildChatTurnPrompt(
     '要求：',
     '1. 用简体中文简洁回复（一般 ≤300 字），聚焦澄清需求：信息不足时提出关键问题（一次最多 2-3 个），并给出你的建议方案；',
     '2. 可以阅读项目代码辅助判断可行性，但不要修改任何文件、不要执行 git 提交；',
-    '3. 不要输出 TASK_RELAY_FILE / TASK_RELAY_ASK 等平台标记行（本通道为纯对话）；',
+    '3. 不要输出 TASK_RELAY_FILE / TASK_RELAY_SPLIT 等平台标记行（本通道为纯对话）；但需要向用户提出待确认问题时，可在回合末用 TASK_RELAY_ASK 标记行提问：`TASK_RELAY_ASK: <问题>` 独立成行（置于代码围栏之外），并可附 2-8 行 `TASK_RELAY_OPTION: <选项>` 给出候选项（前端渲染为选项按钮，用户可点选也可自由输入答复，收到答复后你在同一会话继续后续回合）；普通叙述性提问不要使用该标记；',
     '4. 当需求足够明确时，主动给出方案要点总结（目标/范围/验收标准），供用户确认后创建任务。',
     '5. 需要对比多个方案或说明布局/结构时，可用 ```svg 围栏代码块输出简单线框示意图（前端会将其渲染为图片；线框级即可，注明方案名与关键区块，不必追求视觉精细）；探索/对比稿保持普通 ```svg 围栏，草稿不进执行上下文。',
     '6. 定稿判定权在用户：不要自行认定定稿——某张线框用户认可为最终方案时，先询问用户确认「是否定稿？属于哪个方面（如布局/配色/整体，可由你总结拟定、用户确认或修改）」，确认后才用 ```svg final <方面词> 围栏重新输出该定稿（方面词未带归默认方面）；前端对定稿显示「定稿」徽章。',
@@ -936,13 +938,16 @@ function ownedPendingTurn(
  *  T-δ 判定回合（turn.inject_state=judging）→ 解析意图判定：status=replied + inject_state=confirm
  *  + verdict_json（解析失败兜底 unclear——仍交人工确认）；不落 agent 行、不回写 session.session_id
  *  （判定在独立会话执行）。返回落库消息行（gateway 据此推 chat.event）：成功=summary/agent 新行
- *  /判定更新的用户行；解析失败=failed 请求行 */
+ *  /判定更新的用户行；解析失败=failed 请求行。
+ *  T-116 待确认提问：frame.question 非空（常规 message 回合）→ 叙述行（result 经
+ *  stripAskMarkerLines 清洁标记行后非空才落）+ question 行（options_json 携选项）双落库，
+ *  message=question 行、extra=[叙述行]（gateway 先推 extra 再推 message，时间线自然序） */
 export function handleChatReply(
   db: Database.Database,
-  frame: { chat_id: number; message_id: number; session_id: string; result: string },
+  frame: { chat_id: number; message_id: number; session_id: string; result: string; question?: string; options?: string[] },
   agentUserId: number,
   agentProjectId: number,
-): ChatServiceResult<{ message: ChatMessageRow }> {
+): ChatServiceResult<{ message: ChatMessageRow; extra?: ChatMessageRow[] }> {
   const owned = ownedPendingTurn(db, frame.chat_id, frame.message_id, agentUserId, agentProjectId);
   if (!owned.ok) return { ok: false, code: owned.code };
   const { session, turn } = owned;
@@ -980,6 +985,38 @@ export function handleChatReply(
     // settledId 两分支均已指向载荷行：成功=新 summary 行；解析失败=failed 请求行
     const message = db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(settledId) as ChatMessageRow;
     return { ok: true, message };
+  }
+  /* ---------- T-116 待确认提问回合：frame.question 非空 → 叙述行 + question 行双落库 ----------
+   * 叙述清洁：result 剥离围栏外 TASK_RELAY_ASK/OPTION 标记行（标记已由协议字段消费，不入气泡正文）；
+   * 清洁后为空（agent 只输出标记行）→ 不落叙述行，仅 question 行。选项防御性过滤（非字符串/空串剔除）；
+   * question 仅在常规 message 回合生效（judging/summarize_request 分支在前已返回，不受染） */
+  const askText = typeof frame.question === 'string' ? frame.question.trim() : '';
+  if (askText !== '' && turn.kind === 'message') {
+    const narrative = stripAskMarkerLines(frame.result).trim();
+    const options = Array.isArray(frame.options)
+      ? frame.options.filter((o): o is string => typeof o === 'string' && o.trim().length > 0).slice(0, 8)
+      : [];
+    let narrativeRowId = 0;
+    let questionRowId = 0;
+    db.transaction(() => {
+      if (narrative !== '') {
+        const info = db
+          .prepare("INSERT INTO chat_messages (chat_session_id, role, kind, content, status) VALUES (?, 'agent', 'message', ?, 'replied')")
+          .run(session.id, narrative);
+        narrativeRowId = Number(info.lastInsertRowid);
+      }
+      const qInfo = db
+        .prepare("INSERT INTO chat_messages (chat_session_id, role, kind, content, status, options_json) VALUES (?, 'agent', 'question', ?, 'replied', ?)")
+        .run(session.id, askText, options.length > 0 ? JSON.stringify(options) : null);
+      questionRowId = Number(qInfo.lastInsertRowid);
+      db.prepare("UPDATE chat_messages SET status = 'replied' WHERE id = ?").run(turn.id);
+      // session_id 接续：用户答复后下一轮 chat_assign 携 resume → Agent 接续提问上下文
+      db.prepare("UPDATE chat_sessions SET session_id = ?, updated_at = datetime('now') WHERE id = ?").run(frame.session_id, session.id);
+    })();
+    const message = db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(questionRowId) as ChatMessageRow;
+    const extra =
+      narrativeRowId > 0 ? [db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(narrativeRowId) as ChatMessageRow] : undefined;
+    return { ok: true, message, ...(extra ? { extra } : {}) };
   }
   let agentRowId = 0;
   db.transaction(() => {
@@ -1087,6 +1124,7 @@ export function handleChatToolActivity(
     inject_state: null,
     verdict: null,
     tool: frame.tool,
+    options_json: null, // 合成行恒 null（options_json 仅持久化 question 行携带，T-116）
     created_at: new Date().toISOString(),
   };
   return { ok: true, sessionId: session.id, message };

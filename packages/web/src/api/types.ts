@@ -311,8 +311,9 @@ export interface ChatMessage {
   /** message=常规对话；summarize_request/summary=总结元回合（面板不直显请求行）；
    *  task_progress=任务进度（T-γ：伴随会话「任务进度卡片」，纯下行不参与回合）；
    *  tool_activity=回合内工具活动快照（T-102：仅 chat.event 实时下行的合成行 id=-(回合
-   *  message_id)，永不落库——面板在帧处理层拦截、不入消息流） */
-  kind: 'message' | 'summarize_request' | 'summary' | 'task_progress' | 'tool_activity';
+   *  message_id)，永不落库——面板在帧处理层拦截、不入消息流）；
+   *  question=Agent 待确认提问（T-116：选项按钮气泡，已答复态由前端派生） */
+  kind: 'message' | 'summarize_request' | 'summary' | 'task_progress' | 'tool_activity' | 'question';
   content: string;
   status: 'pending' | 'replied' | 'failed';
   error: string | null;
@@ -330,6 +331,9 @@ export interface ChatMessage {
   verdict?: { verdict: string; reason: string; suggestion?: string } | null;
   /** 工具名（T-102：仅 kind=tool_activity 合成行携带；持久化行恒 null/缺省） */
   tool?: string | null;
+  /** 提问选项数组 JSON ["甲","乙"]（T-116：仅 kind=question 行携带；无选项 null/缺省 →
+   *  「（等待输入答复）」提示；旧 hub 无此字段 → 缺省容错） */
+  options_json?: string | null;
   created_at: string;
 }
 

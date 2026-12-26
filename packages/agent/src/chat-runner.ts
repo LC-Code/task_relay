@@ -1,9 +1,19 @@
-import { CHAT_TOOL_ACTIVITY_MIN_INTERVAL_MS, DEFAULT_IDLE_TIMEOUT_S, WALL_CLOCK_FALLBACK_S, extractToolTarget, type ChatImageAttachment } from '@taskrelay/shared';
+import {
+  CHAT_TOOL_ACTIVITY_MIN_INTERVAL_MS,
+  DEFAULT_IDLE_TIMEOUT_S,
+  WALL_CLOCK_FALLBACK_S,
+  extractToolTarget,
+  parseMarkers,
+  type ChatImageAttachment,
+} from '@taskrelay/shared';
 import type { SentFrame } from './runner.js';
 
 /**
  * 聊天回合执行封装（需求沟通，独立于任务 runner）：
- * 只收集最终文本回传 chat_reply——不做标记行解析/产物上传/成果裁定/git 提交（纯对话通道）。
+ * 只收集最终文本回传 chat_reply——不做产物上传/成果裁定/git 提交（纯对话通道）。
+ * T-116 待确认提问：回合末 parseMarkers 解析 TASK_RELAY_ASK/OPTION 标记——ask 存在时随
+ * chat_reply 携 question/options 字段上行（Hub 落库 kind=question 行渲染提问气泡；标记行原文
+ * 仍在 result 中，Hub 落叙述行前经 stripAskMarkerLines 清洁）；其余标记（FILE/SPLIT）不解析。
  * session_id 回传供 Hub 存会话，下一轮 resume 接续多轮上下文。
  * 图片附件（chat_assign.images）：下载到仓库外临时目录、本地路径烘入 prompt 供 Read 查看
  * （Read 在只读白名单内，T-54 只读硬约束与并发安全不受影响）；回合结束清理临时文件。
@@ -302,6 +312,9 @@ export async function runChat(conn: ChatConn, frame: ChatAssignFrame, deps: Chat
             return;
           }
           settled = true;
+          // T-116 待确认提问：回合末解析标记——ask 存在 → 随帧携 question/options
+          // （options 少于 2 项时 parseMarkers 已置空数组 → 不携字段，Hub 落「等待输入答复」形态）
+          const markers = parseMarkers(trimmed);
           conn.send({
             type: 'chat_reply',
             chat_id: frame.chat_id,
@@ -310,6 +323,7 @@ export async function runChat(conn: ChatConn, frame: ChatAssignFrame, deps: Chat
             result: trimmed,
             cost_usd: typeof m.total_cost_usd === 'number' ? m.total_cost_usd : undefined,
             num_turns: typeof m.num_turns === 'number' ? m.num_turns : undefined,
+            ...(markers.ask !== null ? { question: markers.ask, ...(markers.options.length > 0 ? { options: markers.options } : {}) } : {}),
           });
           return;
         }

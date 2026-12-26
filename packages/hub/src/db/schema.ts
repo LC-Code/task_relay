@@ -90,6 +90,8 @@ CREATE INDEX IF NOT EXISTS idx_chat_sessions_user ON chat_sessions(user_id, stat
 -- inject_state=执行中指令注入生命周期（T-δ CHAT_INJECT_STATES：judging/confirm/queued/injected/dropped/
 -- ignored；仅伴随会话绑定非终态任务期间的用户行携带，其余 NULL）；verdict_json=判定回合产物
 -- {"verdict","reason","suggestion?"}（inject_state>=confirm 行携带）；存量库经 PRAGMA 列迁移补列
+-- options_json=提问选项数组 JSON（T-116：仅 kind=question 行携带 ["甲","乙"]，无选项/其余 NULL；
+-- 与任务侧 messages.options_json 同列名同语义；存量库经 PRAGMA 列迁移补列）
 CREATE TABLE IF NOT EXISTS chat_messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   chat_session_id INTEGER NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
@@ -102,6 +104,7 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   milestone TEXT,
   inject_state TEXT,
   verdict_json TEXT,
+  options_json TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(chat_session_id, id);

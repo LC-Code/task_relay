@@ -971,3 +971,101 @@ describe('AgentChatPanel 待发送图片灯箱（T-87）', () => {
     expectSingleImageLightbox();
   });
 });
+
+describe('AgentChatPanel 待确认提问气泡（T-116）', () => {
+  /** question 行夹具：agent 提问 + 选项 JSON（options_json 契约与 hub 落库同形） */
+  const question = (over: Partial<ChatMessage> & { id: number }): ChatMessage =>
+    msg({
+      role: 'agent',
+      kind: 'question',
+      status: 'replied',
+      content: '深色主题用哪种蓝色基调？',
+      options_json: '["深蓝","藏蓝","灰蓝"]',
+      ...over,
+    });
+
+  it('待答复：提问文本 + 选项按钮渲染（无已答复标记）', async () => {
+    const state = { messages: [msg({ id: 1, role: 'user', content: '帮我把登录页改成深色主题' }), question({ id: 2 })] };
+    renderPanel({}, state);
+    await waitFor(() => expect(screen.getByTestId('chat-msg-question-2')).toBeInTheDocument());
+    const bubble = screen.getByTestId('chat-msg-question-2');
+    expect(bubble).toHaveTextContent('深色主题用哪种蓝色基调？');
+    expect(screen.getByTestId('chat-qopt-2-0')).toHaveTextContent('深蓝');
+    expect(screen.getByTestId('chat-qopt-2-1')).toHaveTextContent('藏蓝');
+    expect(screen.getByTestId('chat-qopt-2-2')).toHaveTextContent('灰蓝');
+    expect(screen.queryByTestId('chat-question-answered-2')).toBeNull();
+    // 选项按钮可点（active 会话）
+    expect(screen.getByTestId('chat-qopt-2-0')).toBeEnabled();
+  });
+
+  it('点选选项 = 直接发送该选项 → POST /messages 携选项内容 + 已答复态收敛 ✓ 标记', async () => {
+    const user = userEvent.setup();
+    const state = { messages: [question({ id: 2 })] };
+    const { calls } = renderPanel({}, state);
+    await waitFor(() => expect(screen.getByTestId('chat-qopt-2-0')).toBeInTheDocument());
+    await user.click(screen.getByTestId('chat-qopt-2-0'));
+    // 上行 = 普通消息端点，content 即选项文本（答复经现有通道接续回合）
+    const post = calls.find((c) => c.method === 'POST' && c.path === '/api/chat/sessions/1/messages');
+    expect(post).toBeDefined();
+    expect((post?.body as { content?: string }).content).toBe('深蓝');
+    // 已答复派生：question 之后存在用户消息 → ✓ 标记（携答复内容），按钮收敛消失
+    await waitFor(() => expect(screen.getByTestId('chat-question-answered-2')).toHaveTextContent('✓ 已答复：深蓝'));
+    expect(screen.queryByTestId('chat-qopt-2-0')).toBeNull();
+  });
+
+  it('无选项提问 → 「（等待输入答复）」提示、不渲染按钮', async () => {
+    const state = { messages: [question({ id: 3, options_json: null })] };
+    renderPanel({}, state);
+    await waitFor(() => expect(screen.getByTestId('chat-msg-question-3')).toHaveTextContent('（等待输入答复）'));
+    expect(screen.queryByTestId('chat-qopt-3-0')).toBeNull();
+    expect(screen.queryByTestId('chat-question-answered-3')).toBeNull();
+  });
+
+  it('已答复态（question 后已有用户消息）→ ✓ 标记显答复内容；超长答复截断 60 字加省略号', async () => {
+    const long = 'x'.repeat(80);
+    const state = { messages: [question({ id: 2 }), msg({ id: 3, role: 'user', content: long })] };
+    renderPanel({}, state);
+    await waitFor(() => expect(screen.getByTestId('chat-question-answered-2')).toBeInTheDocument());
+    const mark = screen.getByTestId('chat-question-answered-2');
+    expect(mark.textContent).toContain('✓ 已答复：');
+    expect(mark.textContent).toContain('x'.repeat(60));
+    expect(mark.textContent).toContain('…');
+    expect(mark.textContent).not.toContain('x'.repeat(61));
+    expect(screen.queryByTestId('chat-qopt-2-0')).toBeNull();
+  });
+
+  it('自由输入答复（非点选）→ 同样派生已答复态', async () => {
+    const user = userEvent.setup();
+    const state = { messages: [question({ id: 2 })] };
+    renderPanel({}, state);
+    await waitFor(() => expect(screen.getByTestId('chat-qopt-2-0')).toBeInTheDocument());
+    await user.type(screen.getByTestId('chat-input'), '藏蓝');
+    await user.click(screen.getByTestId('chat-send'));
+    await waitFor(() => expect(screen.getByTestId('chat-question-answered-2')).toHaveTextContent('✓ 已答复：藏蓝'));
+  });
+
+  it('只读会话（converted 归档）→ 选项按钮禁点置灰（终止态形态）', async () => {
+    const closedSess = session({ status: 'converted' });
+    const state = { messages: [question({ id: 2 })], sess: closedSess };
+    renderPanel({}, state);
+    await waitFor(() => expect(screen.getByTestId('chat-qopt-2-0')).toBeInTheDocument());
+    expect(screen.getByTestId('chat-qopt-2-0')).toBeDisabled();
+    expect(screen.getByTestId('chat-qopt-2-2')).toBeDisabled();
+    // 已答复标记不受只读影响（历史行照常展示）
+    expect(screen.queryByTestId('chat-question-answered-2')).toBeNull();
+  });
+
+  it('question 行计入可见集：与常规消息交织渲染、思考态不吞提问气泡', async () => {
+    const state = {
+      messages: [
+        msg({ id: 1, role: 'user', content: '帮我改版登录页' }),
+        question({ id: 2 }),
+        msg({ id: 3, role: 'agent', content: '好的' }),
+      ],
+    };
+    renderPanel({}, state);
+    await waitFor(() => expect(screen.getByTestId('chat-msg-question-2')).toBeInTheDocument());
+    expect(screen.getByTestId('chat-msg-user')).toHaveTextContent('帮我改版登录页');
+    expect(screen.getByTestId('chat-msg-agent')).toHaveTextContent('好的');
+  });
+});

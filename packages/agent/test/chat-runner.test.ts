@@ -118,6 +118,42 @@ describe('runChat 成功路径', () => {
   });
 });
 
+describe('runChat 待确认提问（T-116：回合末 TASK_RELAY_ASK/OPTION 解析上行）', () => {
+  it('ask+options 标记 → chat_reply 携 question/options（result 保持完整文本，清洁在 Hub 侧）', async () => {
+    const { frames, conn } = collector();
+    const text = '好的，先确认一个关键偏好——\nTASK_RELAY_ASK: 深色主题用哪种蓝色基调？\nTASK_RELAY_OPTION: 深蓝\nTASK_RELAY_OPTION: 藏蓝';
+    await runChat(conn, baseFrame, { query: () => gen([initMsg, textMsg(text), resultMsg()]) });
+    expect(frames[0]).toMatchObject({
+      type: 'chat_reply',
+      question: '深色主题用哪种蓝色基调？',
+      options: ['深蓝', '藏蓝'],
+    });
+    expect(frames[0].result).toBe(text); // 标记行原样上行（hub stripAskMarkerLines 清洁叙述行）
+  });
+
+  it('ask 无选项（或仅 1 项 < OPTIONS_MIN）→ 携 question 不携 options（「等待输入答复」形态）', async () => {
+    const { frames, conn } = collector();
+    await runChat(conn, baseFrame, { query: () => gen([initMsg, textMsg('问？\nTASK_RELAY_ASK: 用 CSV 还是 Excel？'), resultMsg()]) });
+    expect(frames[0].question).toBe('用 CSV 还是 Excel？');
+    expect(frames[0].options).toBeUndefined();
+  });
+
+  it('无标记行普通回合 → chat_reply 不携 question/options（格局不变）', async () => {
+    const { frames, conn } = collector();
+    await runChat(conn, baseFrame, { query: () => gen([initMsg, textMsg('普通回复'), resultMsg()]) });
+    expect(frames[0].question).toBeUndefined();
+    expect(frames[0].options).toBeUndefined();
+  });
+
+  it('围栏内标记行不解析（假阳防护，与任务通道同语义）', async () => {
+    const { frames, conn } = collector();
+    const text = '示例：\n```\nTASK_RELAY_ASK: 围栏内假阳\n```\n正文';
+    await runChat(conn, baseFrame, { query: () => gen([initMsg, textMsg(text), resultMsg()]) });
+    expect(frames[0].question).toBeUndefined();
+    expect(frames[0].result).toBe(text);
+  });
+});
+
 describe('runChat 失败路径', () => {
   it('空回复 → chat_fail executor_error/empty_result', async () => {
     const { frames, conn } = collector();

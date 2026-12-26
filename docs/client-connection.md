@@ -114,12 +114,13 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
 
 ### 1.8 需求沟通聊天通道（chat_assign / chat_reply / chat_fail）
 - 场景：创建任务前与 Agent 对话澄清需求；转化后为任务**伴随频道**（绑定期间续聊补充需求，T-β）；独立于任务管道
-  （不建任务行、不进状态机/看板/通知/执行记录），Agent 侧纯对话执行——**无标记行解析、无产物上传、
-  无成果裁定、无 git 提交**（chat-runner 与 runTask 分离）
+  （不建任务行、不进状态机/看板/通知/执行记录），Agent 侧纯对话执行——**无产物上传、
+  无成果裁定、无 git 提交**（chat-runner 与 runTask 分离）；标记行解析仅 TASK_RELAY_ASK/OPTION
+  待确认提问（T-116，见下「待确认提问气泡」），TASK_RELAY_FILE/SPLIT 等其余标记不解析
 - 派发：Hub `chat_assign {chat_id, message_id, prompt, workdir, session_id?, timeout_s?, images?}` →
   Agent 校验 workdir（不允许→chat_fail{workdir_not_allowed}）+ 升级 drain 门禁（待升级→chat_fail{busy}，
   §1.9）→ CLI/SDK 执行（`--resume session_id` 多轮接续）→
-  `chat_reply {chat_id, message_id, session_id, result, cost_usd?, num_turns?}` /
+  `chat_reply {chat_id, message_id, session_id, result, cost_usd?, num_turns?, question?, options?}` /
   `chat_fail {chat_id, message_id, reason(timeout/executor_error/workdir_not_allowed/busy), detail?}`
 - **图片收发**（聊一聊传图 + SVG 线框回复）：用户随消息上传图片（POST /api/uploads 预上传 →
   message POST 带 `image_ids` ≤3 张/条、单张 ≤5MB——归属违者 404 upload_not_found、超限 400
@@ -157,6 +158,17 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
 - 会话接续：Hub 存 chat_sessions.session_id（chat_reply 回传值）；常规回合 executor_error 失败→
   清空 session_id（resume 死会话自愈启发式）；「从对话生成」总结回合为独立新会话（对话转写直入
   prompt，不依赖 resume，不更新 session_id）
+- **待确认提问气泡（T-116）**：聊天回合末 chat-runner `parseMarkers` 解析 TASK_RELAY_ASK/OPTION
+  （选项 <2 项视为无选项）→ ask 存在时 chat_reply 携可选 `question`/`options` 上行；Hub
+  `handleChatReply` 双行落库——叙述行（result 经 `stripAskMarkerLines` 剥离围栏外标记行，清洁后
+  为空不落）+ `kind=question` 行（`chat_messages.options_json` 选项数组 JSON、无选项 NULL），
+  返回 message=question 行 / extra=[叙述行]，gateway 按序推 `chat.event`（双行两帧）；
+  Web `AgentChatPanel` 渲染 question 气泡（琥珀虚线框 `--warn`，与任务侧 MessageBubble 同形态——
+  定稿「布局交互」线框两处通用）：待答复 → 选项按钮（点选=该选项作普通消息上行、经 session_id
+  resume 接续下一回合）/ 无选项 →「（等待输入答复）」提示；**已答复态前端派生**（question 之后
+  存在用户消息 → ✓ 已答复：\<答复\>，按钮收敛消失，不另立状态列）；终止态（converted/closed）
+  按钮禁点置灰。chat 角色块要求 3 解除 ASK 禁令（允许标记提问、普通叙述提问不用）；
+  总结回合（summarize_request）携 question 字段忽略不受染
 - Web 实时性（P1 基线修订 7→8，经需求方批准）：**USER_PUSH 新增第 8 帧 `chat.event`**
   `{session_id, message=落库消息行 DTO}`——chat_reply/chat_fail 落库后 Hub 推给会话属主
   （推送对象=回传 agent 的 user_id，服务层已校验归属一致）；Web 面板按消息 id 去重合并，

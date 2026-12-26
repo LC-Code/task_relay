@@ -208,6 +208,7 @@ describe('用户推送判别联合', () => {
       milestone: null,
       inject_state: null,
       verdict: null,
+      options_json: null,
       created_at: '2026-12-22 08:00:00',
     };
     // T-γ 任务进度行（kind=task_progress + milestone 枚举）同帧可解析；非法枚举拒绝

@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { WebSocket as WSClient } from 'ws';
 import { WebSocket } from 'ws';
 import type { FastifyInstance } from 'fastify';
@@ -447,6 +447,50 @@ describe('chat.event 聊天实时推送', () => {
     expect(frame.session_id).toBe(created.session.id);
     expect(frame.message).toMatchObject({ role: 'agent', kind: 'message', content: '回答内容', status: 'replied', error: null });
     expect(typeof (frame.message as { id: unknown }).id).toBe('number');
+    userWs.close();
+    agentWs.close();
+  });
+
+  it('T-116 提问回合 chat_reply（携 question/options）→ 属主收两条 chat.event：先叙述行再 question 行', async () => {
+    const { userId, jwt } = await seedUser('chat-push-question@b.co');
+    const { p, agent, token } = stack(userId);
+    const created = chatService.createChatSessionForUser(db, userId, p.id);
+    if (!created.ok) throw new Error('session create failed');
+    const post = chatService.postChatMessageForUser(db, userId, created.session.id, '问题', agent.id);
+    if (!post.ok) throw new Error('post failed');
+
+    const userWs = await openUserWs(jwt);
+    const agentWs = await connectAgent(token);
+    // 双帧由 gateway 同一 handler 内同步连推 → 可能单 TCP 段到达同步 emit：
+    // 持久收集 handler 先挂再发帧（once 式「等第一帧再挂第二」存在丢帧竞态）
+    const frames: Array<Record<string, unknown>> = [];
+    const handler = (raw: Buffer): void => {
+      const m = JSON.parse(String(raw)) as Record<string, unknown>;
+      if (m.type === 'chat.event') frames.push(m);
+    };
+    userWs.on('message', handler);
+    agentWs.send(
+      JSON.stringify({
+        type: 'chat_reply',
+        chat_id: created.session.id,
+        message_id: post.message.id,
+        session_id: 'cli-1',
+        result: '好的——\nTASK_RELAY_ASK: 用哪种蓝色基调？\nTASK_RELAY_OPTION: 深蓝\nTASK_RELAY_OPTION: 藏蓝',
+        question: '用哪种蓝色基调？',
+        options: ['深蓝', '藏蓝'],
+      }),
+    );
+    await vi.waitFor(() => expect(frames).toHaveLength(2), { timeout: 4000, interval: 20 });
+    userWs.off('message', handler);
+    // 第一帧 = 叙述行（标记行已清洁）；第二帧 = question 行（选项落 options_json）
+    expect(frames[0].message).toMatchObject({ role: 'agent', kind: 'message', content: '好的——', options_json: null });
+    expect(frames[1].message).toMatchObject({
+      role: 'agent',
+      kind: 'question',
+      content: '用哪种蓝色基调？',
+      options_json: '["深蓝","藏蓝"]',
+    });
+    expect(frames[1].session_id).toBe(created.session.id);
     userWs.close();
     agentWs.close();
   });

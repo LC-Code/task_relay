@@ -77,6 +77,8 @@ export function openDatabase(path: string): HubDb {
     // T-δ 执行中指令注入：用户行注入生命周期 + 判定回合产物
     ['inject_state', 'inject_state TEXT'],
     ['verdict_json', 'verdict_json TEXT'],
+    // T-116 待确认提问：question 行选项数组 JSON（其余 NULL）
+    ['options_json', 'options_json TEXT'],
   ];
   for (const [name, ddl] of chatMsgAdds) {
     if (!chatMsgCols.some((c) => c.name === name)) db.prepare(`ALTER TABLE chat_messages ADD COLUMN ${ddl}`).run();

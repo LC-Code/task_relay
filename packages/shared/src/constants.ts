@@ -132,8 +132,11 @@ export type ChatRole = (typeof CHAT_ROLES)[number];
  *  task_progress=任务进度（T-γ：任务线程向伴随会话回传的里程碑/收尾消息，role=system 纯下行，
  *  不触发 chat_assign 回合、不占会话 busy）；tool_activity=对话线程回合内工具活动快照（T-102：
  *  仅经 chat.event 实时下行的合成行，**永不落库**——REST 响应不含该 kind，回合结束由前端清除；
- *  id=-(回合 message_id) 合成负数 id，tool 列携工具名、content 携单行摘要） */
-export const CHAT_MESSAGE_KINDS = ['message', 'summarize_request', 'summary', 'task_progress', 'tool_activity'] as const;
+ *  id=-(回合 message_id) 合成负数 id，tool 列携工具名、content 携单行摘要）；
+ *  question=Agent 待确认提问（T-116：回合末 TASK_RELAY_ASK 标记解析产物——role=agent 落库行，
+ *  options_json 携选项数组 JSON（无选项 null → 前端「（等待输入答复）」提示）；用户答复走普通
+ *  消息上行接续回合，已答复态由前端按「其后存在用户消息」派生，不另立状态列） */
+export const CHAT_MESSAGE_KINDS = ['message', 'summarize_request', 'summary', 'task_progress', 'tool_activity', 'question'] as const;
 export type ChatMessageKind = (typeof CHAT_MESSAGE_KINDS)[number];
 
 /** 聊天消息回合状态：pending=等待 Agent 回复；replied=已回复；failed=失败（error 列存原因） */

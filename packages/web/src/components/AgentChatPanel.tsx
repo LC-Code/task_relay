@@ -15,6 +15,7 @@ import { ToolActivityBar, type ToolActivityRow } from './ToolActivityBar';
 import { ApiClient, ApiError, getDefaultClient } from '../api/client';
 import { cacheKeys } from '../cache/keys';
 import { queryCacheGet, queryCacheSet } from '../cache/queryCache';
+import { parseJsonSafe } from '../format';
 import { CHAT_INJECT_STATE_LABELS, CHAT_INJECT_VERDICT_LABELS, CHAT_MILESTONE_LABELS, chatErrorText } from '../constants';
 import { useWsStore } from '../ws/context';
 import { detectChatSummarySettlement, type ChatSummarySettled } from './chatSummary';
@@ -123,6 +124,22 @@ const VERDICT_ICONS: Record<string, IconName> = {
   irrelevant: 'circle-x',
   unclear: 'sparkles',
 };
+
+/** 提问选项解析（T-116）：options_json → 字符串数组（损坏/非数组 → 空 = 「（等待输入答复）」形态） */
+function chatQuestionOptions(m: ChatMessage): string[] {
+  const parsed = parseJsonSafe<unknown[]>(m.options_json, null);
+  return Array.isArray(parsed) ? parsed.filter((o): o is string => typeof o === 'string' && o.length > 0) : [];
+}
+
+/** 已答复态派生（T-116）：question 之后存在用户消息 → 已答复，answer = 其后首条用户消息内容
+ *  （截断展示）。Hub 不另立已答复状态列——消息流即事实源（REST 全量与 chat.event 合并两路
+ *  到达后派生结果一致；与任务侧 meta.answered 落库标记语义等价） */
+export function chatQuestionAnswered(messages: ChatMessage[], q: ChatMessage): { answered: boolean; answer?: string } {
+  const next = messages.find((m) => m.id > q.id && m.role === 'user');
+  if (!next) return { answered: false };
+  const answer = next.content.trim();
+  return { answered: true, answer: answer.length > 60 ? `${answer.slice(0, 60)}…` : answer };
+}
 
 export function AgentChatPanel({
   session,
@@ -365,7 +382,7 @@ export function AgentChatPanel({
   // 轮询整组替换时长度可能不变（pending→replied 同帧），长度依赖会漏滚
   // task_progress（T-γ 任务进度卡片）随时间线交织展示：纳入可见集合（新进度也触发滚底）
   // 总结状态切换/新摘要卡落位（T-104：卡不在 visible 集合内）同样触发滚底（phase + 最新摘要 id）
-  const visible = messages.filter((m) => m.kind === 'message' || m.kind === 'task_progress');
+  const visible = messages.filter((m) => m.kind === 'message' || m.kind === 'task_progress' || m.kind === 'question');
   const pending = visible.some((m) => m.status === 'pending');
   const lastVisibleId = visible.length > 0 ? visible[visible.length - 1].id : null;
   const hintPhaseKey = summaryHint?.phase ?? '';
@@ -564,6 +581,42 @@ export function AgentChatPanel({
             // 摘要记录行 = 任务创建信息卡（T-104：每条记录按序落位时间线，多卡共存不覆盖）
             if (m.kind === 'summary') {
               return <SummaryCard key={m.id} message={m} isLatest={m.id === latestSummaryRow?.id} onRegenerate={onRegenerateSummary} />;
+            }
+            // 待确认提问气泡（T-116，定稿「布局交互」）：虚线框卡片=question 形态——待答复：选项按钮
+            // （点选=直接发送该选项，也可下方输入框自由作答）/无选项 →「（等待输入答复）」提示；
+            // 已答复（其后存在用户消息派生）：收敛 ✓ 标记；会话终止态（converted/closed）或发送
+            // 在途 → 按钮禁点置灰。与任务详情对话流 MessageBubble question 形态一致
+            if (m.kind === 'question') {
+              const options = chatQuestionOptions(m);
+              const answered = chatQuestionAnswered(messages, m);
+              return (
+                <div key={m.id} className="chat-msg chat-msg-agent" data-testid={`chat-msg-question-${m.id}`}>
+                  <div className="chat-bubble chat-question">
+                    <div className="chat-question-text">{m.content}</div>
+                    <div className="chat-question-options">
+                      {answered.answered ? (
+                        <span className="answered-mark" data-testid={`chat-question-answered-${m.id}`}>
+                          ✓ 已答复{answered.answer ? `：${answered.answer}` : ''}
+                        </span>
+                      ) : (
+                        options.map((opt, i) => (
+                          <button
+                            key={`${m.id}-${i}`}
+                            type="button"
+                            className="chat-qopt"
+                            data-testid={`chat-qopt-${m.id}-${i}`}
+                            disabled={closed || sending || pending}
+                            onClick={() => void send(opt)}
+                          >
+                            {opt}
+                          </button>
+                        ))
+                      )}
+                      {options.length === 0 && !answered.answered ? <span className="hint">（等待输入答复）</span> : null}
+                    </div>
+                  </div>
+                </div>
+              );
             }
             return m.kind === 'task_progress' ? (
               /* 任务进度卡片（T-γ）：区别于对话气泡的窄条系统卡——里程碑徽章 + 一句话进展

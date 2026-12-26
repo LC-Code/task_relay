@@ -140,7 +140,7 @@ export interface ChatMessageRow {
   id: number;
   chat_session_id: number;
   role: 'user' | 'agent' | 'system';
-  kind: 'message' | 'summarize_request' | 'summary' | 'task_progress';
+  kind: 'message' | 'summarize_request' | 'summary' | 'task_progress' | 'question';
   content: string;
   status: 'pending' | 'replied' | 'failed';
   error: string | null;
@@ -153,6 +153,8 @@ export interface ChatMessageRow {
   inject_state: string | null;
   /** 判定回合产物 JSON {"verdict","reason","suggestion?"}（inject_state≥confirm 行携带；无 null） */
   verdict_json: string | null;
+  /** 提问选项数组 JSON ["甲","乙"]（T-116：仅 kind=question 行携带；无选项/其余 null） */
+  options_json: string | null;
   created_at: string;
 }
 

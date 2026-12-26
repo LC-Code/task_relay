@@ -7,6 +7,7 @@ import {
   SPLITS_MAX,
   parseMarkers,
   resolveOutcome,
+  stripAskMarkerLines,
 } from '../src/index.js';
 
 describe('parseMarkers（最终输出层）', () => {
@@ -186,5 +187,27 @@ describe('parseMarkers：CHAT_PROGRESS 语义', () => {
     expect(d1.progress).toEqual(['流式1']);
     sc.push('```\nCHAT_PROGRESS: 围栏挂起');
     expect(sc.flush().progress).toEqual([]); // 围栏内尾块不解析
+  });
+});
+
+describe('stripAskMarkerLines（T-116 聊天提问回合叙述清洁）', () => {
+  it('剥离围栏外 TASK_RELAY_ASK / TASK_RELAY_OPTION 行，叙述其余原样保留', () => {
+    const text = '好的，先确认一个关键偏好——\nTASK_RELAY_ASK: 深色主题用哪种蓝色基调？\nTASK_RELAY_OPTION: 深蓝\nTASK_RELAY_OPTION: 藏蓝';
+    expect(stripAskMarkerLines(text)).toBe('好的，先确认一个关键偏好——');
+  });
+
+  it('围栏内标记行不剥离（与 parseMarkers 同围栏语义——假阳标记原样保留）', () => {
+    const text = '示例：\n```\nTASK_RELAY_ASK: 围栏内假阳\nTASK_RELAY_OPTION: 甲\n```\n结尾';
+    expect(stripAskMarkerLines(text)).toBe(text);
+  });
+
+  it('其他标记行（FILE/SPLIT/PROGRESS）不剥离——聊天通道仅 ASK/OPTION 入协议字段', () => {
+    const text = '正文\nTASK_RELAY_FILE: /a.png\nCHAT_PROGRESS: 进展\nTASK_RELAY_ASK: 问？';
+    expect(stripAskMarkerLines(text)).toBe('正文\nTASK_RELAY_FILE: /a.png\nCHAT_PROGRESS: 进展');
+  });
+
+  it('无标记行原文返回；行中（非行首）前缀不剥离', () => {
+    expect(stripAskMarkerLines('纯对话文本')).toBe('纯对话文本');
+    expect(stripAskMarkerLines('见 TASK_RELAY_ASK: 行中假阳')).toBe('见 TASK_RELAY_ASK: 行中假阳');
   });
 });

@@ -107,6 +107,26 @@ function finalizeDelta(acc: Accumulator): MarkerDelta {
   return { asks: f.ask === null ? [] : [f.ask], options: f.options, files: f.files, splits: f.splits, progress: f.progress };
 }
 
+/**
+ * 剥离围栏外的 TASK_RELAY_ASK / TASK_RELAY_OPTION 标记行（T-116 聊天提问回合叙述清洁）：
+ * 标记行已被协议字段（chat_reply.question/options）消费，不应以原文出现在消息气泡正文。
+ * 围栏内行原样保留（与 parseMarkers 同围栏语义——假阳标记不剥离）。
+ */
+export function stripAskMarkerLines(text: string): string {
+  let inFence = false;
+  const out: string[] = [];
+  for (const line of text.split('\n')) {
+    if (isFenceLine(line)) {
+      inFence = !inFence;
+      out.push(line);
+      continue;
+    }
+    if (!inFence && (line.startsWith(P_ASK) || line.startsWith(P_OPT))) continue;
+    out.push(line);
+  }
+  return out.join('\n');
+}
+
 /** 最终输出层解析：跳过围栏代码块（防假阳） */
 export function parseMarkers(text: string): MarkerSet {
   const acc = newAccumulator();

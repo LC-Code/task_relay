@@ -269,7 +269,9 @@ export const ChatSessionSchema = z
  *  inject_state / verdict = 执行中指令注入生命周期与判定产物（T-δ：仅伴随会话绑定
  *  非终态任务期间的用户消息行携带，其余恒 null）。
  *  tool = 工具名（T-102：仅 chat.event 下行的回合内工具活动合成行 kind=tool_activity 携带，
- *  content 携单行摘要、id=-(回合 message_id)；持久化行恒 null——该 kind 永不落库） */
+ *  content 携单行摘要、id=-(回合 message_id)；持久化行恒 null——该 kind 永不落库）。
+ *  options_json = 提问选项数组 JSON（T-116：仅 kind=question 行携带 ["甲","乙"]，
+ *  无选项/其余 kind 恒 null；与任务侧 Message.options_json 同列名同语义） */
 export const ChatMessageSchema = z
   .object({
     id: z.number().int(),
@@ -283,6 +285,7 @@ export const ChatMessageSchema = z
     inject_state: z.enum(CHAT_INJECT_STATES).nullable(),
     verdict: ChatInjectVerdictSchema.nullable(),
     tool: z.string().min(1).max(200).nullable().default(null),
+    options_json: z.string().nullable(),
     created_at: z.string(),
   })
   .strict();

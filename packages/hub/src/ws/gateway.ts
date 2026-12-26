@@ -639,6 +639,15 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
           if (res.code !== 'stale') app.log.warn({ frame }, 'chat_reply rejected');
           return;
         }
+        // T-116 提问回合双行：先推叙述行（extra）再推 question 行（message）——时间线自然序；
+        // Web 端按消息 id 去重合并，推送先后不影响最终排序
+        for (const extra of res.extra ?? []) {
+          wsHub.pushUser(agent.user_id, {
+            type: 'chat.event',
+            session_id: Number(frame.chat_id),
+            message: chatService.toChatMessageDTO(extra),
+          });
+        }
         wsHub.pushUser(agent.user_id, {
           type: 'chat.event',
           session_id: Number(frame.chat_id),

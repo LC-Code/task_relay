@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.js';
 import { hashPassword } from '../src/auth/password.js';
@@ -363,6 +363,121 @@ describe('POST /api/chat/sessions/:id/messages', () => {
     expect(body.messages[1]).toMatchObject({ role: 'agent', kind: 'message', content: '答', status: 'replied' });
     expect(body.session.session_id).toBe('cli-1');
     expect(body.last_id).toBe(body.messages[1].id);
+  });
+});
+
+/* ---------- T-116 待确认提问回合（chat_reply 携 question/options → 叙述行+question 行双落库） ----------
+ * 服务层搭建（createChatSessionForUser/postChatMessageForUser 直调）+ afterEach 关会话：
+ * CHAT_SESSION_CAP=20 活跃会话上限（超限 429 chat_session_cap）——本块建会话不清理会把
+ * 后续 REST 用例的 mkSession 挤爆配额；仅保留 1 次 GET 验证 REST 响应 DTO 序列化契约 */
+
+describe('T-116 待确认提问回合', () => {
+  const askResult = '好的，先确认一个关键偏好——\nTASK_RELAY_ASK: 深色主题用哪种蓝色基调？\nTASK_RELAY_OPTION: 深蓝\nTASK_RELAY_OPTION: 藏蓝';
+  /** 本块创建的会话 id（afterEach 统一置 closed，释放活跃配额） */
+  const madeSessions: number[] = [];
+
+  afterEach(() => {
+    for (const sid of madeSessions.splice(0)) {
+      hub.db.prepare("UPDATE chat_sessions SET status = 'closed' WHERE id = ?").run(sid);
+    }
+  });
+
+  /** 服务层建会话 + 落 pending 用户回合（返回会话 id 与回合消息 id） */
+  function mkAskTurn(content = 'q'): { sid: number; messageId: number } {
+    const created = chatService.createChatSessionForUser(hub.db, idA, projA.id);
+    if (!created.ok) throw new Error('session create failed');
+    madeSessions.push(created.session.id);
+    const post = chatService.postChatMessageForUser(hub.db, idA, created.session.id, content, agentA.id);
+    if (!post.ok) throw new Error('post failed');
+    return { sid: created.session.id, messageId: post.message.id };
+  }
+
+  it('提问回合 → message=question 行（options_json 落库）、extra=[叙述行]（标记行清洁）；REST 三行可见', async () => {
+    const { sid, messageId } = mkAskTurn();
+    const res = chatService.handleChatReply(
+      hub.db,
+      { chat_id: sid, message_id: messageId, session_id: 'cli-1', result: askResult, question: '深色主题用哪种蓝色基调？', options: ['深蓝', '藏蓝'] },
+      idA,
+      projA.id,
+    );
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.message).toMatchObject({
+      role: 'agent',
+      kind: 'question',
+      content: '深色主题用哪种蓝色基调？',
+      status: 'replied',
+      options_json: '["深蓝","藏蓝"]',
+    });
+    expect(res.extra).toHaveLength(1);
+    // 叙述行：TASK_RELAY_ASK/OPTION 标记行剥离（标记已由协议字段消费，不入气泡正文）
+    expect(res.extra![0]).toMatchObject({ role: 'agent', kind: 'message', content: '好的，先确认一个关键偏好——', options_json: null });
+    // REST 出参契约：GET 响应含三行（用户 + 叙述 + question），question 行 options_json 直出
+    const listed = await app.inject({ method: 'GET', url: `/api/chat/sessions/${sid}`, headers: auth(tokA) });
+    const body = listed.json();
+    expect(body.messages).toHaveLength(3);
+    expect(body.messages[2]).toMatchObject({ kind: 'question', options_json: '["深蓝","藏蓝"]' });
+    expect(body.session.session_id).toBe('cli-1'); // 答复后接续：session_id 照常回写
+    expect(JSON.stringify(body.messages)).not.toContain('TASK_RELAY_ASK'); // 标记行原文不落库
+  });
+
+  it('清洁后叙述为空（纯标记行回合）→ 仅 question 行、无 extra', () => {
+    const { sid, messageId } = mkAskTurn();
+    const res = chatService.handleChatReply(
+      hub.db,
+      { chat_id: sid, message_id: messageId, session_id: 's', result: 'TASK_RELAY_ASK: 用 CSV 还是 Excel？', question: '用 CSV 还是 Excel？' },
+      idA,
+      projA.id,
+    );
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.message.kind).toBe('question');
+    expect(res.message.options_json).toBeNull(); // 无选项 → 「等待输入答复」形态
+    expect(res.extra).toBeUndefined();
+    const rows = hub.db.prepare('SELECT kind FROM chat_messages WHERE chat_session_id = ? ORDER BY id').all(sid) as Array<{ kind: string }>;
+    expect(rows.map((r) => r.kind)).toEqual(['message', 'question']); // 用户 + question（无叙述行）
+  });
+
+  it('选项防御性过滤：非字符串/空串剔除后落 options_json', () => {
+    const { sid, messageId } = mkAskTurn();
+    const res = chatService.handleChatReply(
+      hub.db,
+      { chat_id: sid, message_id: messageId, session_id: 's', result: '问？', question: '问？', options: ['甲', '', '乙'] as unknown as string[] },
+      idA,
+      projA.id,
+    );
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.message.options_json).toBe('["甲","乙"]');
+  });
+
+  it('普通回合（无 question）→ 格局不变：单 agent message 行、无 extra', () => {
+    const { sid, messageId } = mkAskTurn();
+    const res = chatService.handleChatReply(hub.db, { chat_id: sid, message_id: messageId, session_id: 's', result: '答' }, idA, projA.id);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.message.kind).toBe('message');
+    expect(res.extra).toBeUndefined();
+  });
+
+  it('总结回合携 question 字段 → 忽略（summary 路径不受染，不落 question 行）', () => {
+    const { sid, messageId } = mkAskTurn();
+    chatService.handleChatReply(hub.db, { chat_id: sid, message_id: messageId, session_id: 's', result: 'a' }, idA, projA.id);
+    const sum = chatService.requestChatSummaryForUser(hub.db, idA, sid, agentA.id);
+    if (!sum.ok) throw new Error('summarize request failed');
+    const res = chatService.handleChatReply(
+      hub.db,
+      { chat_id: sid, message_id: sum.message.id, session_id: 's2', result: '{"title":"导出 CSV","description":"支持导出"}', question: '不该出现的提问' },
+      idA,
+      projA.id,
+    );
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.message.kind).toBe('summary'); // 总结产物行（question 字段被忽略）
+    const kinds = (hub.db.prepare('SELECT kind FROM chat_messages WHERE chat_session_id = ? ORDER BY id').all(sid) as Array<{ kind: string }>).map(
+      (r) => r.kind,
+    );
+    expect(kinds).not.toContain('question');
   });
 });
 

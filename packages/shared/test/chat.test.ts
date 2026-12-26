@@ -26,6 +26,7 @@ import {
   CHAT_TURN_STATUSES,
   CHAT_INJECT_STATES,
   CHAT_INJECT_VERDICTS,
+  OPTIONS_MAX,
   ChatInjectConfirmRequestSchema,
   CreateChatSessionRequestSchema,
   CreateTaskRequestSchema,
@@ -79,6 +80,27 @@ describe('聊天 WS 帧（chat_assign 下行 / chat_reply+chat_fail 上行）', 
     expect(ChatReplySchema.safeParse({ ...replyMinimal, session_id: '' }).success).toBe(false);
     expect(ChatReplySchema.safeParse({ ...replyMinimal, result: 'r'.repeat(TEXT_MAX + 1) }).success).toBe(false);
     expect(ChatReplySchema.safeParse({ ...replyMinimal, cost_usd: 0.3, num_turns: 2 }).success).toBe(true);
+    expect(ChatReplySchema.safeParse({ ...replyMinimal, junk: 1 }).success).toBe(false);
+  });
+
+  it('chat_reply 增 question/options（T-116：可选提问结构；缺省普通回合格局不变）', () => {
+    expect(ChatReplySchema.safeParse({ ...replyMinimal, question: '用哪种蓝色基调？' }).success).toBe(true);
+    expect(
+      ChatReplySchema.safeParse({ ...replyMinimal, question: 'q?', options: ['深蓝', '藏蓝'] }).success,
+    ).toBe(true);
+    // 选项形状钉死：非字符串数组/空串选项/超 OPTIONS_MAX 项拒收
+    expect(ChatReplySchema.safeParse({ ...replyMinimal, question: 'q?', options: '深蓝' }).success).toBe(false);
+    expect(ChatReplySchema.safeParse({ ...replyMinimal, question: 'q?', options: [''] }).success).toBe(false);
+    expect(
+      ChatReplySchema.safeParse({
+        ...replyMinimal,
+        question: 'q?',
+        options: Array.from({ length: OPTIONS_MAX + 1 }, (_, i) => `o${i}`),
+      }).success,
+    ).toBe(false);
+    // question 空串拒收；result 与 question 独立（question 不替代 result）
+    expect(ChatReplySchema.safeParse({ ...replyMinimal, question: '' }).success).toBe(false);
+    expect(ChatReplySchema.safeParse({ ...replyMinimal, options: ['a', 'b'] }).success).toBe(true); // 无 question 仅 options 仍合法（hub 忽略）
     expect(ChatReplySchema.safeParse({ ...replyMinimal, junk: 1 }).success).toBe(false);
   });
 
@@ -176,6 +198,7 @@ describe('聊天 REST DTO', () => {
       milestone: null,
       inject_state: null,
       verdict: null,
+      options_json: null,
       created_at: 'x',
     };
     expect(ChatMessageSchema.safeParse(msg).success).toBe(true);
@@ -202,7 +225,7 @@ describe('聊天 REST DTO', () => {
 
   it('枚举常量与契约一致（role/kind/turn/status/fail reason）', () => {
     expect([...CHAT_ROLES]).toEqual(['user', 'agent', 'system']);
-    expect([...CHAT_MESSAGE_KINDS]).toEqual(['message', 'summarize_request', 'summary', 'task_progress', 'tool_activity']);
+    expect([...CHAT_MESSAGE_KINDS]).toEqual(['message', 'summarize_request', 'summary', 'task_progress', 'tool_activity', 'question']);
     // T-γ 任务进度行：kind=task_progress + milestone 枚举 + role=system 合法组合（本 it 内自建最小行）
     const row = {
       id: 5,
@@ -215,6 +238,7 @@ describe('聊天 REST DTO', () => {
       milestone: null,
       inject_state: null,
       verdict: null,
+      options_json: null,
       created_at: 'x',
     };
     expect(ChatMessageSchema.safeParse({ ...row, milestone: 'started' }).success).toBe(true);
@@ -278,6 +302,7 @@ describe('执行中用户指令注入（T-δ：task_inject 下行 / task_inject_
       milestone: null,
       inject_state: null,
       verdict: null,
+      options_json: null,
       created_at: 'x',
     };
     expect(ChatMessageSchema.safeParse(msg).success).toBe(true);
@@ -297,6 +322,29 @@ describe('执行中用户指令注入（T-δ：task_inject 下行 / task_inject_
     expect(ChatMessageSchema.safeParse({ ...msg, verdict: { verdict: 'unclear', reason: 'r', junk: 1 } }).success).toBe(false);
     expect([...CHAT_INJECT_STATES]).toEqual(['judging', 'confirm', 'queued', 'injected', 'dropped', 'ignored']);
     expect([...CHAT_INJECT_VERDICTS]).toEqual(['task_instruction', 'task_question', 'irrelevant', 'unclear']);
+  });
+
+  it('ChatMessage 增 options_json（T-116 待确认提问：question 行携选项数组 JSON，其余恒 null）', () => {
+    const q = {
+      id: 11,
+      role: 'agent',
+      kind: 'question',
+      content: '深色主题用哪种蓝色基调？',
+      status: 'replied',
+      error: null,
+      attachments: [],
+      milestone: null,
+      inject_state: null,
+      verdict: null,
+      options_json: '["深蓝","藏蓝","灰蓝"]',
+      created_at: 'x',
+    };
+    expect(ChatMessageSchema.safeParse(q).success).toBe(true);
+    // 无选项提问（等待输入答复形态）：options_json null 合法
+    expect(ChatMessageSchema.safeParse({ ...q, options_json: null }).success).toBe(true);
+    // 缺省拒收（strict 契约：hub 恒填充该键，与 attachments 同哲学）
+    const { options_json: _drop, ...rest } = q;
+    expect(ChatMessageSchema.safeParse(rest).success).toBe(false);
   });
 
   it('ChatInjectConfirmRequest：action 枚举 inject/ignore、多余键拒绝', () => {
