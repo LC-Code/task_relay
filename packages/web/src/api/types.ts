@@ -37,6 +37,11 @@ export interface Project {
   name: string;
   repo_path: string;
   base_branch: string;
+  /** 合入分支（T-114 worktree 隔离）：null/缺省 → 有效值取 base_branch（合回主分支=现状语义）。
+   *  可选声明：hub SELECT * 恒下发，可选仅防旧 fixture/第三方 harness 类型破面 */
+  merge_branch?: string | null;
+  /** 项目级测试门命令（T-114）：null/缺省 → 合并前跳过测试门 */
+  test_command?: string | null;
   color: string;
   description: string | null;
   created_at: string;
@@ -372,6 +377,10 @@ export interface ProjectInput {
   name: string;
   repo_path: string;
   base_branch: string;
+  /** 合入分支（T-114）：缺省 → 有效值取 base_branch */
+  merge_branch?: string;
+  /** 项目级测试门命令（T-114）：缺省 → 跳过测试门 */
+  test_command?: string;
   color?: string;
   description?: string;
 }

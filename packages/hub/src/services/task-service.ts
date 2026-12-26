@@ -415,6 +415,8 @@ export function dispatchNext(db: Database.Database, agentId: number, exclude: Re
     ...(attachments.length > 0 ? { attachments } : {}),
     // T-γ 伴随会话：绑定会话任务下发 chat_id（chat_progress 帧回传寻址）；未绑定省略
     ...(next.chat_session_id !== null ? { chat_id: next.chat_session_id } : {}),
+    // 注（T-114）：assign 帧契约冻结（第三方审计钉死键集）——项目合入配置（merge_branch 有效值/
+    // test_command）经 GET /api/agent/project-config 由 Agent 锁占用时拉取，不随帧下发
   };
 }
 

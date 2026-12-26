@@ -17,6 +17,10 @@ export interface ProjectRow {
   name: string;
   repo_path: string;
   base_branch: string;
+  /** 合入分支（T-114）：NULL → 有效值取 base_branch（合回主分支=现状语义） */
+  merge_branch: string | null;
+  /** 项目级测试门命令（T-114）：合并前 worktree 内执行；NULL → 跳过测试门 */
+  test_command: string | null;
   color: string;
   description: string | null;
   created_at: string;
@@ -252,6 +256,10 @@ export interface CreateProjectInput {
   name: string;
   repo_path: string;
   base_branch: string;
+  /** 合入分支（T-114）；缺省 NULL → 有效值取 base_branch */
+  merge_branch?: string | null;
+  /** 项目级测试门命令（T-114）；缺省 NULL → 跳过测试门 */
+  test_command?: string | null;
   color?: string;
   description?: string | null;
 }

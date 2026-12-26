@@ -689,3 +689,66 @@ describe('双轨超时（T-102：活性熔断 + 墙钟兜底）', () => {
     }
   });
 });
+
+describe('postRunIntegration（T-114 worktree 模式执行后集成钩子）', () => {
+  const emptyChanges = vi.fn(async () => ({ diff: 'diff --git a/x', commits: [] as Array<{ sha: string; message: string }> }));
+
+  it('集成成功 → complete 携带落地 sha 提交；不走 legacy commitAndPush', async () => {
+    const commitAndPush = vi.fn(async () => ({ ok: true, sha: 'legacy' }));
+    const postRunIntegration = vi.fn(async () => ({ ok: true, sha: 'deadbeef' }));
+    const deps = makeDeps({ captureChanges: emptyChanges, commitAndPush, postRunIntegration });
+    await runTask(conn(deps), assign, deps);
+    const complete = deps.sent.find((f) => f.type === 'complete') as { commits: Array<{ sha: string; message: string }> } | undefined;
+    expect(complete).toBeTruthy();
+    expect(complete!.commits).toEqual([{ sha: 'deadbeef', message: 'taskrelay: T-1' }]);
+    expect(commitAndPush).not.toHaveBeenCalled();
+    expect(deps.sent.find((f) => f.type === 'fail')).toBeUndefined();
+  });
+
+  it('集成上下文携带 sessionId/结果摘要摘录/取消信号（合并队列消费）', async () => {
+    let seen: { sessionId: string | null; resultExcerpt: string; signal?: AbortSignal } | null = null;
+    const deps = makeDeps({
+      captureChanges: emptyChanges,
+      postRunIntegration: async (ctx) => {
+        seen = ctx;
+        return { ok: true };
+      },
+    });
+    await runTask(conn(deps), assign, deps);
+    expect(seen).not.toBeNull();
+    expect(seen!.sessionId).toBe('sid-1');
+    expect(seen!.resultExcerpt).toContain('doing work');
+    expect(seen!.signal).toBeInstanceOf(AbortSignal);
+    // 无 sha → complete 不带 commits（无任务变更场景）
+    const complete = deps.sent.find((f) => f.type === 'complete') as { commits?: unknown } | undefined;
+    expect(complete!.commits).toBeUndefined();
+  });
+
+  it('集成失败 → fail{internal_error} 携带人工兜底 detail；不发 complete', async () => {
+    const deps = makeDeps({
+      captureChanges: emptyChanges,
+      postRunIntegration: async () => ({ ok: false, reason: 'merge_exhausted', detail: '【合并未收敛 → 人工兜底】冲突文件：a.txt' }),
+    });
+    await runTask(conn(deps), assign, deps);
+    const fail = deps.sent.find((f) => f.type === 'fail') as { reason: string; detail?: string } | undefined;
+    expect(fail).toBeTruthy();
+    expect(fail!.reason).toBe('internal_error');
+    expect(fail!.detail).toContain('人工兜底');
+    expect(deps.sent.find((f) => f.type === 'complete')).toBeUndefined();
+  });
+
+  it('集成期间墙钟/活性熔断让位：集成跨越 timeout_s 上限仍正常落 complete（队列自带超时语义）', async () => {
+    const deps = makeDeps({
+      captureChanges: emptyChanges,
+      postRunIntegration: async () => {
+        await new Promise((r) => setTimeout(r, 1300)); // 集成跨越墙钟上限（timeout_s=1）
+        return { ok: true, sha: 'landed' };
+      },
+    });
+    await runTask(conn(deps), { ...assign, timeout_s: 1 }, deps);
+    const complete = deps.sent.find((f) => f.type === 'complete') as { commits: Array<{ sha: string }> } | undefined;
+    expect(complete, 'timer 已让位集成——不误报 timeout').toBeTruthy();
+    expect(complete!.commits).toEqual([{ sha: 'landed', message: 'taskrelay: T-1' }]);
+    expect(deps.sent.find((f) => f.type === 'fail')).toBeUndefined();
+  }, 10000);
+});

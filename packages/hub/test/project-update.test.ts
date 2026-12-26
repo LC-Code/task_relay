@@ -87,6 +87,54 @@ describe('PATCH /api/projects/:id', () => {
   });
 });
 
+describe('项目 merge_branch/test_command 配置（T-114 worktree 隔离）', () => {
+  it('创建携带 merge_branch/test_command → 回显落库；缺省创建 → null', async () => {
+    const withCfg = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: { name: 'cfg', repo_path: '/tmp/cfg', base_branch: 'main', merge_branch: 'release', test_command: 'npm run test' },
+    });
+    expect(withCfg.statusCode).toBe(201);
+    expect(withCfg.json().project).toMatchObject({ merge_branch: 'release', test_command: 'npm run test' });
+    const bare = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: { name: 'bare', repo_path: '/tmp/bare', base_branch: 'main' },
+    });
+    expect(bare.json().project).toMatchObject({ merge_branch: null, test_command: null });
+  });
+
+  it('PATCH 更新合入分支/测试命令 → 落库；null 清除 → 回落缺省语义', async () => {
+    const upd = await ctx.app.inject({
+      method: 'PATCH',
+      url: `/api/projects/${projectId}`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: { merge_branch: 'integr/main', test_command: 'make test' },
+    });
+    expect(upd.statusCode).toBe(200);
+    expect(upd.json().project).toMatchObject({ merge_branch: 'integr/main', test_command: 'make test' });
+    const cleared = await ctx.app.inject({
+      method: 'PATCH',
+      url: `/api/projects/${projectId}`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: { merge_branch: null, test_command: null },
+    });
+    expect(cleared.json().project).toMatchObject({ merge_branch: null, test_command: null });
+  });
+
+  it('非法值拒绝：空串 merge_branch → 400（strict 白名单 + min(1)）', async () => {
+    const r = await ctx.app.inject({
+      method: 'PATCH',
+      url: `/api/projects/${projectId}`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: { merge_branch: '' },
+    });
+    expect(r.statusCode).toBe(400);
+  });
+});
+
 describe('DELETE /api/projects/:id', () => {
   it('被 agent 引用 → 409 project_in_use', async () => {
     await ctx.app.inject({

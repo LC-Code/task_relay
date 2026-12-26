@@ -52,6 +52,10 @@ const ProjectSchema = z
     name: z.string().min(1).max(200),
     repo_path: z.string().min(1).max(4096),
     base_branch: z.string().min(1).max(200),
+    /** 合入分支（T-114 worktree 隔离）：缺省 → 有效值取 base_branch（合回主分支=现状语义） */
+    merge_branch: z.string().min(1).max(200).optional(),
+    /** 项目级测试门命令（T-114）：合并前 worktree 内执行；缺省 → 跳过测试门 */
+    test_command: z.string().min(1).max(2000).optional(),
     color: z.string().max(20).optional(),
     description: z.string().max(2000).optional(),
   })
@@ -95,6 +99,10 @@ const ProjectUpdateSchema = z
     name: z.string().min(1).max(200).optional(),
     repo_path: z.string().min(1).max(4096).optional(),
     base_branch: z.string().min(1).max(200).optional(),
+    /** 合入分支（T-114）：null = 恢复缺省（有效值回落 base_branch） */
+    merge_branch: z.string().min(1).max(200).nullable().optional(),
+    /** 项目级测试门命令（T-114）：null = 清除（跳过测试门） */
+    test_command: z.string().min(1).max(2000).nullable().optional(),
     color: z.string().max(20).nullable().optional(),
     description: z.string().max(2000).nullable().optional(),
   })
@@ -163,7 +171,7 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
     const sets: string[] = [];
     const vals: Array<string | null> = [];
-    for (const key of ['name', 'repo_path', 'base_branch', 'color', 'description'] as const) {
+    for (const key of ['name', 'repo_path', 'base_branch', 'merge_branch', 'test_command', 'color', 'description'] as const) {
       if (parsed.data[key] !== undefined) {
         sets.push(`${key} = ?`);
         vals.push(parsed.data[key] as string | null);
@@ -774,6 +782,20 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     const buf = await readFile(join(req.server.dataDir, row.storage_path));
     applySvgDownloadGuard(reply, row.mime_type);
     return reply.header('Content-Type', row.mime_type).header('X-Content-Type-Options', 'nosniff').send(buf);
+  });
+
+  /* ---------- agent 项目合入配置（T-114 worktree 隔离；X-Agent-Key） ----------
+   * assign 帧契约冻结（第三方审计钉死键集，tp-reconcile-matrix E3）——项目级合入配置
+   * （merge_branch 有效值 = merge_branch ?? base_branch；test_command）经本端点由 Agent
+   * 在 worktree 模式（主仓锁被占）时拉取：REST 拉取保新鲜（项目配置可随时经 web 修改，
+   * 缓存帧/连接期快照会陈旧），且仅锁占用路径消费（每并发任务一次，开销可忽略）。 */
+  app.get('/api/agent/project-config', { config: AGENT_RATE_LIMIT_CONFIG }, (req, reply) => {
+    const match = /^Bearer (.+)$/.exec(String(req.headers['x-agent-key'] ?? ''));
+    const agent = match ? repo.getAgentByTokenHash(req.server.db, hashAgentToken(match[1])) : null;
+    if (!agent) return reply.code(401).send({ error: 'unauthorized' });
+    const project = repo.getProject(req.server.db, agent.project_id, agent.user_id);
+    if (!project) return notFound(reply);
+    return { merge_branch: project.merge_branch ?? project.base_branch, test_command: project.test_command };
   });
 
   /* ---------- agent 产物上传（X-Agent-Key + multipart） ---------- */

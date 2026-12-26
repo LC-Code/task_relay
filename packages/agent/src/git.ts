@@ -56,7 +56,7 @@ export function isNonFastForwardRejection(msg: string): boolean {
 }
 
 /** HEAD sha（best-effort；无 HEAD/非 git 目录返回 undefined） */
-async function headSha(workdir: string): Promise<string | undefined> {
+export async function headSha(workdir: string): Promise<string | undefined> {
   try {
     const sha = (await git(workdir, ['rev-parse', 'HEAD'])).trim();
     return sha.length > 0 ? sha : undefined;
@@ -183,23 +183,31 @@ export async function captureLiveDiff(workdir: string, baselineTree: string | nu
   return gitSafe(workdir, ['diff', baselineTree, finalTree]);
 }
 
-/** 执行后提交并推送（best-effort；冲突/权限拒绝停止并留痕由调用方记录线程） */
-export async function commitAndPush(workdir: string, message: string): Promise<{ ok: boolean; reason?: string; sha?: string }> {
+/**
+ * 集成提交（T-114 合并队列共用）：全量暂存（排除 .taskrelay/）并提交；执行器已自行提交
+ * （树干净）→ nothing to commit 不是失败，ok=true。与快照裁定同口径（不变量 #7）。
+ */
+export async function commitPendingChanges(cwd: string, message: string): Promise<{ ok: boolean; reason?: string }> {
   try {
-    // 与快照裁定一致：.taskrelay/（效果图截图等内部工件）不进仓库
-    await stageAllExcludingTaskrelay(workdir);
+    await stageAllExcludingTaskrelay(cwd);
     try {
-      await git(workdir, ['commit', '-m', message]);
+      await git(cwd, ['commit', '-m', message]);
     } catch (err) {
-      // 执行器可能已自行提交（树干净）——nothing to commit 不是失败，继续推送存量提交。
       // 注意该提示在 git 的 stdout（退出码 1），execFile 的 message 里没有，需拼 stdout/stderr。
       const e = err as { message?: string; stdout?: string; stderr?: string };
       const detail = `${e.message ?? ''}\n${e.stdout ?? ''}\n${e.stderr ?? ''}`;
       if (!detail.includes('nothing to commit')) throw err;
     }
+    return { ok: true };
   } catch (err) {
     return { ok: false, reason: err instanceof Error ? err.message : String(err) };
   }
+}
+
+/** 执行后提交并推送（best-effort；冲突/权限拒绝停止并留痕由调用方记录线程） */
+export async function commitAndPush(workdir: string, message: string): Promise<{ ok: boolean; reason?: string; sha?: string }> {
+  const commitRes = await commitPendingChanges(workdir, message);
+  if (!commitRes.ok) return { ok: false, reason: commitRes.reason };
   let sha = await headSha(workdir);
   for (let attempt = 0; attempt < 3; attempt++) {
     try {

@@ -46,6 +46,16 @@ export function openDatabase(path: string): HubDb {
   for (const [name, ddl] of taskAdds) {
     if (!taskCols.some((c) => c.name === name)) db.prepare(`ALTER TABLE tasks ADD COLUMN ${ddl}`).run();
   }
+  // 存量 projects 表列迁移（T-114 worktree 隔离并行）：merge_branch=合入分支（NULL → 有效值
+  // 取 base_branch）；test_command=项目级测试门命令（合并前执行，红 → 自动调整）
+  const projectCols = db.prepare('PRAGMA table_info(projects)').all() as Array<{ name: string }>;
+  const projectAdds: Array<[string, string]> = [
+    ['merge_branch', 'merge_branch TEXT'],
+    ['test_command', 'test_command TEXT'],
+  ];
+  for (const [name, ddl] of projectAdds) {
+    if (!projectCols.some((c) => c.name === name)) db.prepare(`ALTER TABLE projects ADD COLUMN ${ddl}`).run();
+  }
   // 存量 chat_sessions 表列迁移：source_task_id=接续源任务内部 id（需求沟通聊天接续上下文，
   // 无 FK 同 tasks.chat_session_id 先例；归属+同项目校验在服务层）
   const chatCols = db.prepare('PRAGMA table_info(chat_sessions)').all() as Array<{ name: string }>;

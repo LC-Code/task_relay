@@ -28,6 +28,8 @@ export function ProjectsPage({ onProjectsChanged }: ProjectsPageProps): ReactEle
   const [name, setName] = useState('');
   const [repoPath, setRepoPath] = useState('');
   const [baseBranch, setBaseBranch] = useState('');
+  const [mergeBranch, setMergeBranch] = useState('');
+  const [testCommand, setTestCommand] = useState('');
   const [color, setColor] = useState('');
   const [description, setDescription] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
@@ -52,6 +54,8 @@ export function ProjectsPage({ onProjectsChanged }: ProjectsPageProps): ReactEle
     setName('');
     setRepoPath('');
     setBaseBranch('');
+    setMergeBranch('');
+    setTestCommand('');
     setColor('');
     setDescription('');
     setFormError(null);
@@ -63,6 +67,8 @@ export function ProjectsPage({ onProjectsChanged }: ProjectsPageProps): ReactEle
     setName(p.name);
     setRepoPath(p.repo_path);
     setBaseBranch(p.base_branch);
+    setMergeBranch(p.merge_branch ?? '');
+    setTestCommand(p.test_command ?? '');
     setColor(p.color);
     setDescription(p.description ?? '');
     setFormError(null);
@@ -82,6 +88,8 @@ export function ProjectsPage({ onProjectsChanged }: ProjectsPageProps): ReactEle
           name: name.trim(),
           repo_path: repoPath.trim(),
           base_branch: baseBranch.trim(),
+          merge_branch: mergeBranch.trim() || null,
+          test_command: testCommand.trim() || null,
           color: color.trim() || null,
           description: description.trim() || null,
         });
@@ -90,6 +98,8 @@ export function ProjectsPage({ onProjectsChanged }: ProjectsPageProps): ReactEle
           name: name.trim(),
           repo_path: repoPath.trim(),
           base_branch: baseBranch.trim(),
+          merge_branch: mergeBranch.trim() || undefined,
+          test_command: testCommand.trim() || undefined,
           color: color.trim() || undefined,
           description: description.trim() || undefined,
         });
@@ -134,7 +144,8 @@ export function ProjectsPage({ onProjectsChanged }: ProjectsPageProps): ReactEle
       <div className="page-body">
       {/* 页面级模块说明（T-40） */}
       <p className="page-desc" data-testid="projects-page-desc">
-        项目 = 目标机上的一个代码仓库 + 基线分支。任务都在所属项目的仓库目录内执行；看板分类板与侧栏项目过滤也按项目组织。
+        项目 = 目标机上的一个代码仓库 + 基线分支。任务都在所属项目的仓库目录内执行；单 Agent
+        多任务并行时各任务独立 worktree 隔离、自动合并推送到合入分支（缺省 = 基线分支）。看板分类板与侧栏项目过滤也按项目组织。
       </p>
 
       {error ? (
@@ -154,7 +165,13 @@ export function ProjectsPage({ onProjectsChanged }: ProjectsPageProps): ReactEle
             <span className="field-hint">目标机上仓库的绝对路径，即任务执行根目录（Agent 安装的默认工作目录）</span>
             <label htmlFor="pr-branch">基线分支</label>
             <input id="pr-branch" data-testid="project-base-branch" value={baseBranch} onChange={(e) => setBaseBranch(e.target.value)} maxLength={200} />
-            <span className="field-hint">Agent 执行前检出的基准分支，执行后变更提交推送到该分支</span>
+            <span className="field-hint">Agent 执行前检出的基准分支；合入分支缺省值（不配合入分支 = 变更合回该分支）</span>
+            <label htmlFor="pr-merge-branch">合入分支（可选）</label>
+            <input id="pr-merge-branch" data-testid="project-merge-branch" value={mergeBranch} onChange={(e) => setMergeBranch(e.target.value)} maxLength={200} placeholder="缺省 = 基线分支" />
+            <span className="field-hint">单 Agent 多任务并行的工作主干：并行任务各自独立 worktree（切点 = origin/合入分支最新），执行完经合并队列串行合入并推送该分支</span>
+            <label htmlFor="pr-test-command">测试命令（可选）</label>
+            <input id="pr-test-command" data-testid="project-test-command" value={testCommand} onChange={(e) => setTestCommand(e.target.value)} maxLength={2000} placeholder="如 npm run test" />
+            <span className="field-hint">合并前测试门：在任务 worktree 内执行，未通过由原执行会话自动调整（至多 2 次），仍未通过转人工兜底</span>
             <label htmlFor="pr-color">颜色（可选）</label>
             <input id="pr-color" data-testid="project-color" value={color} onChange={(e) => setColor(e.target.value)} maxLength={20} placeholder="#64748B" />
             <span className="field-hint">十六进制色号（如 #22C55E）：看板分类板顶边与侧栏圆点用色，留空默认灰色</span>

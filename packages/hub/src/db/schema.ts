@@ -18,6 +18,12 @@ CREATE TABLE IF NOT EXISTS projects (
   name TEXT NOT NULL,
   repo_path TEXT NOT NULL,
   base_branch TEXT NOT NULL,
+  -- T-114 单 Agent 多任务并行（worktree 隔离）：merge_branch=合入分支（缺省 NULL → 有效值取
+  -- base_branch，即合回主分支=现状语义）；worktree 切点=origin/<有效值>（切点=落点单主干），
+  -- Agent 合并队列 ff 推送落点同此。test_command=项目级测试门命令（合并前 worktree 内执行，
+  -- 红 → 原 Agent 会话内自动调整 ≤K 次）。存量库经 PRAGMA 列迁移补列（db/index.ts）
+  merge_branch TEXT,
+  test_command TEXT,
   color TEXT NOT NULL DEFAULT '#64748B',
   description TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))

@@ -75,6 +75,11 @@ cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web
 - 执行结果列全在 tasks 表（result_summary/error/cost_usd/num_turns/model_usage_json/diff_snapshot/
   commits_json/session_id/started_at/finished_at）；Hub 级执行记录 = 按项目聚合这些列（不另建表）。
 - 迁移方式：`openDatabase` 每次启动全量幂等 DDL（IF NOT EXISTS）+ PRAGMA 列迁移（agents/tasks 表）。
+- **projects.merge_branch / test_command + 单 Agent 多任务并行（T-114）**：合入分支（NULL → 有效值 =
+  base_branch）+ 测试门命令；配置经 `GET /api/agent/project-config` 由 Agent 锁占用时拉取（assign 帧
+  契约冻结，tp 审计钉死键集）；锁占用从 `origin/<merge_branch>` 切 worktree（切点=落点）并行执行，执行完
+  Agent 合并队列串行 rebase → 原会话解冲突 → 测试门 → ff 推送（任务 running 至 push 成功才终态），
+  耗尽保留 worktree 落人工；见 `packages/agent/src/{worktree,merge-queue}.ts`。
 - **机制细节一律查 docs，本文件不重复**：需求沟通聊天全体系（会话中心/三态/接续复活/草稿态/搜索/
   进度卡/指令注入/独立线程只读约束/图片与 svg 定稿转存）→ `docs/client-connection.md` §1.8；
   执行中实时 diff → §1.10；超时双轨与活性可视化 → §1.11；升级通道与取消回滚 →

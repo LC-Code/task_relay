@@ -195,10 +195,18 @@ export class ApiClient {
     return res.token;
   }
 
-  /** 编辑项目（name/repo_path/base_branch/color/description 白名单字段） */
+  /** 编辑项目（name/repo_path/base_branch/merge_branch/test_command/color/description 白名单字段） */
   async updateProject(
     id: number,
-    patch: { name?: string; repo_path?: string; base_branch?: string; color?: string | null; description?: string | null },
+    patch: {
+      name?: string;
+      repo_path?: string;
+      base_branch?: string;
+      merge_branch?: string | null;
+      test_command?: string | null;
+      color?: string | null;
+      description?: string | null;
+    },
   ): Promise<Project> {
     const res = await this.request<{ project: Project }>('PATCH', `/api/projects/${id}`, patch);
     return res.project;

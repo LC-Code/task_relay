@@ -7,16 +7,20 @@ import { ApiClient } from '../../src/api/client';
 import { SocketProvider } from '../../src/ws/context';
 import { fakeApi } from '../helpers/fakeApi';
 import { project } from '../helpers/fixtures';
+import type { Project } from '../../src/api/types';
 
-function renderProjects(props: Partial<Parameters<typeof ProjectsPage>[0]> = {}): { calls: ReturnType<typeof fakeApi>['calls'] } {
+function renderProjects(
+  props: Partial<Parameters<typeof ProjectsPage>[0]> = {},
+  initialProjects?: Project[],
+): { calls: ReturnType<typeof fakeApi>['calls'] } {
   let createdNow = false;
   const { calls } = fakeApi((call) => {
     if (call.method === 'GET' && call.path === '/api/projects') {
       return {
         body: {
-          projects: createdNow
-            ? [project({ id: 1 }), project({ id: 2, name: 'proj-b' })]
-            : [project({ id: 1 })],
+          projects:
+            initialProjects ??
+            (createdNow ? [project({ id: 1 }), project({ id: 2, name: 'proj-b' })] : [project({ id: 1 })]),
         },
       };
     }
@@ -122,6 +126,46 @@ describe('ProjectsPage', () => {
     await waitFor(() => {
       const patch = calls.find((c) => c.method === 'PATCH' && c.path === '/api/projects/1');
       expect(patch?.body).toMatchObject({ name: 'renamed' });
+    });
+  });
+
+  it('合入分支/测试命令（T-114）：创建随 POST 下发；留空不发送', async () => {
+    const user = userEvent.setup();
+    const { calls } = renderProjects();
+    await screen.findByTestId('project-row-1');
+    await user.click(screen.getByTestId('project-create-open'));
+    await user.type(screen.getByTestId('project-name'), 'proj-c');
+    await user.type(screen.getByTestId('project-repo-path'), '/srv/repos/c');
+    await user.type(screen.getByTestId('project-base-branch'), 'main');
+    await user.type(screen.getByTestId('project-merge-branch'), 'release');
+    await user.type(screen.getByTestId('project-test-command'), 'npm run test');
+    await user.click(screen.getByTestId('project-create-submit'));
+    await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.path === '/api/projects')).toBe(true));
+    expect(calls.find((c) => c.method === 'POST')?.body).toMatchObject({
+      name: 'proj-c',
+      merge_branch: 'release',
+      test_command: 'npm run test',
+    });
+  });
+
+  it('编辑预填合入分支/测试命令 → PATCH 提交；留空字段 → null 清除', async () => {
+    const user = userEvent.setup();
+    const { calls } = renderProjects(
+      {},
+      [project({ id: 1, merge_branch: 'release', test_command: 'npm t' })],
+    );
+    await screen.findByTestId('project-row-1');
+    await user.click(screen.getByTestId('project-edit-1'));
+    const modal = await screen.findByTestId('project-form-modal');
+    expect(within(modal).getByTestId('project-merge-branch')).toHaveValue('release');
+    expect(within(modal).getByTestId('project-test-command')).toHaveValue('npm t');
+    await user.clear(within(modal).getByTestId('project-merge-branch'));
+    await user.type(within(modal).getByTestId('project-merge-branch'), 'hotfix');
+    await user.clear(within(modal).getByTestId('project-test-command')); // 留空 → null 清除语义
+    await user.click(within(modal).getByTestId('project-create-submit'));
+    await waitFor(() => {
+      const patch = calls.find((c) => c.method === 'PATCH' && c.path === '/api/projects/1');
+      expect(patch?.body).toMatchObject({ merge_branch: 'hotfix', test_command: null });
     });
   });
 

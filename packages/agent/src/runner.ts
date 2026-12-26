@@ -59,6 +59,14 @@ export interface RunnerDeps {
   /** 实时 diff 快照间隔（毫秒，测试缝；缺省 = shared LIVE_DIFF_MIN_INTERVAL_MS 节流下限） */
   liveDiffIntervalMs?: number;
   commitAndPush?: (workdir: string, message: string) => Promise<{ ok: boolean; reason?: string; sha?: string }>;
+  /**
+   * 执行后集成（T-114 worktree 模式）：存在 → 执行成功（result success）后、complete 帧前调用——
+   * 合并队列串行（集成提交→rebase 最新基座→冲突原会话解决→测试门→ff 推送合入分支）；
+   * 推送成功才落 complete（任务保持 running 至 push 成功，不加状态机新态），不 ok → fail 帧定态。
+   * 缺省（原地执行模式）回退 legacy commitAndPush 直推行为。worktree 模式忽略 auto_commit_push
+   * 旗标（隔离机制要求变更必须经合并队列落地，否则 worktree 删除即丢失）。
+   */
+  postRunIntegration?: (ctx: PostRunIntegrationContext) => Promise<PostRunIntegrationResult>;
   /** FILE 标记产物上传（PRD F5）；缺省不上传（测试替身注入） */
   uploadArtifact?: (input: { taskId: string; workdir: string; filePath: string; kind: string }) => Promise<{ ok: boolean; code?: string }>;
   /** 活性熔断阈值（秒，T-102 双轨超时；agent config idle_timeout_s）：距最近一条 SDK 消息
@@ -72,6 +80,29 @@ export interface RunnerDeps {
 
 export interface RunnerConn {
   send: (frame: SentFrame) => void;
+}
+
+/**
+ * 执行后集成结果（T-114 worktree 模式合并队列回执）。ok=false → runner 落 fail 帧
+ * （reason 统一 internal_error——FAIL_REASONS 第三方审计钉死不新增枚举；子类与人工兜底
+ * 完整上下文经 detail 携带 → tasks.error）。
+ */
+export interface PostRunIntegrationResult {
+  ok: boolean;
+  /** 落地提交 sha（ok=true 且有任务提交；无任务变更 → undefined，complete 帧不带 commits） */
+  sha?: string;
+  /** 失败子类（diagnostic 用；runner 不直接消费） */
+  reason?: string;
+  /** 失败 detail（人工兜底完整上下文，runner 原样入 fail 帧 detail） */
+  detail?: string;
+}
+
+/** 集成钩子上下文：sessionId=原任务 CLI 会话（合并队列冲突解决 run resume 用）；
+ *  resultExcerpt=结果摘要摘录（人工兜底上下文回填）；signal=取消信号（阶段边界检查） */
+export interface PostRunIntegrationContext {
+  sessionId: string | null;
+  resultExcerpt: string;
+  signal?: AbortSignal;
 }
 
 /**
@@ -349,7 +380,37 @@ export async function runTask(conn: RunnerConn, assign: AssignFrame, deps: Runne
           await deps.followups(assign.task_id, outcome.splits); // 顺序保证：followups 先于 complete
         }
         let commits = changes?.commits ?? [];
-        if (commits.length === 0 && deps.commitAndPush && assign.auto_commit_push !== false) {
+        if (deps.postRunIntegration) {
+          /* ---------- T-114 worktree 模式集成阶段：合并队列串行（提交→rebase→解冲突→测试门→ff 推送） ----------
+           * 墙钟/活性熔断让位集成（队列自带内部超时与取消信号联动）；集成期间被取消 →
+           * cancelled_ack 已收口终态，此处不再落帧（集成结果弃用，worktree 由调用方保留供查验）；
+           * 推送成功才落 complete（任务 running 至 push 成功），不 ok → fail 定态（人工兜底上下文入 detail） */
+          if (timer) {
+            clearTimeout(timer);
+            timer = null;
+          }
+          if (idleTimer) {
+            clearInterval(idleTimer);
+            idleTimer = null;
+          }
+          const integ = await deps.postRunIntegration({
+            sessionId,
+            resultExcerpt: lastAssistantText.slice(0, 800),
+            signal: controller.signal,
+          });
+          if (controller.signal.aborted) return;
+          if (!integ.ok) {
+            settled = true;
+            conn.send({
+              type: 'fail',
+              task_id: assign.task_id,
+              reason: 'internal_error',
+              detail: integ.detail ?? `合并集成失败：${integ.reason ?? 'unknown'}`,
+            });
+            return;
+          }
+          if (integ.sha) commits = [{ sha: integ.sha, message: `taskrelay: ${assign.task_id}` }];
+        } else if (commits.length === 0 && deps.commitAndPush && assign.auto_commit_push !== false) {
           const pushRes = await deps.commitAndPush(assign.workdir, `taskrelay: ${assign.task_id}`);
           if (pushRes.ok && pushRes.sha) {
             commits = [{ sha: pushRes.sha, message: `taskrelay: ${assign.task_id}` }];

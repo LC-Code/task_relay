@@ -124,3 +124,39 @@ describe('ActiveStateStore', () => {
     expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 });
+describe('ActiveTaskIntegration 持久化（T-114 worktree 集成上下文跨重启）', () => {
+  it('integration 往返一致：daemon 重启后 waiting_confirm 任务 answer 接续仍可合并', () => {
+    const store = new ActiveStateStore(file);
+    const states = new Map<string, ActiveTaskState>([
+      [
+        'T-1',
+        {
+          session_id: 'sess-1',
+          workdir: '/home/u/.taskrelay/worktrees/T-1',
+          baseline: 'abc123',
+          baseline_commit: 'def456',
+          integration: { main_repo: '/home/u/proj', branch: 'taskrelay/T-1', merge_branch: 'main', test_command: 'npm t' },
+        },
+      ],
+    ]);
+    store.save(states);
+    const loaded = new ActiveStateStore(file).load();
+    expect(loaded.states.get('T-1')?.integration).toEqual(states.get('T-1')!.integration);
+  });
+
+  it('旧盘上文件无 integration 键 / 结构非法 → 接续上下文照常恢复，集成按缺省（无）处理', () => {
+    writeFileSync(
+      file,
+      JSON.stringify({
+        'T-2': { session_id: 's', workdir: '/w', baseline: null, integration: { main_repo: 42 } }, // 非法结构
+        'T-3': { session_id: 's', workdir: '/w', baseline: null }, // 旧格式无键
+      }),
+      'utf8',
+    );
+    const loaded = new ActiveStateStore(file).load();
+    expect(loaded.error).toBeUndefined();
+    expect(loaded.states.has('T-2')).toBe(true);
+    expect(loaded.states.get('T-2')!.integration).toBeUndefined(); // 坏字段不丢整个接续上下文
+    expect(loaded.states.get('T-3')!.integration).toBeUndefined();
+  });
+});
