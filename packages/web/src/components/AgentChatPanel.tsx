@@ -13,13 +13,15 @@ import { ImageLightbox, type LightboxImage } from './ImageLightbox';
 import { Markdown } from './Markdown';
 import { ToolActivityBar, type ToolActivityRow } from './ToolActivityBar';
 import { ApiClient, ApiError, getDefaultClient } from '../api/client';
+import { cacheKeys } from '../cache/keys';
+import { queryCacheGet, queryCacheSet } from '../cache/queryCache';
 import { CHAT_INJECT_STATE_LABELS, CHAT_INJECT_VERDICT_LABELS, CHAT_MILESTONE_LABELS, chatErrorText } from '../constants';
 import { useWsStore } from '../ws/context';
 import { detectChatSummarySettlement, type ChatSummarySettled } from './chatSummary';
 import { useCopyFeedback } from '../clipboard';
 import { useChatImages } from '../hooks/useChatImages';
 import { usePendingImagesLightbox } from '../hooks/usePendingImagesLightbox';
-import type { ChatMessage, ChatSession } from '../api/types';
+import type { ChatMessage, ChatSession, ChatSessionResponse } from '../api/types';
 
 export type { ChatSummarySettled } from './chatSummary';
 
@@ -138,7 +140,13 @@ export function AgentChatPanel({
   onRegenerateSummary,
 }: AgentChatPanelProps): ReactElement {
   const api = client ?? getDefaultClient();
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  // T-117 查询缓存：消息流按会话 id 为键种子化——切换会话面板以 key=session.id 重挂载，
+  // 初始化器命中缓存 → 旧消息立即上屏（无白屏），轮询 tick 静默重取就地更新
+  const [messages, setMessages] = useState<ChatMessage[]>(() => {
+    const id = session?.id ?? null;
+    if (id === null) return [];
+    return queryCacheGet<ChatSessionResponse>(cacheKeys.chatSession(id))?.messages ?? [];
+  });
   // 会话状态以轮询回写为准（他端建任务关会话等场景面板即时反映只读态；创建时快照仅初值）
   const [sess, setSess] = useState<ChatSession | null>(session);
   const [input, setInput] = useState('');
@@ -229,6 +237,9 @@ export function AgentChatPanel({
       try {
         const res = await api.getChatSession(sessionId);
         if (!alive) return;
+        // T-117：成功响应写查询缓存（切换会话/重进面板的种子化数据源；chat.event 帧
+        // 本地合并后的 REST 校准也经此收敛，缓存始终贴近服务端最新态）
+        queryCacheSet(cacheKeys.chatSession(sessionId), res);
         setMessages(res.messages);
         setSess(res.session);
         setPollError(null);

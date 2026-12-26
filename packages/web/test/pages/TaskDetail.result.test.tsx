@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { TaskDetailPage } from '../../src/pages/TaskDetailPage';
 import { AuthProvider } from '../../src/state/auth';
 import { ApiClient } from '../../src/api/client';
+import { queryCacheClear } from '../../src/cache/queryCache';
 import { SocketProvider } from '../../src/ws/context';
 import { fakeApi, routeTable } from '../helpers/fakeApi';
 import { message, task } from '../helpers/fixtures';
@@ -110,6 +111,9 @@ describe('TaskDetailPage 全对话化（首条任务消息 / 收尾完成总结�
     expect(collapsed.tagName).toBe('DETAILS');
     expect(collapsed).toHaveTextContent('结果摘要');
     first.unmount();
+    // T-117：查询缓存跨渲染存活（SWR——同 publicId 二次渲染先呈现旧数据）；
+    // 本用例两个场景需相互独立，第二渲染前清空缓存（模拟全新会话首访）
+    queryCacheClear();
 
     const second = renderDetail({ result_summary: '简短结果' });
     const plain = await within(second.baseElement).findByTestId('result-summary');

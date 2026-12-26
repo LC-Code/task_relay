@@ -4,8 +4,11 @@ import { BackButton } from '../components/mobile/BackButton';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { Modal } from '../components/Modal';
 import { ApiError } from '../api/client';
+import { cacheKeys } from '../cache/keys';
 import { formatDateTime } from '../format';
 import { useAuth } from '../state/auth';
+import { useCachedState } from '../hooks/useCachedState';
+import { Skeleton } from '../components/Skeleton';
 import type { AuditLog } from '../api/types';
 
 type AdminUser = { id: number; email: string; name: string; role: 'admin' | 'user'; status: 'pending' | 'active' | 'disabled' };
@@ -25,9 +28,12 @@ const STATUS_LABELS: Record<AdminUser['status'], string> = {
 export function AdminPage(): ReactElement {
   const { client } = useAuth();
   const isMobile = useIsMobile();
-  const [users, setUsers] = useState<AdminUser[] | null>(null);
+  // T-117 查询缓存：二次进入命中即渲染旧列表，重取后台静默更新；首访骨架屏。
+  // 失败不再清空既有数据（SWR：旧数据驻留 + 错误码记录；首访失败 users/logs 仍为 null → 错误提示）
+  const [users, setUsers] = useCachedState<AdminUser[] | null>(cacheKeys.adminUsers, null);
   const [usersError, setUsersError] = useState<string | null>(null);
-  const [logs, setLogs] = useState<AuditLog[]>([]);
+  const [logsRaw, setLogs] = useCachedState<AuditLog[] | null>(cacheKeys.adminLogs, null);
+  const logs = logsRaw ?? [];
   const [logsError, setLogsError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [resetTarget, setResetTarget] = useState<AdminUser | null>(null);
@@ -41,7 +47,6 @@ export function AdminPage(): ReactElement {
         setUsersError(null);
       })
       .catch((err: unknown) => {
-        setUsers(null);
         setUsersError(err instanceof ApiError ? err.code : 'load_failed');
       });
   }, [client]);
@@ -54,7 +59,6 @@ export function AdminPage(): ReactElement {
         setLogsError(null);
       })
       .catch((err: unknown) => {
-        setLogs([]);
         setLogsError(err instanceof ApiError ? err.code : 'load_failed');
       });
   }, [client]);
@@ -119,7 +123,8 @@ export function AdminPage(): ReactElement {
             用户列表接口不可用（后端未提供 GET /api/users），暂时无法在此审批（错误码：{usersError}）。
           </p>
         ) : users === null ? (
-          <p className="hint">加载用户…</p>
+          /* 首次进入无缓存：骨架屏占位（T-117） */
+          <Skeleton testId="admin-users-skeleton" rows={4} />
         ) : (
           <table className="users-list" data-testid="users-list">
             <thead>
@@ -172,8 +177,12 @@ export function AdminPage(): ReactElement {
       <section className="admin-audit" aria-label="审计日志">
         <h2>审计日志</h2>
         <p className="field-hint">记录谁在何时对什么目标做了什么操作（含来源 IP），用于安全审计与问题追溯；展示最近 200 条。</p>
-        {logsError !== null ? (
+        {/* T-117 SWR：有数据（含缓存种子）恒渲染表格——后台重取失败不打断旧数据展示；
+            首访无缓存失败 → 错误提示；首访无缓存加载中 → 骨架屏 */}
+        {logsError !== null && logsRaw === null ? (
           <p className="form-error">审计日志加载失败：{logsError}</p>
+        ) : logsRaw === null ? (
+          <Skeleton testId="admin-logs-skeleton" rows={4} />
         ) : logs.length === 0 ? (
           <p className="empty">暂无日志</p>
         ) : (

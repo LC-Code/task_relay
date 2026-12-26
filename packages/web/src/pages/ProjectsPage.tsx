@@ -4,8 +4,11 @@ import { EntityAvatar } from '../components/EntityAvatar';
 import { BackButton } from '../components/mobile/BackButton';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { ApiError } from '../api/client';
+import { cacheKeys } from '../cache/keys';
 import { useAuth } from '../state/auth';
+import { useCachedState } from '../hooks/useCachedState';
 import { Modal } from '../components/Modal';
+import { Skeleton } from '../components/Skeleton';
 import type { Project } from '../api/types';
 
 const DELETE_IN_USE = 'project_in_use';
@@ -21,7 +24,9 @@ export interface ProjectsPageProps {
 export function ProjectsPage({ onProjectsChanged }: ProjectsPageProps): ReactElement {
   const { client } = useAuth();
   const isMobile = useIsMobile();
-  const [projects, setProjects] = useState<Project[]>([]);
+  // T-117 查询缓存（共享键）：二次进入命中即渲染旧列表，load() 后台静默重取；首访骨架屏
+  const [projectsRaw, setProjects] = useCachedState<Project[] | null>(cacheKeys.projects, null);
+  const projects = projectsRaw ?? [];
   const [error, setError] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Project | null>(null);
@@ -197,44 +202,47 @@ export function ProjectsPage({ onProjectsChanged }: ProjectsPageProps): ReactEle
         </Modal>
       ) : null}
 
-      <table className="projects-list">
-        <thead>
-          <tr>
-            <th>名称</th>
-            <th>仓库路径</th>
-            <th>基线分支</th>
-            <th>描述</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          {projects.map((p) => (
-            <tr key={p.id} data-testid={`project-row-${p.id}`}>
-              <td data-label="名称">
-                <span className="entity-cell">
-                  <EntityAvatar name={p.name} color={p.color} testId={`project-avatar-${p.id}`} />
-                  {p.name}
-                </span>
-              </td>
-              <td data-label="仓库路径">
-                <code>{p.repo_path}</code>
-              </td>
-              <td data-label="基线分支">{p.base_branch}</td>
-              <td data-label="描述">{p.description ?? ''}</td>
-              <td>
-                <button type="button" data-testid={`project-edit-${p.id}`} onClick={() => openEdit(p)}>
-                  <Icon name="square-pen" />
-                  编辑
-                </button>{' '}
-                <button type="button" data-testid={`project-delete-${p.id}`} onClick={() => setDeleteTarget(p)}>
-                  <Icon name="trash-2" />
-                  删除
-                </button>
-              </td>
+      {/* T-117 首次进入无缓存：骨架屏占位（二次进入缓存命中直接渲染表格） */}
+      {projectsRaw === null ? <Skeleton testId="projects-skeleton" rows={5} /> : (
+        <table className="projects-list">
+          <thead>
+            <tr>
+              <th>名称</th>
+              <th>仓库路径</th>
+              <th>基线分支</th>
+              <th>描述</th>
+              <th />
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {projects.map((p) => (
+              <tr key={p.id} data-testid={`project-row-${p.id}`}>
+                <td data-label="名称">
+                  <span className="entity-cell">
+                    <EntityAvatar name={p.name} color={p.color} testId={`project-avatar-${p.id}`} />
+                    {p.name}
+                  </span>
+                </td>
+                <td data-label="仓库路径">
+                  <code>{p.repo_path}</code>
+                </td>
+                <td data-label="基线分支">{p.base_branch}</td>
+                <td data-label="描述">{p.description ?? ''}</td>
+                <td>
+                  <button type="button" data-testid={`project-edit-${p.id}`} onClick={() => openEdit(p)}>
+                    <Icon name="square-pen" />
+                    编辑
+                  </button>{' '}
+                  <button type="button" data-testid={`project-delete-${p.id}`} onClick={() => setDeleteTarget(p)}>
+                    <Icon name="trash-2" />
+                    删除
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
 
       {deleteTarget ? (
         <Modal testId="project-delete-confirm" title={`删除项目「${deleteTarget.name}」`} onClose={() => setDeleteTarget(null)}>

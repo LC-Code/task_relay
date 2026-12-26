@@ -4,12 +4,15 @@ import { EntityAvatar } from '../components/EntityAvatar';
 import { BackButton } from '../components/mobile/BackButton';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { ApiError } from '../api/client';
+import { cacheKeys } from '../cache/keys';
 import { formatDateTime } from '../format';
 import { useAuth } from '../state/auth';
+import { useCachedState } from '../hooks/useCachedState';
 import { useWsStore } from '../ws/context';
 import type { UserPushFrame } from '../api/types';
 import { Modal } from '../components/Modal';
 import { Select } from '../components/Select';
+import { Skeleton } from '../components/Skeleton';
 import { TokenReveal } from '../components/TokenReveal';
 import { AgentConnectModal } from '../components/AgentConnectModal';
 import { AgentEditModal } from '../components/AgentEditModal';
@@ -114,8 +117,11 @@ const WIN_GUIDE_COMMAND = [
 export function AgentsPage(): ReactElement {
   const { client } = useAuth();
   const isMobile = useIsMobile();
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [agents, setAgents] = useState<Agent[]>([]);
+  // T-117 查询缓存（共享键）：二次进入命中即渲染旧列表，load() 后台静默重取；首访骨架屏
+  const [projectsRaw, setProjects] = useCachedState<Project[] | null>(cacheKeys.projects, null);
+  const projects = projectsRaw ?? [];
+  const [agentsRaw, setAgents] = useCachedState<Agent[] | null>(cacheKeys.agents, null);
+  const agents = agentsRaw ?? [];
   const [error, setError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState('');
@@ -162,9 +168,9 @@ export function AgentsPage(): ReactElement {
       const f = frame as UserPushFrame;
       if (f.type !== 'agent.status') return;
       setAgents((prev) =>
-        prev.map((a) =>
+        prev?.map((a) =>
           String(a.id) === String(f.agent_id) ? { ...a, status: f.status, last_seen_at: f.last_seen_at ?? a.last_seen_at } : a,
-        ),
+        ) ?? prev,
       );
       if (f.status === 'online') load();
     });
@@ -336,93 +342,96 @@ export function AgentsPage(): ReactElement {
         </Modal>
       ) : null}
 
-      <table className="agents-list" data-testid="agents-list">
-        <thead>
-          <tr>
-            <th>名称</th>
-            <th>Key 掩码</th>
-            <th>状态</th>
-            <th>版本</th>
-            <th>最近在线</th>
-            <th>完成数</th>
-            <th>项目</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          {agents.map((a) => (
-            <tr key={a.id} data-testid={`agent-row-${a.id}`}>
-              <td data-label="名称">
-                <span className="entity-cell">
-                  <EntityAvatar name={a.name} testId={`agent-avatar-${a.id}`} />
-                  {a.name}
-                </span>
-              </td>
-              <td data-label="Key 掩码">
-                <code>{a.key_mask}</code>{' '}
-                <button type="button" data-testid={`agent-reset-${a.id}`} onClick={() => setResetTarget(a)}>
-                  <Icon name="key-round" />
-                  重置
-                </button>
-              </td>
-              <td data-label="状态">{a.status === 'online' ? '在线' : '离线'}</td>
-              <td data-label="版本">
-                <code data-testid={`agent-version-${a.id}`}>{a.version ?? '—'}</code> <UpgradeBadge agent={a} />
-              </td>
-              <td data-label="最近在线">{formatDateTime(a.last_seen_at)}</td>
-              <td data-label="完成数">{a.done_count}</td>
-              <td data-label="项目">{projects.find((p) => p.id === a.project_id)?.name ?? `project#${a.project_id}`}</td>
-              <td>
-                <button type="button" data-testid={`agent-edit-${a.id}`} onClick={() => setEditTarget(a)}>
-                  <Icon name="square-pen" />
-                  编辑
-                </button>{' '}
-                <button type="button" data-testid={`agent-connect-${a.id}`} onClick={() => setConnectTarget(a)}>
-                  <Icon name="plug" />
-                  接入
-                </button>{' '}
-                {a.upgrade_status === 'behind' ? (
-                  <>
-                    <button type="button" data-testid={`agent-upgrade-${a.id}`} onClick={() => setUpgradeTarget(a)}>
-                      <Icon name="circle-arrow-up" />
-                      升级
-                    </button>{' '}
-                  </>
-                ) : null}
-                {a.upgrade_status === 'behind' && typeof a.upgrade_state === 'string' && UPGRADE_INFLIGHT.has(a.upgrade_state) ? (
-                  /* §8 强制升级：drain 等待过久时人工决断（确认框列出受影响在跑任务；取消+回滚闭环） */
-                  <button
-                    type="button"
-                    data-testid={`agent-force-upgrade-${a.id}`}
-                    title="中断在跑工作强制升级（任务取消并回滚更改）"
-                    onClick={() => setForceTarget(a)}
-                  >
-                    <Icon name="circle-arrow-up" />
-                    强制升级
+      {/* T-117 首次进入无缓存：骨架屏占位（二次进入缓存命中直接渲染表格） */}
+      {agentsRaw === null ? <Skeleton testId="agents-skeleton" rows={5} /> : (
+        <table className="agents-list" data-testid="agents-list">
+          <thead>
+            <tr>
+              <th>名称</th>
+              <th>Key 掩码</th>
+              <th>状态</th>
+              <th>版本</th>
+              <th>最近在线</th>
+              <th>完成数</th>
+              <th>项目</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {agents.map((a) => (
+              <tr key={a.id} data-testid={`agent-row-${a.id}`}>
+                <td data-label="名称">
+                  <span className="entity-cell">
+                    <EntityAvatar name={a.name} testId={`agent-avatar-${a.id}`} />
+                    {a.name}
+                  </span>
+                </td>
+                <td data-label="Key 掩码">
+                  <code>{a.key_mask}</code>{' '}
+                  <button type="button" data-testid={`agent-reset-${a.id}`} onClick={() => setResetTarget(a)}>
+                    <Icon name="key-round" />
+                    重置
                   </button>
-                ) : null}
-                {a.caps?.includes('cache_clear') ? (
-                  <>
+                </td>
+                <td data-label="状态">{a.status === 'online' ? '在线' : '离线'}</td>
+                <td data-label="版本">
+                  <code data-testid={`agent-version-${a.id}`}>{a.version ?? '—'}</code> <UpgradeBadge agent={a} />
+                </td>
+                <td data-label="最近在线">{formatDateTime(a.last_seen_at)}</td>
+                <td data-label="完成数">{a.done_count}</td>
+                <td data-label="项目">{projects.find((p) => p.id === a.project_id)?.name ?? `project#${a.project_id}`}</td>
+                <td>
+                  <button type="button" data-testid={`agent-edit-${a.id}`} onClick={() => setEditTarget(a)}>
+                    <Icon name="square-pen" />
+                    编辑
+                  </button>{' '}
+                  <button type="button" data-testid={`agent-connect-${a.id}`} onClick={() => setConnectTarget(a)}>
+                    <Icon name="plug" />
+                    接入
+                  </button>{' '}
+                  {a.upgrade_status === 'behind' ? (
+                    <>
+                      <button type="button" data-testid={`agent-upgrade-${a.id}`} onClick={() => setUpgradeTarget(a)}>
+                        <Icon name="circle-arrow-up" />
+                        升级
+                      </button>{' '}
+                    </>
+                  ) : null}
+                  {a.upgrade_status === 'behind' && typeof a.upgrade_state === 'string' && UPGRADE_INFLIGHT.has(a.upgrade_state) ? (
+                    /* §8 强制升级：drain 等待过久时人工决断（确认框列出受影响在跑任务；取消+回滚闭环） */
                     <button
                       type="button"
-                      data-testid={`agent-clear-cache-${a.id}`}
-                      title="删除该机器上的附件缓存目录（平时按容量 LRU 自动逐出；清除后按需重新拉取）"
-                      onClick={() => void clearAgentCache(a)}
+                      data-testid={`agent-force-upgrade-${a.id}`}
+                      title="中断在跑工作强制升级（任务取消并回滚更改）"
+                      onClick={() => setForceTarget(a)}
                     >
-                      <Icon name="eraser" />
-                      清除缓存
-                    </button>{' '}
-                  </>
-                ) : null}
-                <button type="button" data-testid={`agent-delete-${a.id}`} onClick={() => setDeleteTarget(a)}>
-                  <Icon name="trash-2" />
-                  删除
-                </button>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+                      <Icon name="circle-arrow-up" />
+                      强制升级
+                    </button>
+                  ) : null}
+                  {a.caps?.includes('cache_clear') ? (
+                    <>
+                      <button
+                        type="button"
+                        data-testid={`agent-clear-cache-${a.id}`}
+                        title="删除该机器上的附件缓存目录（平时按容量 LRU 自动逐出；清除后按需重新拉取）"
+                        onClick={() => void clearAgentCache(a)}
+                      >
+                        <Icon name="eraser" />
+                        清除缓存
+                      </button>{' '}
+                    </>
+                  ) : null}
+                  <button type="button" data-testid={`agent-delete-${a.id}`} onClick={() => setDeleteTarget(a)}>
+                    <Icon name="trash-2" />
+                    删除
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
 
       <section className="agent-onboarding" data-testid="agent-onboarding" aria-label="Agent 接入指导">
         <h2>Agent 接入中继平台</h2>

@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
 import { Icon } from '../components/Icon';
+import { Skeleton } from '../components/Skeleton';
 import { NOTIFICATION_LABELS } from '../constants';
 import { formatDateTime, formatRelativeTime } from '../format';
 import { useIsMobile } from '../hooks/useIsMobile';
@@ -49,9 +50,9 @@ export function NotificationsPage({ center }: NotificationsPageProps): ReactElem
         </p>
       ) : null}
       {items === null ? (
-        <p className="hint" data-testid="notifications-loading">
-          加载中…
-        </p>
+        /* 首次加载骨架屏（T-117）。通知数据本体为 Shell 级常驻状态（useNotificationCenter
+           不随路由卸载），二次进入本就有数据直出——此处仅覆盖首访空窗 */
+        <Skeleton testId="notifications-loading" rows={4} />
       ) : items.length === 0 ? (
         <p className="empty" data-testid="notifications-empty">
           暂无通知

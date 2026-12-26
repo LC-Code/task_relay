@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ApiClient } from '../api/client';
+import { cacheKeys } from '../cache/keys';
+import { queryCacheGet, queryCacheSet } from '../cache/queryCache';
 import { parseJsonSafe } from '../format';
 import type { TaskEvent, UserPushFrame } from '../api/types';
 import type { UserSocketStore } from './socket';
@@ -32,16 +34,22 @@ function isEventFrame(frame: unknown): frame is Extract<UserPushFrame, { type: '
 /**
  * 任务实时进度流：REST 初始加载 + WS task.event 增量 + 断线重连 after_seq 补传。
  * maxSeq 单调递增；重复 seq（WS 帧与补传重叠）去重。
+ * T-117 查询缓存：事件流按 publicId 为键种子化——二次进入立即渲染旧流（游标从缓存
+ * max seq 衔接，后台 REST 全量重取按 seq 去重合并），避免详情已呈现而进度流空窗。
  */
 export function useTaskEvents(
   publicId: string | null,
   client: ApiClient,
   store: UserSocketStore | null,
 ): { events: NormalizedTaskEvent[]; loading: boolean; error: string | null } {
-  const [events, setEvents] = useState<NormalizedTaskEvent[]>([]);
-  const [loading, setLoading] = useState(true);
+  const cacheKey = publicId !== null ? cacheKeys.taskEvents(publicId) : null;
+  const [events, setEvents] = useState<NormalizedTaskEvent[]>(() =>
+    cacheKey !== null ? (queryCacheGet<NormalizedTaskEvent[]>(cacheKey) ?? []) : [],
+  );
+  // 缓存命中 = 已有数据可呈现 → 不进 loading（骨架/占位留给首次无缓存）
+  const [loading, setLoading] = useState(() => cacheKey === null || queryCacheGet<NormalizedTaskEvent[]>(cacheKey) === undefined);
   const [error, setError] = useState<string | null>(null);
-  const maxSeqRef = useRef(-1);
+  const maxSeqRef = useRef(events.length > 0 ? events[events.length - 1].seq : -1);
 
   const appendRows = useCallback((rows: TaskEvent[]): void => {
     const fresh = rows
@@ -57,17 +65,19 @@ export function useTaskEvents(
     });
   }, []);
 
-  // 初始加载（publicId 变化时重置游标）
+  // 初始加载（publicId 变化时重置游标；T-117：以新键缓存种子化而非清空——
+  // 命中即旧流立即在屏，未命中才回空 + loading）
   useEffect(() => {
     if (!publicId) {
       setLoading(false);
       return;
     }
     let cancelled = false;
-    maxSeqRef.current = -1;
-    setEvents([]);
+    const cached = queryCacheGet<NormalizedTaskEvent[]>(cacheKeys.taskEvents(publicId));
+    maxSeqRef.current = cached !== undefined && cached.length > 0 ? cached[cached.length - 1].seq : -1;
+    setEvents(cached ?? []);
     setError(null);
-    setLoading(true);
+    setLoading(cached === undefined);
     client
       .listEvents(publicId)
       .then((rows) => {
@@ -84,6 +94,11 @@ export function useTaskEvents(
       cancelled = true;
     };
   }, [publicId, client, appendRows]);
+
+  // 写回缓存（T-117）：初始全量 / WS 增量 / 重连补传三路变更统一落缓存，下次进入种子化生效
+  useEffect(() => {
+    if (cacheKey !== null && events.length > 0) queryCacheSet(cacheKey, events);
+  }, [cacheKey, events]);
 
   // WS 增量帧
   useEffect(() => {

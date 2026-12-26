@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react';
 import type { Project, StatsOverview, StatsRange, StatsScope } from '../api/types';
 import { ApiError } from '../api/client';
+import { cacheKeys } from '../cache/keys';
+import { queryCacheGet, queryCacheSet } from '../cache/queryCache';
 import { useAuth } from '../state/auth';
+import { useCachedState } from '../hooks/useCachedState';
+import { Skeleton } from '../components/Skeleton';
 import { Heatmap } from '../components/stats/Heatmap';
 import { DurationHistogram, FailureBars, PriorityBars, TimeDonut, TokenTable } from '../components/stats/Charts';
 import { formatCycleS, formatDayShort, formatShare, formatTokens } from '../components/stats/statsFormat';
@@ -26,14 +30,21 @@ export function StatsPage(): ReactElement {
   const [scope, setScope] = useState<StatsScope>('global');
   const [projectId, setProjectId] = useState<number | null>(null);
   const [projectQuery, setProjectQuery] = useState('');
-  const [projects, setProjects] = useState<Project[] | null>(null);
-  const [stats, setStats] = useState<StatsOverview | null>(null);
+  // T-117 查询缓存（共享键）：项目检索源命中即渲染，重进不空
+  const [projects, setProjects] = useCachedState<Project[] | null>(cacheKeys.projects, null);
+  // T-117 查询缓存：统计结果按 范围+口径+项目 组合键种子化——二次进入缺省筛选立即呈现
+  // 旧数据（后台静默重取就地更新）；筛选切换保持「旧帧驻留 + refreshing 降透明度」既有手感
+  // （不随键变化清空显示，故不用键控 hook，种子取挂载时缺省筛选组合）
+  const [stats, setStats] = useState<StatsOverview | null>(() =>
+    queryCacheGet(cacheKeys.stats('30d', isAdmin ? 'global' : 'mine', null)) ?? null,
+  );
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [lastRefresh, setLastRefresh] = useState<Date | null>(null);
 
-  // 项目检索源（顶栏下拉；加载失败静默降级为无过滤）
+  // 项目检索源（顶栏下拉；加载失败静默降级为无过滤——保持 null 不写缓存，
+  // 失败态不污染共享 'projects' 键）
   useEffect(() => {
     let cancelled = false;
     client
@@ -42,7 +53,7 @@ export function StatsPage(): ReactElement {
         if (!cancelled) setProjects(p);
       })
       .catch(() => {
-        if (!cancelled) setProjects([]);
+        /* 静默降级：下拉无过滤项，看板/侧栏同键数据不受影响 */
       });
     return () => {
       cancelled = true;
@@ -51,9 +62,12 @@ export function StatsPage(): ReactElement {
 
   const load = useCallback(() => {
     setRefreshing(true);
+    const effectiveScope: StatsScope = isAdmin ? scope : 'mine';
     client
-      .getStats({ range, scope: isAdmin ? scope : 'mine', projectId })
+      .getStats({ range, scope: effectiveScope, projectId })
       .then((s) => {
+        // T-117：成功响应写查询缓存（组合键 = 本次筛选），重进同筛选直接种子化
+        queryCacheSet(cacheKeys.stats(range, effectiveScope, projectId), s);
         setStats(s);
         setError(null);
         setLastRefresh(new Date());
@@ -178,9 +192,8 @@ export function StatsPage(): ReactElement {
           </p>
         ) : null}
         {loading && !stats ? (
-          <p className="hint" data-testid="stats-loading">
-            加载中…
-          </p>
+          /* 首次进入无缓存：骨架屏占位（T-117；缓存命中时 stats 非空不进此分支） */
+          <Skeleton testId="stats-loading" rows={6} />
         ) : null}
         {stats ? <StatsContent stats={stats} refreshing={refreshing} /> : null}
       </div>

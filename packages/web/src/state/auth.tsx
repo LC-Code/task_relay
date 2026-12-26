@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import { ApiClient, UNAUTHORIZED_EVENT, clearStoredToken, getStoredToken, setStoredToken } from '../api/client';
+import { queryCacheClear } from '../cache/queryCache';
 import type { AuthUser, RegisteredUser } from '../api/types';
 
 export type AuthStatus = 'loading' | 'authed' | 'anon';
@@ -56,9 +57,11 @@ export function AuthProvider({ children, client }: AuthProviderProps): ReactElem
 
   // 全局 401：任何已认证请求被拒 → 会话清空（App 据此跳登录）。
   // token 清除是双保险：client 401 路径已清，此处兜底手工派发/第三方触发。
+  // 查询缓存同步全量清空（T-117）：会话已失效，防旧账号数据在新会话闪现。
   useEffect(() => {
     const onUnauthorized = (): void => {
       clearStoredToken();
+      queryCacheClear();
       setUser(null);
       setStatus('anon');
     };
@@ -70,6 +73,9 @@ export function AuthProvider({ children, client }: AuthProviderProps): ReactElem
     async (email: string, password: string): Promise<void> => {
       const res = await api.login(email, password);
       setStoredToken(res.token);
+      // 登录即清空查询缓存（T-117）：登出路径已清，此处兜底「token 过期→重新登录」
+      // 等未经 logout 的换账号场景，杜绝跨账号数据残留
+      queryCacheClear();
       setUser(res.user);
       setStatus('authed');
     },
@@ -90,6 +96,8 @@ export function AuthProvider({ children, client }: AuthProviderProps): ReactElem
       /* 登出尽力而为：本地会话必须清除 */
     }
     clearStoredToken();
+    // 查询缓存全量清空（T-117）：登出即销毁，下一账号登录不残留前一账号数据
+    queryCacheClear();
     setUser(null);
     setStatus('anon');
   }, [api]);

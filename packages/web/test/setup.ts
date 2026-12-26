@@ -1,10 +1,14 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup } from '@testing-library/react';
 import { afterEach, vi } from 'vitest';
+import { queryCacheClear } from '../src/cache/queryCache';
 
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  // T-117 查询缓存是用例间隔离边界：模块级 Map 跨用例残留会让后一用例首渲染
+  // 命中前一用例数据（stale-while-revalidate 语义），每用例后全量清空
+  queryCacheClear();
   vi.unstubAllGlobals();
   vi.useRealTimers();
   window.location.hash = '';

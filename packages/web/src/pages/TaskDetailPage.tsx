@@ -7,10 +7,13 @@ import { PRIORITY_LABELS, STATUS_LABELS } from '../constants';
 import { formatDateTime, formatDuration, parseDbTimestamp } from '../format';
 import { goBack, navigate } from '../router';
 import { useAuth } from '../state/auth';
+import { cacheKeys } from '../cache/keys';
+import { useCachedState } from '../hooks/useCachedState';
 import { ArtifactsGallery, isInlineArtifact } from '../components/ArtifactsGallery';
 import { CancelTaskDialog, ROLLBACK_ELIGIBLE_STATUSES } from '../components/CancelTaskDialog';
 import { ChangesPanel } from '../components/ChangesPanel';
 import { EditTaskDialog } from '../components/EditTaskDialog';
+import { Skeleton } from '../components/Skeleton';
 import { TaskConversation } from '../components/TaskConversation';
 import { NewTaskDialog } from '../components/NewTaskDialog';
 import { StatusTimeline } from '../components/StatusTimeline';
@@ -75,9 +78,13 @@ export interface TaskDetailPageProps {
 export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement {
   const { client } = useAuth();
   const store = useWsStore();
-  const [detail, setDetail] = useState<TaskDetail | null>(null);
-  const [agents, setAgents] = useState<Agent[]>([]);
-  const [projects, setProjects] = useState<Project[]>([]);
+  // T-117 查询缓存：详情按 publicId 为键——二次进入/链内跳转命中即渲染旧数据；
+  // key 变化（T-1 → T-2）hook 渲染期同步重置为新键值，不再显式置 null 致空白
+  const [detail, setDetail] = useCachedState<TaskDetail | null>(cacheKeys.taskDetail(publicId), null);
+  const [agentsRaw, setAgents] = useCachedState<Agent[] | null>(cacheKeys.agents, null);
+  const agents = agentsRaw ?? [];
+  const [projectsRaw, setProjects] = useCachedState<Project[] | null>(cacheKeys.projects, null);
+  const projects = projectsRaw ?? [];
   const [error, setError] = useState<string | null>(null);
   const [followupOpen, setFollowupOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
@@ -98,7 +105,8 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
   }, [client, publicId]);
 
   useEffect(() => {
-    setDetail(null);
+    // 不再显式 setDetail(null)（T-117）：键控缓存 hook 在 publicId 变化时渲染期同步重置，
+    // 重进/跳转立即呈现缓存旧数据，load() 后台静默重取就地更新
     load();
   }, [load]);
 
@@ -226,7 +234,8 @@ export function TaskDetailPage({ publicId }: TaskDetailPageProps): ReactElement 
             {error}
           </p>
         ) : (
-          <p className="hint">加载中…</p>
+          /* 首次进入无缓存：骨架屏占位（T-117；缓存命中不会进此分支） */
+          <Skeleton testId="task-detail-skeleton" rows={6} />
         )}
       </div>
     );

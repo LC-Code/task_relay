@@ -3,13 +3,16 @@ import { Icon } from '../components/Icon';
 import { EntityAvatar } from '../components/EntityAvatar';
 import { laneOf } from '@taskrelay/shared';
 import { ApiError } from '../api/client';
+import { cacheKeys } from '../cache/keys';
 import { LANE_DESC, LANE_LABELS, LANE_ORDER } from '../constants';
 import { navigate } from '../router';
 import { useAuth } from '../state/auth';
+import { useCachedState } from '../hooks/useCachedState';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { CancelTaskDialog } from '../components/CancelTaskDialog';
 import { EditTaskDialog } from '../components/EditTaskDialog';
 import { NewTaskDialog } from '../components/NewTaskDialog';
+import { Skeleton } from '../components/Skeleton';
 import { TaskCard } from '../components/TaskCard';
 import { MobileBoardList } from '../components/mobile/MobileBoardList';
 import { useWsStore } from '../ws/context';
@@ -31,9 +34,11 @@ export function BoardPage({ selectedProjectId = null, onSelectProject }: BoardPa
   const { client } = useAuth();
   const store = useWsStore();
   const isMobile = useIsMobile();
-  const [projects, setProjects] = useState<Project[] | null>(null);
-  const [agents, setAgents] = useState<Agent[]>([]);
-  const [tasks, setTasks] = useState<Task[] | null>(null);
+  // T-117 查询缓存：二次进入命中即渲染旧数据（load() 后台静默重取就地更新），首访骨架屏
+  const [projects, setProjects] = useCachedState<Project[] | null>(cacheKeys.projects, null);
+  const [agentsRaw, setAgents] = useCachedState<Agent[] | null>(cacheKeys.agents, null);
+  const agents = agentsRaw ?? [];
+  const [tasks, setTasks] = useCachedState<Task[] | null>(cacheKeys.boardTasks, null);
   const [error, setError] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   /** 便签动作错误（归档/编辑失败）：与加载错误分横幅展示 */
@@ -75,9 +80,7 @@ export function BoardPage({ selectedProjectId = null, onSelectProject }: BoardPa
           setTasks((prev) => prev?.map((t) => (t.public_id === f.task_id ? { ...t, status: f.status } : t)) ?? prev);
           break;
         case 'agent.status':
-          setAgents((prev) =>
-            prev.map((a) => (String(a.id) === f.agent_id ? { ...a, status: f.status, last_seen_at: f.last_seen_at } : a)),
-          );
+          setAgents((prev) => prev?.map((a) => (String(a.id) === f.agent_id ? { ...a, status: f.status, last_seen_at: f.last_seen_at } : a)) ?? prev);
           break;
         case 'schedule.fired':
           // 调度建任务已有 task.created 推送；此处无需额外动作
@@ -272,7 +275,8 @@ export function BoardPage({ selectedProjectId = null, onSelectProject }: BoardPa
         </p>
       ) : null}
       {projects === null || tasks === null ? (
-        <p className="hint">加载中…</p>
+        /* 首次进入无缓存：骨架屏占位（T-117；二次进入缓存命中直接走下方板面渲染） */
+        <Skeleton testId="board-skeleton" rows={6} />
       ) : projects.length === 0 ? (
         <p className="empty">暂无项目，请先到「项目」页创建。</p>
       ) : isMobile ? (

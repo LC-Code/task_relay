@@ -3,11 +3,14 @@ import { Icon } from '../components/Icon';
 import { BackButton } from '../components/mobile/BackButton';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { ApiError } from '../api/client';
+import { cacheKeys } from '../cache/keys';
 import { timezoneOptions } from '../constants';
 import { formatDateTime } from '../format';
 import { useAuth } from '../state/auth';
+import { useCachedState } from '../hooks/useCachedState';
 import { Modal } from '../components/Modal';
 import { Select } from '../components/Select';
+import { Skeleton } from '../components/Skeleton';
 import type { Agent, Project, Schedule } from '../api/types';
 
 function scheduleErrorText(code: string): string {
@@ -38,9 +41,13 @@ const EMPTY_FORM: ScheduleFormState = { name: '', cron: '', timezone: '', prompt
 export function SchedulesPage(): ReactElement {
   const { client } = useAuth();
   const isMobile = useIsMobile();
-  const [schedules, setSchedules] = useState<Schedule[]>([]);
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [agents, setAgents] = useState<Agent[]>([]);
+  // T-117 查询缓存（共享键）：二次进入命中即渲染旧列表，load() 后台静默重取；首访骨架屏
+  const [schedulesRaw, setSchedules] = useCachedState<Schedule[] | null>(cacheKeys.schedules, null);
+  const schedules = schedulesRaw ?? [];
+  const [projectsRaw, setProjects] = useCachedState<Project[] | null>(cacheKeys.projects, null);
+  const projects = projectsRaw ?? [];
+  const [agentsRaw, setAgents] = useCachedState<Agent[] | null>(cacheKeys.agents, null);
+  const agents = agentsRaw ?? [];
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState<ScheduleFormState>(EMPTY_FORM);
   const [editing, setEditing] = useState<Schedule | null>(null);
@@ -217,51 +224,54 @@ export function SchedulesPage(): ReactElement {
       </Modal>
       ) : null}
 
-      <table className="schedules-list">
-        <thead>
-          <tr>
-            <th>名称</th>
-            <th>cron</th>
-            <th>时区</th>
-            <th>prompt 模板</th>
-            <th>Agent</th>
-            <th>状态</th>
-            <th>下次运行</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          {schedules.map((s) => (
-            <tr key={s.id} data-testid={`schedule-row-${s.id}`}>
-              <td data-label="名称">{s.name}</td>
-              <td data-label="cron">
-                <code>{s.cron}</code>
-              </td>
-              <td data-label="时区">{s.timezone}</td>
-              <td data-label="prompt 模板" className="truncate">
-                {s.prompt_template}
-              </td>
-              <td data-label="Agent">{s.agent_id === null ? '—' : (agents.find((a) => a.id === s.agent_id)?.name ?? `agent#${s.agent_id}`)}</td>
-              <td data-label="状态">{s.enabled ? '已启用' : '已停用'}</td>
-              <td data-label="下次运行">{formatDateTime(s.next_run_at)}</td>
-              <td>
-                <button type="button" data-testid={`schedule-toggle-${s.id}`} onClick={() => void toggle(s)}>
-                  {s.enabled ? <Icon name="circle-x" /> : <Icon name="circle-check" />}
-                  {s.enabled ? '停用' : '启用'}
-                </button>
-                <button type="button" data-testid={`schedule-edit-${s.id}`} onClick={() => startEdit(s)}>
-                  <Icon name="square-pen" />
-                  编辑
-                </button>
-                <button type="button" data-testid={`schedule-delete-${s.id}`} onClick={() => void remove(s)}>
-                  <Icon name="trash-2" />
-                  删除
-                </button>
-              </td>
+      {/* T-117 首次进入无缓存：骨架屏占位（二次进入缓存命中直接渲染表格） */}
+      {schedulesRaw === null ? <Skeleton testId="schedules-skeleton" rows={5} /> : (
+        <table className="schedules-list">
+          <thead>
+            <tr>
+              <th>名称</th>
+              <th>cron</th>
+              <th>时区</th>
+              <th>prompt 模板</th>
+              <th>Agent</th>
+              <th>状态</th>
+              <th>下次运行</th>
+              <th />
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {schedules.map((s) => (
+              <tr key={s.id} data-testid={`schedule-row-${s.id}`}>
+                <td data-label="名称">{s.name}</td>
+                <td data-label="cron">
+                  <code>{s.cron}</code>
+                </td>
+                <td data-label="时区">{s.timezone}</td>
+                <td data-label="prompt 模板" className="truncate">
+                  {s.prompt_template}
+                </td>
+                <td data-label="Agent">{s.agent_id === null ? '—' : (agents.find((a) => a.id === s.agent_id)?.name ?? `agent#${s.agent_id}`)}</td>
+                <td data-label="状态">{s.enabled ? '已启用' : '已停用'}</td>
+                <td data-label="下次运行">{formatDateTime(s.next_run_at)}</td>
+                <td>
+                  <button type="button" data-testid={`schedule-toggle-${s.id}`} onClick={() => void toggle(s)}>
+                    {s.enabled ? <Icon name="circle-x" /> : <Icon name="circle-check" />}
+                    {s.enabled ? '停用' : '启用'}
+                  </button>
+                  <button type="button" data-testid={`schedule-edit-${s.id}`} onClick={() => startEdit(s)}>
+                    <Icon name="square-pen" />
+                    编辑
+                  </button>
+                  <button type="button" data-testid={`schedule-delete-${s.id}`} onClick={() => void remove(s)}>
+                    <Icon name="trash-2" />
+                    删除
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
       </div>
     </div>
   );

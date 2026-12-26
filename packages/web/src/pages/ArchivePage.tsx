@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react';
 import { Icon } from '../components/Icon';
 import { BackButton } from '../components/mobile/BackButton';
+import { Skeleton } from '../components/Skeleton';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { ApiError } from '../api/client';
+import { cacheKeys } from '../cache/keys';
 import { STATUS_LABELS } from '../constants';
 import { formatDateTime } from '../format';
 import { useAuth } from '../state/auth';
+import { useCachedState } from '../hooks/useCachedState';
 import { useWsStore } from '../ws/context';
 import type { Project, Task } from '../api/types';
 
@@ -24,8 +27,10 @@ export function ArchivePage({ selectedProjectId = null }: ArchivePageProps): Rea
   const { client } = useAuth();
   const isMobile = useIsMobile();
   const store = useWsStore();
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [tasks, setTasks] = useState<Task[] | null>(null);
+  // T-117 查询缓存：二次进入命中即渲染旧数据，首访骨架屏
+  const [projectsRaw, setProjects] = useCachedState<Project[] | null>(cacheKeys.projects, null);
+  const projects = projectsRaw ?? [];
+  const [tasks, setTasks] = useCachedState<Task[] | null>(cacheKeys.archivedTasks, null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(() => {
@@ -97,7 +102,8 @@ export function ArchivePage({ selectedProjectId = null }: ArchivePageProps): Rea
         </p>
       ) : null}
       {tasks === null ? (
-        <p className="hint">加载中…</p>
+        /* 首次进入无缓存：骨架屏占位（T-117） */
+        <Skeleton testId="archive-skeleton" rows={5} />
       ) : visibleTasks.length === 0 ? (
         <p className="empty">暂无归档任务</p>
       ) : (

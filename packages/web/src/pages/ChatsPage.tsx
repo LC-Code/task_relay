@@ -7,7 +7,10 @@ import { ImageLightbox } from '../components/ImageLightbox';
 import { Modal } from '../components/Modal';
 import { NewTaskDialog, type FollowupSourceInfo } from '../components/NewTaskDialog';
 import { Select } from '../components/Select';
+import { Skeleton } from '../components/Skeleton';
 import { ApiError } from '../api/client';
+import { cacheKeys } from '../cache/keys';
+import { queryCacheGet, queryCacheSet } from '../cache/queryCache';
 import { CHAT_STATUS_LABELS, chatErrorText } from '../constants';
 import { formatRelativeTime } from '../format';
 import { useChatImages } from '../hooks/useChatImages';
@@ -15,7 +18,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import { usePendingImagesLightbox } from '../hooks/usePendingImagesLightbox';
 import { useAuth } from '../state/auth';
 import { navigate } from '../router';
-import type { ChatSession, ChatSessionListItem, Project } from '../api/types';
+import type { ChatSession, ChatSessionListItem, ChatSessionResponse, Project } from '../api/types';
 
 export interface ChatsPageProps {
   /** 侧栏中部项目过滤（T-39）：非 null → 仅显示该项目会话（客户端投影） */
@@ -53,7 +56,10 @@ const SEARCH_DEBOUNCE_MS = 300;
 export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId = null, newSessionProjectId }: ChatsPageProps): ReactElement {
   const { client } = useAuth();
   const isMobile = useIsMobile();
-  const [sessions, setSessions] = useState<ChatSessionListItem[] | null>(null);
+  // T-117 查询缓存：无检索词全量列表以 'chat:sessions' 为键种子化——二次进入立即渲染
+  // 旧列表（10s 轮询/重取后台静默更新）；搜索结果为瞬态不缓存（重进时 searchQ 复位 ''，
+  // 种子键恒为全量列表，语义一致）
+  const [sessions, setSessions] = useState<ChatSessionListItem[] | null>(() => queryCacheGet(cacheKeys.chatSessions) ?? null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [error, setError] = useState<string | null>(null);
   /** 搜索框（T-81）：search=输入原值（受控），searchQ=防抖后实际检索词（300ms）；
@@ -78,6 +84,8 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
     Promise.all([client.listChatSessions(undefined, undefined, searchQ === '' ? undefined : searchQ), client.listProjects()])
       .then(([s, p]) => {
         if (!aliveRef.current) return;
+        // 仅无检索词的全量列表写缓存（T-117：搜索结果瞬态，不污染重进种子键）
+        if (searchQ === '') queryCacheSet(cacheKeys.chatSessions, s);
         setSessions(s);
         setProjects(p);
         setError(null);
@@ -105,20 +113,26 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
     setSelectedId(sessionId);
   }, [sessionId]);
 
-  /** 选中会话：GET 详情（面板需要完整 ChatSession；列表项不含 session_id） */
+  /** 选中会话：GET 详情（面板需要完整 ChatSession；列表项不含 session_id）。
+   *  T-117 缓存种子：切换会话立即呈现缓存会话行（消息流由面板按同键自种子），后台静默
+   *  重取就地更新；重取失败保留旧数据（SWR），仅首次无缓存失败才回落空 */
   useEffect(() => {
     if (selectedId === null) {
       setSelected(null);
       return;
     }
     let cancelled = false;
+    const key = cacheKeys.chatSession(selectedId);
+    const cached = queryCacheGet<ChatSessionResponse>(key);
+    if (cached !== undefined) setSelected(cached.session);
     client
       .getChatSession(selectedId)
       .then((res) => {
+        queryCacheSet(key, res);
         if (!cancelled && aliveRef.current) setSelected(res.session);
       })
       .catch(() => {
-        if (!cancelled && aliveRef.current) setSelected(null);
+        if (!cancelled && aliveRef.current && cached === undefined) setSelected(null);
       });
     return () => {
       cancelled = true;
@@ -165,12 +179,14 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
   };
 
   /** 重取选中会话完整行（T-92）：建任务对话框关闭后同步服务端已存摘要——对话框内生成的
-   *  总结回写面板只读卡（不重选会话也可见；取消创建不丢已生成摘要的展示） */
+   *  总结回写面板只读卡（不重选会话也可见；取消创建不丢已生成摘要的展示）。
+   *  T-117：成功响应同步写查询缓存（重进/切换会话种子化数据保持最新） */
   const refreshSelected = useCallback((): void => {
     if (selectedId === null) return;
     client
       .getChatSession(selectedId)
       .then((res) => {
+        queryCacheSet(cacheKeys.chatSession(selectedId), res);
         if (aliveRef.current) setSelected(res.session);
       })
       .catch(() => undefined);
@@ -543,7 +559,8 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
       ) : null}
 
       {sessions === null ? (
-        <p className="hint">加载中…</p>
+        /* 首次进入无缓存：骨架屏占位（T-117；缓存命中直接走列表渲染） */
+        <Skeleton testId="chats-skeleton" rows={5} />
       ) : visible.length === 0 && !selected ? (
         searchQ !== '' ? (
           <p className="empty" data-testid="chats-search-empty">
@@ -717,6 +734,10 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
                   onFirstSend={handleReviveSend}
                 />
               </>
+            ) : selectedId !== null ? (
+              /* 选中会话已定但首访无缓存：骨架屏过渡（T-117；缓存命中时 selected 即刻种子化，
+                 重进不闪「从左侧选择」空态提示） */
+              <Skeleton testId="chats-detail-skeleton" rows={6} />
             ) : (
               <p className="hint chats-detail-empty">从左侧选择一个会话查看对话；进行中的会话可直接继续沟通或转为任务，已转化的会话可接续新任务。</p>
             )}
