@@ -123,6 +123,10 @@ cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web
   production=发版点（发版时 `git push origin production:staging` **快进** → 在 production 顶端
   打标签 → 服务器照旧按标签构建）。指针晋升无合并提交、直线历史不破坏；脚本落后警告对照
   `origin/production`。发版前提不变：工作区干净（未提交内容进不了 `git archive` 快照）。
+- **发版驱动 = 本地 builder（2026-12-26 起）**：`~/workspace/taskrelay-builder`（独立克隆，永不本地
+  开发，工作区/依赖均隔离）。一键：`bash ~/taskrelay-verify/builder-release.sh`（拉取→门禁→晋升→
+  标签→服务器构建→监视验证）。开发仓 WIP 不再阻塞发版；紧急变体仍可 archive 导出门禁（第 29 次
+  发版先例）。
 - 两种形态别混：`deploy/docker-compose.yml`（hub 8080 + web 8081 两容器）是**开发/测试**形态；
   **部署/发布**一律走 all-in-one（`Dockerfile.allinone`，单容器 nginx 8082 = 静态 + /api 反代，
   runbook 见 `docs/deploy-allinone.md`，生产服务器即此形态）。
