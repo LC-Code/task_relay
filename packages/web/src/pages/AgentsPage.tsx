@@ -354,6 +354,7 @@ export function AgentsPage(): ReactElement {
               <th>最近在线</th>
               <th>完成数</th>
               <th>项目</th>
+              <th>本地路径</th>
               <th />
             </tr>
           </thead>
@@ -380,6 +381,9 @@ export function AgentsPage(): ReactElement {
                 <td data-label="最近在线">{formatDateTime(a.last_seen_at)}</td>
                 <td data-label="完成数">{a.done_count}</td>
                 <td data-label="项目">{projects.find((p) => p.id === a.project_id)?.name ?? `project#${a.project_id}`}</td>
+                <td data-label="本地路径">
+                  <RepoPathCell agent={a} project={projects.find((p) => p.id === a.project_id)} />
+                </td>
                 <td>
                   <button type="button" data-testid={`agent-edit-${a.id}`} onClick={() => setEditTarget(a)}>
                     <Icon name="square-pen" />
@@ -632,5 +636,23 @@ export function AgentsPage(): ReactElement {
       ) : null}
       </div>
     </div>
+  );
+}
+/** T-131 Agent 本地仓库路径单元格：有效值 + 来源（Web 覆盖 ?? agent 自报 ?? 项目回退）；
+ *  皆缺 → 警告态（派发将报错，编辑弹窗内覆盖/接入自报补齐） */
+function RepoPathCell({ agent, project }: { agent: Agent; project?: Project }): ReactElement {
+  const effective = agent.repo_path ?? agent.repo_path_self ?? project?.repo_path;
+  const source = agent.repo_path ? '覆盖' : agent.repo_path_self ? '自报' : project?.repo_path ? '回退' : null;
+  if (!effective) {
+    return (
+      <span className="form-error" data-testid={`agent-repo-path-${agent.id}`}>
+        未配置
+      </span>
+    );
+  }
+  return (
+    <span data-testid={`agent-repo-path-${agent.id}`}>
+      <code>{effective}</code> <span className="field-hint">（{source}）</span>
+    </span>
   );
 }

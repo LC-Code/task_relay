@@ -62,16 +62,17 @@ export function listUsers(db: Database.Database): UserRow[] {
 export function createProject(db: Database.Database, input: CreateProjectInput): ProjectRow {
   const info = db
     .prepare(
-      `INSERT INTO projects (user_id, name, repo_path, base_branch, merge_branch, test_command, color, description)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO projects (user_id, name, repo_path, base_branch, merge_branch, test_command, remotes_json, color, description)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       input.user_id,
       input.name,
-      input.repo_path,
+      input.repo_path ?? '',
       input.base_branch,
       input.merge_branch ?? null,
       input.test_command ?? null,
+      input.remotes_json ?? null,
       input.color ?? '#64748B',
       input.description ?? null,
     );

@@ -24,6 +24,10 @@ export function openDatabase(path: string): HubDb {
     ['caps_json', 'caps_json TEXT'],
     ['upgrade_state', 'upgrade_state TEXT'],
     ['upgrade_state_json', 'upgrade_state_json TEXT'],
+    // T-131 Agent 本地仓库路径三列（Web 覆盖 / config 自报 / 弱校验警告；派发三级链取值）
+    ['repo_path', 'repo_path TEXT'],
+    ['repo_path_self', 'repo_path_self TEXT'],
+    ['repo_path_warnings', 'repo_path_warnings TEXT'],
   ];
   for (const [name, ddl] of agentAdds) {
     if (!agentCols.some((c) => c.name === name)) db.prepare(`ALTER TABLE agents ADD COLUMN ${ddl}`).run();
@@ -52,6 +56,8 @@ export function openDatabase(path: string): HubDb {
   const projectAdds: Array<[string, string]> = [
     ['merge_branch', 'merge_branch TEXT'],
     ['test_command', 'test_command TEXT'],
+    // T-131 项目级远程仓库地址清单（JSON 数组；主地址在前镜像回退序；只存 URL 不存凭据）
+    ['remotes_json', 'remotes_json TEXT'],
   ];
   for (const [name, ddl] of projectAdds) {
     if (!projectCols.some((c) => c.name === name)) db.prepare(`ALTER TABLE projects ADD COLUMN ${ddl}`).run();

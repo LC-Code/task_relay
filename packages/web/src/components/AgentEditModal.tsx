@@ -1,6 +1,7 @@
 import { useState, type FormEvent, type ReactElement } from 'react';
 import { Modal } from './Modal';
 import { Select } from './Select';
+import { Icon } from './Icon';
 import { ApiError } from '../api/client';
 import { useAuth } from '../state/auth';
 import type { Agent, Project } from '../api/types';
@@ -19,12 +20,18 @@ const CONCURRENCY_MAX = 8;
 /** Agent 编辑弹窗：name/project/描述/位置/并发数（hub PATCH 白名单字段） */
 export function AgentEditModal({ agent, projects, onDone, onClose }: AgentEditModalProps): ReactElement {
   const { client } = useAuth();
+  // T-131 所属项目（本地路径回退链末位展示源）
+  const project = projects.find((p) => p.id === agent.project_id);
   const [name, setName] = useState(agent.name);
   const [projectId, setProjectId] = useState(String(agent.project_id));
   const [description, setDescription] = useState(agent.description ?? '');
   const [location, setLocation] = useState(agent.location ?? '');
   const [concurrency, setConcurrency] = useState(String(agent.max_concurrency));
   const [workdir, setWorkdir] = useState(agent.workdir ?? '');
+  /** T-131 本地仓库路径 Web 覆盖（优先于 agent 自报值；空 = 清除覆盖回落自报/项目回退链） */
+  const [repoPathOverride, setRepoPathOverride] = useState(agent.repo_path ?? '');
+  const [recloneBusy, setRecloneBusy] = useState(false);
+  const [recloneMsg, setRecloneMsg] = useState<string | null>(null);
   const [permissionMode, setPermissionMode] = useState<'bypass' | 'dontAsk' | 'acceptEdits'>(agent.permission_mode ?? 'bypass');
   const [envText, setEnvText] = useState('');
   const [settingsText, setSettingsText] = useState('');
@@ -75,6 +82,8 @@ export function AgentEditModal({ agent, projects, onDone, onClose }: AgentEditMo
         description: description.trim() || null,
         location: location.trim() || null,
         max_concurrency: mc,
+        // T-131 覆盖优先；空 = 清除覆盖（回落自报 ?? 项目回退链）
+        repo_path: repoPathOverride.trim() || null,
       });
       await client.updateAgentInstallConfig(agent.id, {
         workdir: workdir.trim() || null,
@@ -129,6 +138,50 @@ export function AgentEditModal({ agent, projects, onDone, onClose }: AgentEditMo
           onChange={(e) => setConcurrency(e.target.value)}
         />
         <span className="field-hint">该 Agent 可同时执行的任务数：越大吞吐越高、机器负载越大</span>
+        <label htmlFor="ag-edit-repo-path">本地仓库路径（Web 覆盖）</label>
+        <input
+          id="ag-edit-repo-path"
+          data-testid="agent-edit-repo-path"
+          value={repoPathOverride}
+          onChange={(e) => setRepoPathOverride(e.target.value)}
+          maxLength={4096}
+          placeholder={agent.repo_path_self ?? '缺省回落 agent 自报 / 项目回退'}
+        />
+        <span className="field-hint" data-testid="agent-repo-path-effective">
+          有效值：{repoPathOverride.trim() || agent.repo_path_self || project?.repo_path || '未配置（派发将报错）'}（
+          {repoPathOverride.trim() ? 'Web 覆盖' : agent.repo_path_self ? 'agent 自报' : project?.repo_path ? '项目回退' : '缺失'}）
+        </span>
+        {agent.repo_path_warnings && agent.repo_path_warnings.length > 0 ? (
+          <ul className="field-hint" data-testid="agent-repo-path-warnings">
+            {agent.repo_path_warnings.map((w) => (
+              <li key={w}>警告：{w}</li>
+            ))}
+          </ul>
+        ) : null}
+        <div className="form-actions">
+          <button
+            type="button"
+            data-testid="agent-reclone"
+            disabled={recloneBusy || agent.status !== 'online'}
+            onClick={() => {
+              setRecloneBusy(true);
+              setRecloneMsg(null);
+              client
+                .recloneAgent(agent.id)
+                .then(() => setRecloneMsg('已下发重 clone 指令（agent 幂等 ensureRepo：缺失 clone、已在跳过）'))
+                .catch((err: unknown) => setRecloneMsg(err instanceof ApiError ? err.code : 'reclone_failed'))
+                .finally(() => setRecloneBusy(false));
+            }}
+          >
+            <Icon name="rotate-ccw" />
+            重新 clone
+          </button>
+        </div>
+        {recloneMsg ? (
+          <span className="field-hint" data-testid="agent-reclone-msg">
+            {recloneMsg}
+          </span>
+        ) : null}
         <label htmlFor="ag-edit-workdir">默认工作目录（安装器据此生成 config）</label>
         <input
           id="ag-edit-workdir"

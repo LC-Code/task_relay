@@ -26,6 +26,7 @@ import {
   updateTaskStatus,
 } from '../db/repositories.js';
 import type { ChatMessageRow, ChatSessionRow, TaskRow, UploadRow } from '../db/types.js';
+import { resolveAssignWorkdir } from './workdir.js';
 import { buildExecutionHistoryBlock } from './execution-history.js';
 import { createTaskNotification } from './notification-service.js';
 import {
@@ -387,9 +388,18 @@ export function dispatchNext(db: Database.Database, agentId: number, exclude: Re
     .all(agent.project_id) as TaskRow[];
   const next = candidates.find((t) => !exclude.has(t.public_id));
   if (!next) return null;
+  // T-131 workdir 三级链先于 assignTask 解析：皆缺 → 派发被拒（任务保持 pending 不产僵尸 assigned），
+  // 报错信息明确（agent/项目标识 + 配置指引）；hub 日志浮出供运维定位
+  const project = getProject(db, next.project_id, next.user_id);
+  let workdir: string;
+  try {
+    workdir = resolveAssignWorkdir(agent, project);
+  } catch (err) {
+    console.warn(`[taskrelay-hub] dispatch rejected: ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
   const changes = assignTask(db, next.id, next.user_id, agentId);
   if (changes !== 1) return null;
-  const project = getProject(db, next.project_id, next.user_id);
   // 任务附件（用户上传截图 + 会话转存 SVG 线框）：TASK_ATTACHMENT_MIMES 白名单（内联四类
   // 位图 + svg），Agent 下载后烘入执行；svg 直接打开的脚本风险由净化 + 下载路由 CSP sandbox 兜底。
   // 执行上下文定稿过滤（T-111）：会话 svg 的草稿（svg-*）与被降级的旧定稿（old-final-*）不进
@@ -407,7 +417,7 @@ export function dispatchNext(db: Database.Database, agentId: number, exclude: Re
   return {
     task_id: next.public_id,
     prompt: buildAssignPrompt(db, next),
-    workdir: project?.repo_path ?? '',
+    workdir,
     session_id: next.session_id ?? undefined,
     timeout_s: next.timeout_s ?? undefined,
     max_budget_usd: next.max_budget_usd ?? undefined,

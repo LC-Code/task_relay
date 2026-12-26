@@ -425,6 +425,18 @@ export const UpgradeSchema = z
  *  旧 agent 无缓存模块不识别此帧（unknown-frame 安全忽略），hub 以 caps 前置拒绝不产生半态。 */
 export const CacheClearSchema = z.object({ type: z.literal('cache_clear') }).strict();
 
+/** Hub→Agent：远程仓库同步指令（T-131）。workdir = hub 三级链解析出的本机有效工作目录
+ * （agent 本地路径 ?? project.repo_path）；remotes = 项目远程地址清单（主地址在前，clone 回退序）。
+ * Agent 据此 ensureRepo（本地缺失自动 clone，主优先镜像回退）；旧 agent 不识别此帧
+ * （unknown-frame 安全忽略），hub 侧 Web 手动重 clone 入口以 caps/版本前置隐藏不产生半态。 */
+export const RepoSyncSchema = z
+  .object({
+    type: z.literal('repo_sync'),
+    workdir: z.string().min(1).max(4096),
+    remotes: z.array(z.string().min(1).max(2000)).max(10),
+  })
+  .strict();
+
 export const AGENT_DOWN_FRAME = z.discriminatedUnion('type', [
   HelloOkSchema,
   AssignSchema,
@@ -436,6 +448,7 @@ export const AGENT_DOWN_FRAME = z.discriminatedUnion('type', [
   ReconcileRejectSchema,
   UpgradeSchema,
   CacheClearSchema,
+  RepoSyncSchema,
 ]);
 
 /* ---------- 用户 WS 推送判别联合 ---------- */

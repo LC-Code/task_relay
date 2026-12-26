@@ -44,6 +44,8 @@ export interface Project {
   test_command?: string | null;
   color: string;
   description: string | null;
+  /** T-131 远程仓库地址清单（有序：首=主地址，其余镜像/多协议回退序；hub 解析列下发） */
+  remotes?: string[];
   created_at: string;
 }
 
@@ -60,6 +62,12 @@ export interface Agent {
   max_concurrency: number;
   /** 默认工作目录（中枢侧配置；安装器生成 config 用） */
   workdir?: string | null;
+  /** T-131 本地仓库路径 Web 手动覆盖（优先于自报值；null = 无覆盖） */
+  repo_path?: string | null;
+  /** T-131 agent config 自报的本地仓库路径（REST 上报；null = 从未自报） */
+  repo_path_self?: string | null;
+  /** T-131 最近一次自报的弱校验警告（不匹配仅警告不阻断） */
+  repo_path_warnings?: string[];
   permission_mode?: 'bypass' | 'dontAsk' | 'acceptEdits';
   status: 'online' | 'offline';
   last_seen_at: string | null;
@@ -386,7 +394,10 @@ export interface UploadedImage {
 
 export interface ProjectInput {
   name: string;
-  repo_path: string;
+  /** T-131 可选回退缺省（缺省/'' = 未配置；Agent 未自报本地路径时的缺省工作目录） */
+  repo_path?: string;
+  /** T-131 远程仓库地址清单（有序：首=主地址；只存 URL 不存凭据） */
+  remotes?: string[];
   base_branch: string;
   /** 合入分支（T-114）：缺省 → 有效值取 base_branch */
   merge_branch?: string;

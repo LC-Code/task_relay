@@ -21,6 +21,7 @@ import { uploadArtifactFile } from './uploader.js';
 import { cliQuery, resolveClaudeCli } from './cli-executor.js';
 import { downloadChatImages, downloadTaskImages } from './attachments.js';
 import { AttachmentCache, DEFAULT_ATTACH_CACHE_MAX_MB, handleCacheClearFrame } from './attach-cache.js';
+import { ensureRepoCloned, validateLocalRepo } from './repo-clone.js';
 
 /**
  * Agent 守护进程入口（deploy/agent-install.sh 安装为 systemd 服务）。
@@ -182,22 +183,52 @@ async function main(): Promise<void> {
    * GET /api/agent/project-config 拉取（REST 保新鲜：项目配置可随时经 web 修改）。
    * 仅锁占用（worktree 模式）路径消费；失败/非法响应 → null（调用方回退旧语义拒收）。
    */
-  const fetchProjectConfig = async (): Promise<{ merge_branch: string; test_command?: string } | null> => {
+  const fetchProjectConfig = async (): Promise<{ merge_branch: string; test_command?: string; remotes: string[] } | null> => {
     try {
       const r = await fetch(`${httpBase}/api/agent/project-config`, {
         headers: { 'x-agent-key': `Bearer ${cfg.agent_token}` },
       });
       if (!r.ok) return null;
-      const body = (await r.json()) as { merge_branch?: unknown; test_command?: unknown };
+      const body = (await r.json()) as { merge_branch?: unknown; test_command?: unknown; remotes?: unknown };
       if (typeof body.merge_branch !== 'string' || body.merge_branch.length === 0) return null;
       return {
         merge_branch: body.merge_branch,
         ...(typeof body.test_command === 'string' && body.test_command.length > 0 ? { test_command: body.test_command } : {}),
+        // T-131 远程地址清单（clone 回退序 + 弱校验 remote 匹配源；hub 侧 parse 兜底空数组）
+        remotes: Array.isArray(body.remotes) ? body.remotes.filter((x): x is string => typeof x === 'string' && x.length > 0) : [],
       };
     } catch {
       return null;
     }
   };
+
+  /** T-131 远程清单缓存（worker 生命周期单次拉取；clone 失败调用方 force 刷新重试一次） */
+  let remotesCache: string[] | null = null;
+  const fetchRemotes = async (force = false): Promise<string[]> => {
+    if (!force && remotesCache !== null) return remotesCache;
+    const pcfg = await fetchProjectConfig();
+    remotesCache = pcfg?.remotes ?? [];
+    return remotesCache;
+  };
+
+  /** T-131 config 自报本地路径上报（弱校验警告随行；失败不阻断启动——hub 回落项目级回退链） */
+  const reportRepoPath = async (): Promise<void> => {
+    if (!cfg.repo_path) return;
+    const check = validateLocalRepo(cfg.repo_path, await fetchRemotes());
+    for (const w of check.warnings) console.error(`[taskrelay-agent] repo_path warning: ${w}`);
+    try {
+      const r = await fetch(`${httpBase}/api/agent/repo-path`, {
+        method: 'POST',
+        headers: { 'x-agent-key': `Bearer ${cfg.agent_token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ repo_path: cfg.repo_path, ...(check.warnings.length > 0 ? { warnings: check.warnings } : {}) }),
+      });
+      if (!r.ok) console.error(`[taskrelay-agent] repo_path report failed: http_${r.status}`);
+    } catch (err) {
+      console.error(`[taskrelay-agent] repo_path report error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+  // T-131 自报本地路径须在 WS 连接**前** await 完成：hub hello 即触发派发，自报晚到 →
+  // 派发三级链皆缺被拒且无再触发（任务卡 pending）；先自报后连接保序，失败不阻断启动
 
   const cliBinary = resolveClaudeCli(cfg.claude_cli_path);
   // MCP 配置落 0600 临时文件经 --mcp-config 透传
@@ -437,6 +468,16 @@ async function main(): Promise<void> {
     confDir,
     send: (f) => conn.send(f),
     log: (m) => console.error(`[taskrelay-agent] upgrade: ${m}`),
+    // T-131 Manager 形态（TASKRELAY_MANAGER=1 由 Manager spawn worker 注入）：换包后以专用退出码
+    // 75 自退，Manager 监督重启全部 worker（机器级 dist 共享，升级影响同机全 worker）；
+    // 单实例形态缺省 restartAgent（systemd/launchctl/schtasks 三平台）不变
+    restartImpl:
+      process.env.TASKRELAY_MANAGER === '1'
+        ? () => {
+            setTimeout(() => process.exit(75), 500); // 留帧发送窗口（upgrade_done 上行后再退）
+            return { restarted: true };
+          }
+        : undefined,
     isBusy: () => runningExecutions.size > 0,
     busyRunning: () => [...runningExecutions].filter((k) => !k.startsWith('chat-')),
     busyChatCount: () => [...runningExecutions].filter((k) => k.startsWith('chat-')).length,
@@ -481,6 +522,8 @@ async function main(): Promise<void> {
   });
   let upgradeResumed = false;
 
+  // T-131 先自报后连接（保序见上）；reportRepoPath 内部 try/catch 不阻断启动
+  await reportRepoPath();
   const conn: AgentConnection = new AgentConnection({
     token: cfg.agent_token,
     // T-130：握手超时（缺省 15s）在 createWsTransport 收口——服务器半冻结（TCP 通、
@@ -535,6 +578,20 @@ async function main(): Promise<void> {
           conn.send({ type: 'fail', task_id: assign.task_id, reason: 'workdir_not_allowed' });
           return;
         }
+        // T-131 本地仓库缺失派发即自动 clone（主优先、镜像回退；remotes 经 project-config REST）。
+        // 已是 git 仓库幂等跳过（不碰本地更改）；clone 失败 fail 帧浮出（人工处置后重派）
+        let remotes = await fetchRemotes();
+        let repoRes = ensureRepoCloned(assign.workdir, remotes);
+        if (!repoRes.ok && remotes.length === 0) {
+          // 清单缓存空（hub 刚登记清单 worker 未感知）→ 强制刷新重试一次
+          remotes = await fetchRemotes(true);
+          repoRes = ensureRepoCloned(assign.workdir, remotes);
+        }
+        if (!repoRes.ok) {
+          conn.send({ type: 'fail', task_id: assign.task_id, reason: 'repo_unavailable', detail: repoRes.error });
+          return;
+        }
+        if (repoRes.cloned_from) console.error(`[taskrelay-agent] cloned ${assign.workdir} from ${repoRes.cloned_from}`);
         const lock = new WorkdirLock(assign.workdir);
         const lockAcquired = lock.tryAcquire();
         /** 实际执行 cwd：原地执行 = assign.workdir（主仓，legacy 行为）；worktree 模式 = 独立 worktree */
@@ -739,7 +796,21 @@ async function main(): Promise<void> {
          不取 workdir 文件锁，与同仓库任务执行并发，安全兜底 = 只读硬约束，见 handleChatAssign；
          图片附件下载至仓库外 chat-inputs/<chat_id>-<message_id>，回合结束清理） ---------- */
       case 'chat_assign': {
-        void handleChatAssign({ send: (f) => conn.send(f) }, frame as unknown as ChatAssignFrame, {
+        const chatAssign = frame as unknown as ChatAssignFrame;
+        // T-131 聊天线程 workdir 同走本地仓库保障（缺失自动 clone；失败 chat_fail 浮出——
+        // reason 枚举钉死，细节走 detail）
+        const chatRepo = ensureRepoCloned(chatAssign.workdir, await fetchRemotes());
+        if (!chatRepo.ok) {
+          conn.send({
+            type: 'chat_fail',
+            chat_id: chatAssign.chat_id,
+            message_id: chatAssign.message_id,
+            reason: 'executor_error',
+            detail: `repo_unavailable: ${chatRepo.error}`,
+          });
+          return;
+        }
+        void handleChatAssign({ send: (f) => conn.send(f) }, chatAssign, {
           isDraining: () => channel.isDraining(),
           assertWorkdirAllowed: (dir) => assertWorkdirAllowed(dir, cfg.allowed_workdirs),
           makeQuery,
@@ -818,6 +889,19 @@ async function main(): Promise<void> {
       /* ---------- T-113 清除附件缓存：hub 下发（Agents 页按钮）→ 删 attach-cache 目录 → 回 ack ---------- */
       case 'cache_clear': {
         await handleCacheClearFrame((f) => conn.send(f), attachCache);
+        return;
+      }
+      case 'repo_sync': {
+        // T-131 Web 手动重 clone 兜底：hub 下发 workdir 三级链解析值 + 远程清单；
+        // 幂等 ensureRepo（缺失 clone、已是 git 仓库跳过不碰本地更改）；结果日志浮出（无 ack 通道）
+        const workdir = String(frame.workdir ?? '');
+        const remotes = Array.isArray(frame.remotes) ? frame.remotes.filter((x): x is string => typeof x === 'string' && x.length > 0) : [];
+        const res = ensureRepoCloned(workdir, remotes);
+        console.error(
+          res.ok
+            ? `[taskrelay-agent] repo_sync ok ${workdir}${res.cloned_from ? ` (cloned from ${res.cloned_from})` : ' (already present)'}`
+            : `[taskrelay-agent] repo_sync failed ${workdir}: ${res.error}`,
+        );
         return;
       }
       case 'upgrade': {

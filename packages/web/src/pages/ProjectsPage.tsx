@@ -10,6 +10,7 @@ import { useCachedState } from '../hooks/useCachedState';
 import { Modal } from '../components/Modal';
 import { Skeleton } from '../components/Skeleton';
 import type { Project } from '../api/types';
+import { isRemoteUrlSafe } from '@taskrelay/shared';
 
 const DELETE_IN_USE = 'project_in_use';
 
@@ -32,6 +33,8 @@ export function ProjectsPage({ onProjectsChanged }: ProjectsPageProps): ReactEle
   const [editing, setEditing] = useState<Project | null>(null);
   const [name, setName] = useState('');
   const [repoPath, setRepoPath] = useState('');
+  /** T-131 远程地址清单（textarea 每行一个；首行=主地址，其余镜像/多协议回退序） */
+  const [remotesText, setRemotesText] = useState('');
   const [baseBranch, setBaseBranch] = useState('');
   const [mergeBranch, setMergeBranch] = useState('');
   const [testCommand, setTestCommand] = useState('');
@@ -58,6 +61,7 @@ export function ProjectsPage({ onProjectsChanged }: ProjectsPageProps): ReactEle
     setEditing(null);
     setName('');
     setRepoPath('');
+    setRemotesText('');
     setBaseBranch('');
     setMergeBranch('');
     setTestCommand('');
@@ -71,6 +75,7 @@ export function ProjectsPage({ onProjectsChanged }: ProjectsPageProps): ReactEle
     setEditing(p);
     setName(p.name);
     setRepoPath(p.repo_path);
+    setRemotesText((p.remotes ?? []).join('\n'));
     setBaseBranch(p.base_branch);
     setMergeBranch(p.merge_branch ?? '');
     setTestCommand(p.test_command ?? '');
@@ -83,15 +88,25 @@ export function ProjectsPage({ onProjectsChanged }: ProjectsPageProps): ReactEle
   const submit = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
     setFormError(null);
-    if (!name.trim() || !repoPath.trim() || !baseBranch.trim()) {
-      setFormError('名称/仓库路径/基线分支为必填');
+    // T-131：repo_path 降为可选回退缺省（必填仅名称/基线分支）；远程清单每行一个地址
+    if (!name.trim() || !baseBranch.trim()) {
+      setFormError('名称/基线分支为必填');
+      return;
+    }
+    const remotes = remotesText
+      .split('\n')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    if (remotes.some((r) => !isRemoteUrlSafe(r))) {
+      setFormError('远程地址不得携带凭据（user:pass@ 形态）——凭据靠各机本地 git 环境');
       return;
     }
     try {
       if (editing) {
         await client.updateProject(editing.id, {
           name: name.trim(),
-          repo_path: repoPath.trim(),
+          repo_path: repoPath.trim() || null,
+          remotes,
           base_branch: baseBranch.trim(),
           merge_branch: mergeBranch.trim() || null,
           test_command: testCommand.trim() || null,
@@ -101,7 +116,8 @@ export function ProjectsPage({ onProjectsChanged }: ProjectsPageProps): ReactEle
       } else {
         await client.createProject({
           name: name.trim(),
-          repo_path: repoPath.trim(),
+          ...(repoPath.trim() ? { repo_path: repoPath.trim() } : {}),
+          ...(remotes.length > 0 ? { remotes } : {}),
           base_branch: baseBranch.trim(),
           merge_branch: mergeBranch.trim() || undefined,
           test_command: testCommand.trim() || undefined,
@@ -165,9 +181,23 @@ export function ProjectsPage({ onProjectsChanged }: ProjectsPageProps): ReactEle
             <label htmlFor="pr-name">名称</label>
             <input id="pr-name" data-testid="project-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={200} />
             <span className="field-hint">项目展示名称：看板分组、侧栏过滤与列表标识均用它</span>
-            <label htmlFor="pr-repo">仓库路径</label>
+            <label htmlFor="pr-remotes">远程仓库地址（每行一个）</label>
+            <textarea
+              id="pr-remotes"
+              data-testid="project-remotes"
+              value={remotesText}
+              onChange={(e) => setRemotesText(e.target.value)}
+              rows={3}
+              placeholder={'git@github.com:LC-Code/task_relay.git\nhttps://gitee.com/mirror/task_relay.git'}
+            />
+            <span className="field-hint">
+              项目级远程地址清单：首行 = 主地址（本地无仓库时派发自动 clone 源），其余行 = 镜像/多协议回退序；只存 URL 不存凭据（凭据靠各机本地 git 环境：SSH key / credential helper）
+            </span>
+            <label htmlFor="pr-repo">仓库路径（可选回退）</label>
             <input id="pr-repo" data-testid="project-repo-path" value={repoPath} onChange={(e) => setRepoPath(e.target.value)} maxLength={4096} />
-            <span className="field-hint">目标机上仓库的绝对路径，即任务执行根目录（Agent 安装的默认工作目录）</span>
+            <span className="field-hint">
+              Agent 未自报本地路径时的缺省工作目录（可选回退）——仓库绝对路径是机器本地事实，同项目多机目录约定不同时由 Agent 注册级本地路径各自维护
+            </span>
             <label htmlFor="pr-branch">基线分支</label>
             <input id="pr-branch" data-testid="project-base-branch" value={baseBranch} onChange={(e) => setBaseBranch(e.target.value)} maxLength={200} />
             <span className="field-hint">Agent 执行前检出的基准分支；合入分支缺省值（不配合入分支 = 变更合回该分支）</span>
@@ -224,7 +254,7 @@ export function ProjectsPage({ onProjectsChanged }: ProjectsPageProps): ReactEle
                   </span>
                 </td>
                 <td data-label="仓库路径">
-                  <code>{p.repo_path}</code>
+                  {p.repo_path ? <code>{p.repo_path}</code> : <span className="field-hint">回退未配置</span>}
                 </td>
                 <td data-label="基线分支">{p.base_branch}</td>
                 <td data-label="描述">{p.description ?? ''}</td>

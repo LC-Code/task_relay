@@ -30,9 +30,10 @@ import {
   type ChatSessionTaskRef,
   type TaskStatus,
 } from '@taskrelay/shared';
-import { getProject, getTask, getTaskByPublicId, getTaskChain, insertMessage } from '../db/repositories.js';
+import { getAgentById, getProject, getTask, getTaskByPublicId, getTaskChain, insertMessage } from '../db/repositories.js';
+import { chatAssignWorkdir } from './workdir.js';
 import { parseCaps } from './upgrade-service.js';
-import type { ChatMessageRow, ChatSessionRow, ProjectRow, TaskRow, UploadRow } from '../db/types.js';
+import type { AgentRow, ChatMessageRow, ChatSessionRow, ProjectRow, TaskRow, UploadRow } from '../db/types.js';
 
 /**
  * 需求沟通聊天服务层：创建任务前与 Agent 对话澄清需求（T-41 聊天功能）。
@@ -264,7 +265,7 @@ export function createChatSessionWithFirstMessageForUser(
     ok: true,
     session,
     message,
-    dispatch: { agentId, frame: buildAssignFrame(session, message, prompt, project, undefined, refs.attachments) },
+    dispatch: { agentId, frame: buildAssignFrame(session, message, prompt, project, getAgentById(db, agentId), undefined, refs.attachments) },
   };
 }
 
@@ -328,7 +329,15 @@ export function reviveChatSessionWithFirstMessageForUser(
     message: messageRow,
     dispatch: {
       agentId,
-      frame: buildAssignFrame(sessionRow, messageRow, prompt, project, sessionRow.session_id ?? undefined, refs.attachments),
+      frame: buildAssignFrame(
+        sessionRow,
+        messageRow,
+        prompt,
+        project,
+        getAgentById(db, agentId),
+        sessionRow.session_id ?? undefined,
+        refs.attachments,
+      ),
     },
   };
 }
@@ -570,7 +579,6 @@ export function buildSessionReadMessage(sessionId: number): ChatMessageDTO {
     verdict: null,
     tool: null,
     options_json: null,
-    task_public_id: null,
     created_at: new Date().toISOString(),
   };
 }
@@ -634,6 +642,7 @@ function buildAssignFrame(
   messageRow: ChatMessageRow,
   prompt: string,
   project: ProjectRow | null,
+  agent: AgentRow | null,
   resume: string | undefined,
   images?: ChatImageAttachment[],
 ): ChatDispatch['frame'] {
@@ -642,7 +651,9 @@ function buildAssignFrame(
     chat_id: session.id,
     message_id: messageRow.id,
     prompt,
-    workdir: project?.repo_path ?? '',
+    // T-131 聊天线程 workdir 同派发三级链（agent 本地路径 ?? project.repo_path；皆缺 '' 由
+    // agent 侧 ChatAssignSchema min(1) 拒收浮出——聊天侧无派发报错通道）
+    workdir: chatAssignWorkdir(agent, project),
     ...(resume ? { session_id: resume } : {}),
     timeout_s: CHAT_TIMEOUT_S,
     // 图片元数据下发（仅元数据不内联 base64——绕开 1MB WS 帧上限；Agent 按 id 拉取）
@@ -738,7 +749,7 @@ export function postChatMessageForUser(
     return {
       ok: true,
       message: row,
-      dispatch: { agentId, frame: buildAssignFrame(session, row, prompt, project, undefined, refs.attachments) },
+      dispatch: { agentId, frame: buildAssignFrame(session, row, prompt, project, getAgentById(db, agentId), undefined, refs.attachments) },
     };
   }
   const prompt = buildChatTurnPrompt(db, session, content, project, refs.attachments);
@@ -747,7 +758,7 @@ export function postChatMessageForUser(
     message: row,
     dispatch: {
       agentId,
-      frame: buildAssignFrame(session, row, prompt, project, session.session_id ?? undefined, refs.attachments),
+      frame: buildAssignFrame(session, row, prompt, project, getAgentById(db, agentId), session.session_id ?? undefined, refs.attachments),
     },
   };
 }
@@ -777,7 +788,7 @@ export function requestChatSummaryForUser(
   return {
     ok: true,
     message: row,
-    dispatch: { agentId, frame: buildAssignFrame(session, row, buildSummarizePrompt(db, session), project, undefined) },
+    dispatch: { agentId, frame: buildAssignFrame(session, row, buildSummarizePrompt(db, session), project, getAgentById(db, agentId), undefined) },
   };
 }
 

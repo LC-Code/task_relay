@@ -195,12 +195,14 @@ export class ApiClient {
     return res.token;
   }
 
-  /** 编辑项目（name/repo_path/base_branch/merge_branch/test_command/color/description 白名单字段） */
+  /** 编辑项目（name/repo_path/remotes/base_branch/merge_branch/test_command/color/description 白名单字段） */
   async updateProject(
     id: number,
     patch: {
       name?: string;
-      repo_path?: string;
+      repo_path?: string | null;
+      /** T-131 远程地址清单整体覆盖（null/空数组 = 清空） */
+      remotes?: string[] | null;
       base_branch?: string;
       merge_branch?: string | null;
       test_command?: string | null;
@@ -230,7 +232,7 @@ export class ApiClient {
     await this.request<void>('PUT', `/api/agents/${id}/install-config`, payload);
   }
 
-  /** 编辑 Agent（name/project_id/description/location/max_concurrency 白名单字段） */
+  /** 编辑 Agent（name/project_id/description/location/max_concurrency/repo_path 白名单字段） */
   async updateAgent(
     id: number,
     patch: {
@@ -239,10 +241,18 @@ export class ApiClient {
       description?: string | null;
       location?: string | null;
       max_concurrency?: number;
+      /** T-131 本地仓库路径 Web 覆盖（null = 清除覆盖回落自报链） */
+      repo_path?: string | null;
     },
   ): Promise<Agent> {
     const res = await this.request<{ agent: Agent }>('PATCH', `/api/agents/${id}`, patch);
     return res.agent;
+  }
+
+  /** T-131 手动重 clone 兜底：hub 下发 repo_sync 帧（agent 幂等 ensureRepo）；
+   *  离线/清单缺/workdir 缺 → hub 409（error 码原文浮出） */
+  async recloneAgent(id: number): Promise<void> {
+    await this.request<{ ok: boolean }>('POST', `/api/agents/${id}/reclone`, {});
   }
 
   /* ---------- tasks ---------- */

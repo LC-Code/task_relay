@@ -613,7 +613,7 @@ describe('AgentsPage', () => {
     renderAgents(agentsRoutes());
     const row = await screen.findByTestId('agent-row-10');
     const labels = Array.from(row.querySelectorAll('td'), (td) => td.getAttribute('data-label'));
-    expect(labels).toEqual(['名称', 'Key 掩码', '状态', '版本', '最近在线', '完成数', '项目', null]);
+    expect(labels).toEqual(['名称', 'Key 掩码', '状态', '版本', '最近在线', '完成数', '项目', '本地路径', null]);
   });
 
 });

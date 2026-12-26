@@ -21,6 +21,8 @@ export interface ProjectRow {
   merge_branch: string | null;
   /** 项目级测试门命令（T-114）：合并前 worktree 内执行；NULL → 跳过测试门 */
   test_command: string | null;
+  /** T-131 远程仓库地址清单（JSON 数组字符串；首=主地址；NULL/损坏=未登记，parseRemoteList 兜底） */
+  remotes_json: string | null;
   color: string;
   description: string | null;
   created_at: string;
@@ -45,6 +47,12 @@ export interface AgentRow {
   install_config_enc: string | null;
   key_mask: string;
   allowed_workdirs: string; // JSON
+  /** T-131 Web 端手动覆盖的本地仓库路径（优先于自报值；NULL = 无覆盖） */
+  repo_path: string | null;
+  /** T-131 agent config 自报的本地仓库路径（REST 上报通道；NULL = 从未自报） */
+  repo_path_self: string | null;
+  /** T-131 最近一次自报的弱校验警告（JSON 数组字符串；不匹配仅警告不阻断） */
+  repo_path_warnings: string | null;
   max_concurrency: number;
   status: 'online' | 'offline';
   last_seen_at: string | null;
@@ -262,7 +270,10 @@ export interface CreateAgentInput {
 export interface CreateProjectInput {
   user_id: number;
   name: string;
-  repo_path: string;
+  /** T-131 可选回退缺省（'' = 未配置；Agent 未自报本地路径时的缺省工作目录） */
+  repo_path?: string;
+  /** T-131 远程仓库地址清单 JSON（序列化后落库；缺省 NULL = 未登记） */
+  remotes_json?: string | null;
   base_branch: string;
   /** 合入分支（T-114）；缺省 NULL → 有效值取 base_branch */
   merge_branch?: string | null;

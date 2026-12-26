@@ -1,10 +1,11 @@
 {
   "name": "@taskrelay/agent",
-  "version": "0.3.22",
+  "version": "0.3.23",
   "type": "module",
   "main": "./dist/index.js",
   "bin": {
-    "taskrelay-agent": "./dist/cli.js"
+    "taskrelay-agent": "./dist/cli.js",
+    "taskrelay-manager": "./dist/manager.js"
   },
   "scripts": {
     "build": "tsc -b && node scripts/gen-version.mjs",

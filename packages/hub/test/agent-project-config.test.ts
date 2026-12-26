@@ -29,7 +29,7 @@ describe('GET /api/agent/project-config（T-114）', () => {
     const r = await ctx.app.inject({ method: 'GET', url: '/api/agent/project-config', headers: agentKey(token) });
 
     expect(r.statusCode).toBe(200);
-    expect(r.json()).toEqual({ merge_branch: 'release', test_command: 'npm run test' });
+    expect(r.json()).toEqual({ merge_branch: 'release', test_command: 'npm run test', remotes: [] });
   });
 
   it('merge_branch 缺省 → 有效值回落 base_branch；test_command 缺省 → null', async () => {
@@ -40,7 +40,7 @@ describe('GET /api/agent/project-config（T-114）', () => {
     const r = await ctx.app.inject({ method: 'GET', url: '/api/agent/project-config', headers: agentKey(token) });
 
     expect(r.statusCode).toBe(200);
-    expect(r.json()).toEqual({ merge_branch: 'main', test_command: null });
+    expect(r.json()).toEqual({ merge_branch: 'main', test_command: null, remotes: [] });
   });
 
   it('无/坏 agent token → 401（机器流量鉴权与用户通道分离）', async () => {

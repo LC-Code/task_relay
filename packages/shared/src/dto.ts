@@ -140,6 +140,45 @@ export const AgentCreatedResponseSchema = z
   })
   .strict();
 
+/* ---------- T-131 项目级远程仓库清单 / Agent 本地路径 ---------- */
+
+/** 远程地址上限（主 + 镜像/多协议）与单条长度上限 */
+export const REMOTES_MAX = 10;
+export const REMOTE_URL_MAX = 2000;
+
+/** 远程地址凭据校验：平台只存 URL 不落任何凭据——拒绝 scheme://user:pass@ 口令形态
+ * （凭据完全靠各机本地 git 环境：SSH key / credential helper）。字符串级校验：
+ * SSH scp 形态 `git@host:path` 的 git 是用户名非凭据（无 scheme:// 前缀）合法放行；
+ * 不做盘符/平台格式假设。token 形态凭据（https://<token>@host）无法格式识别，靠文档纪律约束。 */
+export const REMOTE_URL_CREDENTIAL_RE = /^[a-z][a-z0-9+.-]*:\/\/[^/@\s]*:[^/@\s]*@/i;
+export function isRemoteUrlSafe(url: string): boolean {
+  return !REMOTE_URL_CREDENTIAL_RE.test(url);
+}
+
+/** 字符串数组 JSON 列解析（hub Row → API/web 输出；远程地址清单/弱校验警告共用）：
+ *  损坏/空/非数组 → 空数组；截断上限 REMOTES_MAX */
+export function parseStringArrayJson(json: string | null | undefined): string[] {
+  if (!json) return [];
+  try {
+    const v = JSON.parse(json) as unknown;
+    if (!Array.isArray(v)) return [];
+    return v.filter((x): x is string => typeof x === 'string' && x.length > 0).slice(0, REMOTES_MAX);
+  } catch {
+    return [];
+  }
+}
+
+/** Agent 本地仓库路径自报请求体（POST /api/agent/repo-path，X-Agent-Key）：repo_path =
+ * agent config 自报值；warnings = agent 侧弱校验警告（目录不存在/非 git 仓库/remote 与清单
+ * 不匹配等）——弱校验语义：警告仅记录展示，不阻断上报与派发。 */
+export const AgentRepoPathReportSchema = z
+  .object({
+    repo_path: z.string().min(1).max(4096),
+    warnings: z.array(z.string().min(1).max(2000)).max(10).optional(),
+  })
+  .strict();
+export type AgentRepoPathReport = z.infer<typeof AgentRepoPathReportSchema>;
+
 /**
  * 系统通知 DTO（通知中心模块）：GET /api/notifications 列表项。
  * task_public_id/task_title 由 notifications LEFT JOIN tasks 得出（导航跳转用；

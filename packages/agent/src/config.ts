@@ -42,6 +42,10 @@ export interface AgentConfig {
   claude_cli_path?: string;
   /** 附件缓存容量上限 MB（T-113 LRU 逐出阈值）；缺省 200（DEFAULT_ATTACH_CACHE_MAX_MB）。须为正数 */
   attach_cache_max_mb?: number;
+  /** T-131 本地仓库路径自报（机器本地事实：本 agent 注册对应仓库在本机的绝对路径）。
+   *  启动后经 REST 上报 hub（POST /api/agent/repo-path，弱校验警告随行）；派发取值链
+   *  Web 覆盖 ?? 本自报值 ?? project.repo_path 的中枢位。缺省 = 不自报（hub 回落项目级回退） */
+  repo_path?: string;
 }
 
 export function segmentAwareContains(root: string, target: string): boolean {
@@ -124,6 +128,10 @@ export function validateConfig(raw: unknown, env: ValidateEnv = {}): ValidateRes
   ) {
     errors.push('attach_cache_max_mb');
   }
+  // T-131 本地路径自报：字符串级校验（不做盘符/平台格式假设；存在性/git/remote 匹配为弱校验运行时判）
+  if (c.repo_path !== undefined && (typeof c.repo_path !== 'string' || c.repo_path.trim() === '')) {
+    errors.push('repo_path');
+  }
   if (c.permission_mode === 'bypass' && env.isRoot === true) errors.push('bypass_requires_non_root');
   if (errors.length > 0) return { ok: false, errors };
   return {
@@ -152,6 +160,7 @@ export function validateConfig(raw: unknown, env: ValidateEnv = {}): ValidateRes
       executor_backend: c.executor_backend === 'sdk' ? 'sdk' : 'cli',
       claude_cli_path: typeof c.claude_cli_path === 'string' ? c.claude_cli_path : undefined,
       attach_cache_max_mb: typeof c.attach_cache_max_mb === 'number' ? c.attach_cache_max_mb : undefined,
+      repo_path: typeof c.repo_path === 'string' ? c.repo_path : undefined,
     },
   };
 }

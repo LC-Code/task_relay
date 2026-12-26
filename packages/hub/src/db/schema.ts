@@ -16,8 +16,15 @@ CREATE TABLE IF NOT EXISTS projects (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL REFERENCES users(id),
   name TEXT NOT NULL,
-  repo_path TEXT NOT NULL,
+  -- T-131 远程仓库清单时代：repo_path 降为可选回退缺省（'' = 未配置；派发三级链
+  -- agent 本地路径 ?? repo_path ?? 报错的末位）。语义=「Agent 未自报本地路径时的缺省工作目录」。
+  -- 存量库列保留 NOT NULL（服务层写 '' 表未配置），新库 DDL 直含 DEFAULT ''
+  repo_path TEXT NOT NULL DEFAULT '',
   base_branch TEXT NOT NULL,
+  -- T-131 项目级远程仓库地址清单（JSON 数组字符串：有序，首=主地址，其余=镜像/多协议回退序；
+  -- 只存 URL 不存凭据——凭据靠各机本地 git 环境 SSH key/credential helper；NULL/损坏=未登记）。
+  -- 存量库经 PRAGMA 列迁移补列（db/index.ts）
+  remotes_json TEXT,
   -- T-114 单 Agent 多任务并行（worktree 隔离）：merge_branch=合入分支（缺省 NULL → 有效值取
   -- base_branch，即合回主分支=现状语义）；worktree 切点=origin/<有效值>（切点=落点单主干），
   -- Agent 合并队列 ff 推送落点同此。test_command=项目级测试门命令（合并前 worktree 内执行，
@@ -42,6 +49,15 @@ CREATE TABLE IF NOT EXISTS agents (
   token_enc TEXT,
   key_mask TEXT NOT NULL,
   allowed_workdirs TEXT NOT NULL DEFAULT '[]',
+  -- T-131 Agent 本地仓库路径双列（机器本地事实，机器×项目注册各自维护）：
+  -- repo_path = Web 端手动覆盖值（优先；NULL = 无覆盖）；repo_path_self = agent config 自报值
+  -- （经 POST /api/agent/repo-path REST 通道上报；WS 帧键集被 tp 审计钉死不动）；
+  -- 派发取值链 repo_path ?? repo_path_self ?? project.repo_path（皆缺派发报错）。
+  -- repo_path_warnings = 最近一次自报的弱校验警告 JSON 数组（不匹配仅警告不阻断；Web 展示）。
+  -- 存量库经 PRAGMA 列迁移补列（db/index.ts）
+  repo_path TEXT,
+  repo_path_self TEXT,
+  repo_path_warnings TEXT,
   max_concurrency INTEGER NOT NULL DEFAULT 1,
   status TEXT NOT NULL DEFAULT 'offline',
   last_seen_at TEXT,

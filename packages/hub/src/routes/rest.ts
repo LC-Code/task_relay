@@ -12,6 +12,11 @@ import {
   MessageReplySchema,
   ScheduleRequestSchema,
   PERMISSION_MODES,
+  AgentRepoPathReportSchema,
+  REMOTES_MAX,
+  REMOTE_URL_MAX,
+  isRemoteUrlSafe,
+  parseStringArrayJson,
 } from '@taskrelay/shared';
 import { authenticateBearer } from '../auth/middleware.js';
 import { createHash, randomBytes } from 'node:crypto';
@@ -20,6 +25,7 @@ import { generateAgentToken, hashAgentToken, encryptAgentToken, decryptAgentToke
 import * as repo from '../db/repositories.js';
 import type { ArtifactRow, CreateScheduleInput, ScheduleRow, UploadRow } from '../db/types.js';
 import * as taskService from '../services/task-service.js';
+import { resolveAssignWorkdir } from '../services/workdir.js';
 import { EXEC_REST_DEFAULT, EXEC_REST_MAX, listProjectExecutions } from '../services/execution-history.js';
 import { detectMime, downloadMeta, sanitizeFilename, uploadArtifact, applySvgDownloadGuard } from '../services/artifact-service.js';
 import { materializeChatSvgUploads } from '../services/chat-svg.js';
@@ -47,10 +53,20 @@ const pre = async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
   await authenticateBearer(req, reply);
 };
 
+/** T-131 远程地址清单输入校验：有序字符串数组（首=主地址，其余镜像/多协议回退序）；
+ *  逐条凭据形态校验（平台只存 URL 不落凭据）；空数组合法 = 清空清单 */
+const RemotesListSchema = z
+  .array(z.string().min(1).max(REMOTE_URL_MAX))
+  .max(REMOTES_MAX)
+  .refine((list) => list.every(isRemoteUrlSafe), { message: 'remote_url_credential' });
+
 const ProjectSchema = z
   .object({
     name: z.string().min(1).max(200),
-    repo_path: z.string().min(1).max(4096),
+    /** T-131 可选回退缺省（'' 或缺省 = 未配置；Agent 未自报本地路径时的缺省工作目录） */
+    repo_path: z.string().max(4096).optional(),
+    /** T-131 项目级远程仓库地址清单（主 + 镜像/多协议；只存 URL 不存凭据） */
+    remotes: RemotesListSchema.optional(),
     base_branch: z.string().min(1).max(200),
     /** 合入分支（T-114 worktree 隔离）：缺省 → 有效值取 base_branch（合回主分支=现状语义） */
     merge_branch: z.string().min(1).max(200).optional(),
@@ -78,6 +94,8 @@ const AgentUpdateSchema = z
     description: z.string().max(2000).nullable().optional(),
     location: z.string().max(100).nullable().optional(),
     max_concurrency: z.number().int().min(1).max(8).optional(),
+    /** T-131 本地仓库路径 Web 手动覆盖（优先于 agent 自报值）；null = 清除覆盖回落自报链 */
+    repo_path: z.string().min(1).max(4096).nullable().optional(),
   })
   .strict()
   .refine((o) => Object.keys(o).length > 0);
@@ -97,7 +115,10 @@ const AgentInstallConfigSchema = z
 const ProjectUpdateSchema = z
   .object({
     name: z.string().min(1).max(200).optional(),
-    repo_path: z.string().min(1).max(4096).optional(),
+    /** T-131：'' 或 null = 清除回退缺省（派发三级链末位空 → agent 自报兜底） */
+    repo_path: z.string().max(4096).nullable().optional(),
+    /** T-131 远程地址清单整体覆盖（null = 清空清单；空数组 = 清空同义） */
+    remotes: RemotesListSchema.nullable().optional(),
     base_branch: z.string().min(1).max(200).optional(),
     /** 合入分支（T-114）：null = 恢复缺省（有效值回落 base_branch） */
     merge_branch: z.string().min(1).max(200).nullable().optional(),
@@ -145,22 +166,34 @@ function notFound(reply: FastifyReply): void {
   void reply.code(404).send({ error: 'not_found' });
 }
 
+/** T-131 项目行输出：remotes_json 解析为有序数组附于行内（web 直接消费；列原文不外泄） */
+function withRemotes<T extends { remotes_json: string | null }>(row: T): T & { remotes: string[] } {
+  return { ...row, remotes: parseStringArrayJson(row.remotes_json) };
+}
+
 export async function restRoutes(app: FastifyInstance): Promise<void> {
   /* ---------- projects ---------- */
-  app.get('/api/projects', { preHandler: pre }, (req) => ({ projects: repo.listProjects(req.server.db, req.user!.id) }));
+  app.get('/api/projects', { preHandler: pre }, (req) => ({
+    projects: repo.listProjects(req.server.db, req.user!.id).map(withRemotes),
+  }));
 
   app.post('/api/projects', { preHandler: pre }, async (req, reply) => {
     const parsed = ProjectSchema.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
-    const p = repo.createProject(req.server.db, { user_id: req.user!.id, ...parsed.data });
-    return reply.code(201).send({ project: p });
+    const { remotes, ...rest } = parsed.data;
+    const p = repo.createProject(req.server.db, {
+      user_id: req.user!.id,
+      ...rest,
+      ...(remotes !== undefined ? { remotes_json: JSON.stringify(remotes) } : {}),
+    });
+    return reply.code(201).send({ project: withRemotes(p) });
   });
 
   app.get<{ Params: { id: string } }>('/api/projects/:id', { preHandler: pre }, (req, reply) => {
     const id = Number(req.params.id);
     const p = repo.getProject(req.server.db, id, req.user!.id);
     if (!p) return notFound(reply);
-    return { project: p };
+    return { project: withRemotes(p) };
   });
 
   app.patch<{ Params: { id: string } }>('/api/projects/:id', { preHandler: pre }, async (req, reply) => {
@@ -174,12 +207,18 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     for (const key of ['name', 'repo_path', 'base_branch', 'merge_branch', 'test_command', 'color', 'description'] as const) {
       if (parsed.data[key] !== undefined) {
         sets.push(`${key} = ?`);
-        vals.push(parsed.data[key] as string | null);
+        // T-131：repo_path null = 清除回退缺省 → ''（存量列 NOT NULL 约束）
+        vals.push(key === 'repo_path' && parsed.data[key] === null ? '' : (parsed.data[key] as string | null));
       }
+    }
+    // T-131 远程地址清单：整体覆盖（null/空数组 → NULL 列，parseStringArrayJson 兜底空数组）
+    if (parsed.data.remotes !== undefined) {
+      sets.push('remotes_json = ?');
+      vals.push(parsed.data.remotes !== null && parsed.data.remotes.length > 0 ? JSON.stringify(parsed.data.remotes) : null);
     }
     db.prepare(`UPDATE projects SET ${sets.join(', ')} WHERE id = ?`).run(...vals, id);
     repo.insertAuditLog(db, { actor_id: req.user!.id, actor_type: 'user', action: 'project_update', target: String(id), ip: req.ip });
-    return { project: repo.getProject(db, id, req.user!.id) };
+    return { project: withRemotes(repo.getProject(db, id, req.user!.id)!) };
   });
 
   // 删除守卫：agents/tasks/schedules 任一引用即拒（三表 FK 无级联）
@@ -227,6 +266,8 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
           upgrade_info: parseUpgradeInfo(a.upgrade_state_json),
           upgrade_status,
           needs_upgrade: upgrade_status === 'behind',
+          // T-131 弱校验警告解析数组（覆盖原 JSON 字符串列输出；web 直接渲染）
+          repo_path_warnings: parseStringArrayJson(a.repo_path_warnings),
         };
       }),
     };
@@ -312,6 +353,30 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     return { ok: true, freed_bytes: ack.freed_bytes ?? 0 };
   });
 
+  /** T-131 手动重 clone 兜底（Web 侧）：下发 repo_sync 帧（workdir 三级链解析 + 远程地址清单）；
+   *  agent 侧幂等 ensureRepo（本地缺失自动 clone 主优先镜像回退；已是 git 仓库跳过不碰本地更改）。
+   *  IDOR：非属主 404；离线 409；workdir 三级链皆缺 409 workdir_not_configured；远程清单未登记
+   *  409 remotes_not_configured（clone 无源）。旧 agent 不识别 repo_sync 帧（unknown-frame 安全忽略）。 */
+  app.post<{ Params: { id: string } }>('/api/agents/:id/reclone', { preHandler: pre }, (req, reply) => {
+    const db = req.server.db;
+    const id = Number(req.params.id);
+    const agent = Number.isInteger(id) && id > 0 ? repo.getAgentById(db, id) : null;
+    if (!agent || (agent.user_id !== req.user!.id && req.user!.role !== 'admin')) return reply.code(404).send({ error: 'not_found' });
+    if (agent.status !== 'online' || !wsHub.agentConnected(agent.id)) return reply.code(409).send({ error: 'agent_offline' });
+    const project = repo.getProject(db, agent.project_id, agent.user_id);
+    const remotes = parseStringArrayJson(project?.remotes_json);
+    if (remotes.length === 0) return reply.code(409).send({ error: 'remotes_not_configured' });
+    let workdir: string;
+    try {
+      workdir = resolveAssignWorkdir(agent, project);
+    } catch {
+      return reply.code(409).send({ error: 'workdir_not_configured' });
+    }
+    wsHub.agentSend(agent.id, { type: 'repo_sync', workdir, remotes });
+    repo.insertAuditLog(db, { actor_id: req.user!.id, actor_type: 'user', action: 'agent_reclone', target: String(agent.id), ip: req.ip });
+    return { ok: true };
+  });
+
   app.post('/api/agents', { preHandler: pre }, async (req, reply) => {
     const parsed = AgentCreateSchema.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
@@ -358,7 +423,7 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     }
     const sets: string[] = [];
     const vals: Array<string | number | null> = [];
-    for (const key of ['name', 'project_id', 'description', 'location', 'max_concurrency'] as const) {
+    for (const key of ['name', 'project_id', 'description', 'location', 'max_concurrency', 'repo_path'] as const) {
       if (parsed.data[key] !== undefined) {
         sets.push(`${key} = ?`);
         vals.push(parsed.data[key] as string | number | null);
@@ -366,6 +431,9 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     }
     db.prepare(`UPDATE agents SET ${sets.join(', ')} WHERE id = ?`).run(...vals, agent.id);
     repo.insertAuditLog(db, { actor_id: req.user!.id, actor_type: 'user', action: 'agent_update', target: String(agent.id), ip: req.ip });
+    // T-131 本地路径覆盖落库后补触发派发：配置补齐前被拒派的任务（workdir_not_configured）
+    // 立即有再触发源（否则 pending 任务要等下次 hello/建任务才派）
+    if (parsed.data.repo_path !== undefined) wsHub.dispatchForAgent(agent.id);
     const updated = repo.getAgentById(db, agent.id);
     return { agent: { ...updated, token_hash: undefined, token_enc: undefined } };
   });
@@ -795,7 +863,30 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     if (!agent) return reply.code(401).send({ error: 'unauthorized' });
     const project = repo.getProject(req.server.db, agent.project_id, agent.user_id);
     if (!project) return notFound(reply);
-    return { merge_branch: project.merge_branch ?? project.base_branch, test_command: project.test_command };
+    // T-131 远程地址清单随项目合入配置下发（agent 侧 clone 回退序 + 弱校验 remote 匹配源）
+    return {
+      merge_branch: project.merge_branch ?? project.base_branch,
+      test_command: project.test_command,
+      remotes: parseStringArrayJson(project.remotes_json),
+    };
+  });
+
+  /** T-131 Agent 本地仓库路径自报（X-Agent-Key；REST 通道——hello/assign WS 帧键集被 tp 审计钉死不动）：
+   *  写 repo_path_self + 弱校验警告（repo_path_warnings）。弱校验语义在 agent 侧完成
+   *  （目录存在/git 仓库/remote 与清单匹配，警告不阻断）；hub 侧仅字符串级 schema 校验落库。
+   *  覆盖优先级在派发解析链体现：Web 覆盖 agents.repo_path ?? 自报 repo_path_self ?? project.repo_path。 */
+  app.post('/api/agent/repo-path', { config: AGENT_RATE_LIMIT_CONFIG }, async (req, reply) => {
+    const match = /^Bearer (.+)$/.exec(String(req.headers['x-agent-key'] ?? ''));
+    const agent = match ? repo.getAgentByTokenHash(req.server.db, hashAgentToken(match[1])) : null;
+    if (!agent) return reply.code(401).send({ error: 'unauthorized' });
+    const parsed = AgentRepoPathReportSchema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
+    req.server.db
+      .prepare('UPDATE agents SET repo_path_self = ?, repo_path_warnings = ? WHERE id = ?')
+      .run(parsed.data.repo_path, JSON.stringify(parsed.data.warnings ?? []), agent.id);
+    // T-131 自报落库后补触发派发（同覆盖分支：拒派任务的再触发源）
+    wsHub.dispatchForAgent(agent.id);
+    return { ok: true };
   });
 
   /* ---------- agent 产物上传（X-Agent-Key + multipart） ---------- */

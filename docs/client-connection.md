@@ -415,6 +415,41 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
   agent 报失败 502）→ UI 横幅提示释放字节数或错误码。在途等待期间 agent 重连/supersede：旧连接迟到
   close 不结算等待（仅当前连接才结算），hub 在新连接 hello 时**补发 cache_clear** 收敛 ack。
 
+### 1.13 项目级远程仓库清单、Agent 本地路径与机器级 Manager（T-131）
+
+仓库绝对路径是**机器本地事实**（同项目两台机器目录约定不同，项目级单值覆盖不了）——
+本任务把「是哪个仓库」收归项目级、「在我机器上在哪」收归 Agent 注册级，并把安装形态收敛为机器级 Manager。
+
+- **项目级远程地址清单**：`projects.remotes_json`（JSON 数组字符串：有序，首 = 主地址，其余 = 镜像/多协议
+  回退序；如 GitHub SSH/HTTPS 与 Gitee 并存）。**只存 URL 不存凭据**（凭据完全靠各机本地 git 环境：
+  SSH key / credential helper）；hub REST 层以 `isRemoteUrlSafe` 拒绝 `scheme://user:pass@` 口令形态。
+  `projects.repo_path` 降为**可选回退缺省**（'' = 未配置；语义 = 「Agent 未自报本地路径时的缺省工作目录」）。
+- **Agent 本地路径**（数据模型保持单项目绑定、token 全表唯一不动；新增双列）：
+  `agents.repo_path` = Web 手动覆盖（优先）；`agents.repo_path_self` = agent config `repo_path` 自报
+  （**REST 上报通道** `POST /api/agent/repo-path`，X-Agent-Key——hello/assign WS 帧键集被 tp 审计钉死不动）；
+  `agents.repo_path_warnings` = 最近一次自报的弱校验警告 JSON 数组。
+  **弱校验**（agent 侧 `repo-clone.ts validateLocalRepo`）：目录存在 + 是 git 仓库 + `git remote` 与项目
+  远程清单归一匹配（剥 scheme/userinfo/.git 后比 host/path，多协议归一）；**不匹配仅警告不阻断**；
+  不做盘符/平台格式假设，字符串级校验。
+- **派发三级链**（hub `services/workdir.ts resolveAssignWorkdir`，任务与聊天线程共用）：
+  `workdir = agent.repo_path ?? agent.repo_path_self ?? project.repo_path`；皆缺派发被拒、信息明确
+  （任务保持 pending 不产僵尸 assigned；聊天侧皆缺 '' 由 agent 侧 ChatAssignSchema min(1) 拒收浮出）。
+  agent 侧 `assertWorkdirAllowed` 白名单门禁不变。
+- **自动 clone**（agent `repo-clone.ts ensureRepoCloned`）：派发/聊天/重 clone 三入口共用——本地缺失
+  按远程清单序 clone（主优先、镜像回退；父目录递归创建）；已是 git 仓库**幂等跳过不碰本地更改**；
+  存在非 git → 报错不破坏现场（人工处置）。remotes 经 `GET /api/agent/project-config`（扩展 `remotes` 键）
+  拉取缓存；clone 失败 fail 帧 `repo_unavailable` 浮出。Web 手动兜底：Agents 编辑弹窗「重新 clone」→
+  `POST /api/agents/:id/reclone` → hub 下发 **`repo_sync` 帧**（workdir 三级链解析值 + 清单；新下行帧先例
+  同 cache_clear，旧 agent unknown-frame 安全忽略）。
+- **机器级 Manager**（agent `manager.ts`，`deploy/manager-install.sh` 安装）：一机装一次，
+  `~/.taskrelay/manager.json` = {hub_url, defaults, keys:[{label, agent_token, allowed_workdirs?}]}
+  ——集中持本机 key 组（每机器×项目注册一把独立 key，同项目两机 = 两条注册 = 两把 key）。
+  按 key 生成 worker config（`workers/<label>/config.json`）并 spawn 同包 `dist/cli.js`（worker = 既有
+  单 agent daemon，零改动复用）。治理闭环：worker 退避重启（1s→30s 封顶）；**升级换包**（worker 见专用
+  退出码 75 自退——`TASKRELAY_MANAGER=1` 注入 restartImpl）→ Manager 重启全部 worker（机器级 dist 共享）；
+  manager.json mtime 热加载（加 key 拉起 / 删 key 停 / token 轮换重启）；**key 对账**每 60s 按 token 探
+  install-config，401（Web 重置后）→ worker 暂停告警待新 key 注入（网络错误不动作防误杀）。
+
 ## 2. Web 接入
 - 登录→JWT（localStorage v1 取舍）；REST Bearer；WS 一次性 ticket（POST /api/ws/ticket→
   30s 单次原子→wss://…/api/ws?ticket=；nginx 日志脱敏；timingSafeEqual）
