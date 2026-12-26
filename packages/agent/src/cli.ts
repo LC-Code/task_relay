@@ -3,11 +3,10 @@ import { chmodSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { WebSocket } from 'ws';
 import { query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
 import { AGENT_CAPS } from '@taskrelay/shared';
 import { assertWorkdirAllowed, loadConfig } from './config.js';
-import { AgentConnection, type Transport } from './ws-client.js';
+import { AgentConnection, createWsTransport } from './ws-client.js';
 import { runTask, PERMISSION_MAP, type AssignFrame, type RunnerDeps } from './runner.js';
 import { handleChatAssign, type ChatAssignFrame } from './chat-runner.js';
 import { buildSteerStream, handleTaskInjectFrame, TaskInjectBridge, type InjectItem, type SteerWiring } from './inject-bridge.js';
@@ -484,8 +483,11 @@ async function main(): Promise<void> {
 
   const conn: AgentConnection = new AgentConnection({
     token: cfg.agent_token,
+    // T-130：握手超时（缺省 15s）在 createWsTransport 收口——服务器半冻结（TCP 通、
+    // TLS/Upgrade 挂）时超时掐断 → error→close → 退避重连接管，杜绝永久静默失联
     transportFactory: () =>
-      new WebSocket(hubWsUrl, { headers: { authorization: `Bearer ${cfg.agent_token}` } }) as unknown as Transport,
+      createWsTransport(hubWsUrl, { headers: { authorization: `Bearer ${cfg.agent_token}` } }),
+    log: (m) => console.error(`[taskrelay-agent] ${m}`),
     handlers: {
       getHello: () => ({
         protocol: 1,
