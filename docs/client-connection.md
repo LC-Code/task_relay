@@ -395,6 +395,15 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
 - **Agent 下载重试**（attachments.ts `fetchWithRetry`）：429/5xx/网络错有界指数退避（≤4 次尝试，
   base 500ms ×2^n，尊重 `Retry-After`（秒/HTTP-date，上限 30s））；404/403 等即失败不重试；
   重试耗尽保持原失败码语义（`http_<status>` / 网络错误消息）。
+- **T-121 演进（认证感知限速 + 前端轮询治理）**：T-113 修复后正常浏览器流量仍能打穿全局 120/分
+  （聊天面板 2s 全量轮询 ~30 次/分 + sessions/notifications 反复拉取）——全局限速改认证感知：
+  持有效 JWT（keyGenerator 内 `verifySession` 纯验签）→ `u:<user_id>` 桶 **600/分**（max 为
+  `(req,key)` 函数按桶前缀取配额）；无/坏 token → `ip:` 桶维持 120/分（攻击者无 token，防攻击
+  语义完整保留）；`/api/agent/*`（agent tr_ token 非 JWT 验签失败落 ip 桶）与 auth 严格限速仍走
+  路由级覆盖（独立 store 桶，语义不变）。前端同步治理：AgentChatPanel 2s 全量轮询降级为**断线
+  兜底**（WS open 零轮询，帧驱动 + 帧后单轮 REST 校准；closed/connecting 期启轮，重连校准后停）；
+  会话未读（chatUnread）撤 10s 定时轮询改帧驱动 + 重连校准（与通知中心同构）；notifications
+  本就帧驱动（首屏一次 REST），未动。
 - **Agent 缓存优先**（attach-cache.ts）：持久根 `<配置目录>/attach-cache/<channel>/<id>/`
   （channel=artifacts|uploads 前缀消歧——两表 id 命名空间独立可撞）；任务/聊天两通道共用机制；
   命中直拷 destDir 免回源，未命中回源并回写；逐出=容量 LRU（entry 目录 mtime 为使用时间，

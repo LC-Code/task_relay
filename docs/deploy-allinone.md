@@ -117,8 +117,9 @@ node agent-install.mjs --hub ws://47.94.48.220:8082 --token tr_xxx \
 
 - **TLS 已上线**（2026-12-21）：Caddy 443 + Let's Encrypt IP 证书（§8），taskrelay 只绑 loopback，明文 HTTP 入口已关闭。
   遗留项：无 HSTS（Caddy 未加，IP 站点意义有限）；agent token 同样走 HTTPS ✓。
-- **限速桶共享**：nginx 反代后 hub 见 `request.ip=127.0.0.1`（未开 trustProxy），全局 120/分桶所有用户共享——
-  与两容器版现状一致，非本次引入；如需按真实 IP 限速，hub 侧开 Fastify `trustProxy` 后再收紧。
+- **限速语义（T-121 后）**：hub 已开 `trustProxy` 回跳谓词（按真实客户端 IP 分桶）+ 认证感知配额——
+  持有效 JWT 的请求按 `u:<user_id>` 桶 600/分，无/坏 token 按 IP 桶 120/分（匿名防攻击保留）；
+  `/api/agent/*` 独立 600/分、登录严格限速路由级覆盖不动。反代单桶共享问题（T-113 前）已消除。
 - **数据备份**：SQLite WAL checkpoint 后文件级备份 `/data` 卷，runbook 见 docs/architecture.md §7。
 
 ## 7. 本地验证（不动现有 8080/8081 两容器栈）

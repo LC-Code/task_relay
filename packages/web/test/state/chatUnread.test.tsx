@@ -159,6 +159,51 @@ describe('useChatUnread（T-115 会话未读）', () => {
     socketStore.disconnect();
   });
 
+  it('T-121 轮询治理：非正打开会话回复帧 → toast 入队 + REST 校准刷新（角标随帧增长）', async () => {
+    let unread = 0;
+    const { calls } = fakeApi(
+      routeTable({
+        'GET /api/chat/sessions': () => ({ body: { sessions: [listItem({ id: 7, topic: 'T', unread_count: unread })] } }),
+      }),
+    );
+    const { socketStore, hook } = setup(null);
+    await waitFor(() => expect(hook.result.current.totalUnread).toBe(0));
+    socketStore.connect();
+    await vi.waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
+    lastSocket().simulateOpen();
+    // hub 时序：回复落库（未读 +1）→ 推帧 → 前端帧驱动 REST 校准拉到新未读
+    unread = 1;
+    lastSocket().simulateMessage(agentReplyFrame(7));
+    await waitFor(() => expect(hook.result.current.totalUnread).toBe(1));
+    expect(hook.result.current.toasts).toHaveLength(1);
+    // 初始 1 次 + 帧驱动校准 ≥1 次（无定时轮询——调用数在无帧时静止）
+    expect(calls.filter((c) => c.method === 'GET').length).toBeGreaterThanOrEqual(2);
+    const stable = calls.length;
+    await new Promise((r) => setTimeout(r, 60));
+    expect(calls.length).toBe(stable);
+    socketStore.disconnect();
+  });
+
+  it('T-121 轮询治理：WS 重连 → 全量刷新校准（断线窗口错过的未读变化收敛）', async () => {
+    let unread = 0;
+    fakeApi(
+      routeTable({
+        'GET /api/chat/sessions': () => ({ body: { sessions: [listItem({ id: 7, unread_count: unread })] } }),
+      }),
+    );
+    const { socketStore, hook } = setup(null);
+    await waitFor(() => expect(hook.result.current.totalUnread).toBe(0));
+    socketStore.connect();
+    await vi.waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
+    lastSocket().simulateOpen();
+    unread = 4; // 断线期间服务端落库的未读（无帧可达）
+    lastSocket().simulateClose();
+    await waitFor(() => expect(MockWebSocket.instances).toHaveLength(2)); // 退避 5ms 自动重连
+    lastSocket().simulateOpen(); // 重连成功 → onReconnect 校准
+    await waitFor(() => expect(hook.result.current.totalUnread).toBe(4));
+    socketStore.disconnect();
+  });
+
   it('client=null（未认证）→ 惰性不发请求、状态清零', async () => {
     const { calls } = fakeApi(routeTable({}));
     const hook = renderHook(() => useChatUnread(null, null, null));

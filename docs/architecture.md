@@ -230,7 +230,8 @@ Web 端由既有 task.status / task.message(question) 帧驱动防抖 REST 校�
 - **审计日志 audit_logs**：auth+admin+key 操作全记录；admin 中间件+负向测试
 - 凭据卫生：config 0600/0700；token 不进 argv/ps/日志；init stdin；**per-repo git deploy key
   0600 存 taskrelay home**；EnvironmentFile 600
-- 限速：auth 5/分（IP+邮箱）；API 120/分/用户；agent 端点独立桶+全局上限；上传 maxFileSize+配额；
+- 限速：auth 5/分（IP+邮箱）；**API 认证感知分桶（T-121）：持有效 JWT → `u:<user_id>` 桶 600/分，
+  无/坏 token → `ip:<req.ip>` 桶 120/分（匿名防攻击语义保留）**；agent 端点独立桶+全局上限；上传 maxFileSize+配额；
   trustedProxy；**资源上限：重组 ≤5MB/每任务事件上限/调度上限/cron 最小间隔 5min**
 - 部署：测试期 127.0.0.1；nginx body/超时/脱敏/trustedProxy；CORS 白名单+HSTS；data/ 不静态挂载+
   **卷属主 0700+备份 runbook**；**生产 error envelope（不回显堆栈/SQL）**；CSP default-src 'self'

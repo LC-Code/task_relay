@@ -40,7 +40,8 @@ type ChatSummaryHintPhase = { phase: 'running' } | { phase: 'done' } | { phase: 
  *  onFirstSend 由父层调原子建会话接口（建会话+落首条+派发一步完成，零孤儿）；
  *  成功后父层绑定会话并以 key 重挂载本组件为绑定态（消息经首轮轮询上屏）。
  * 实时性（P1）：`chat.event` 帧（USER_PUSH 第 8 帧）→ 按消息 id 去重合并，亚秒级到达；
- * REST 全量轮询保留作断线重连校准/降级兜底（会话消息量小，2s 间隔）。
+ * REST 全量轮询仅在 WS 断线期间作兜底校准（T-121 轮询治理：WS open 时零轮询，会话消息
+ * 量小、帧驱动 + 帧后单轮 REST 校准已覆盖实时性——持续性轮询曾参与打穿全局 API 限速配额）。
  * 总结元回合终态监测：summarizeFromId（请求行 id）之后的 summary 行 = 成功（携 session.summary）；
  * 请求行 failed = 失败（error 码转中文指引）；经 onSummarySettled 回调对话框层回填表单。
  * 创建信息卡时间线落位（T-104）：每条摘要记录行（kind=summary）按其序渲染一张只读卡落入
@@ -237,6 +238,18 @@ export function AgentChatPanel({
     settledRef.current = false;
   }, [summarizeFromId]);
 
+  const store = useWsStore();
+  // T-121 轮询治理：2s 全量轮询降级为断线兜底——WS open 期间零轮询（实时性由 chat.event
+  // 帧驱动 + 帧后单轮 REST 校准覆盖）；断线（closed/connecting/idle）恢复轮询校准，重连
+  // open 后自动停（effect 因 wsOpen 翻转重建，首轮 tick 即重连校准）。store 为 null（测试
+  // 未包 Provider / 未认证挂载窗口）时恒按断线兜底，与旧全时轮询行为兼容。
+  const [wsOpen, setWsOpen] = useState(() => store?.getStatus() === 'open');
+  useEffect(() => {
+    if (!store) return;
+    setWsOpen(store.getStatus() === 'open');
+    return store.onStatusChange((s) => setWsOpen(s === 'open'));
+  }, [store]);
+
   useEffect(() => {
     if (sessionId === null) return; // 草稿态无会话可轮询
     let alive = true;
@@ -269,21 +282,20 @@ export function AgentChatPanel({
       void tick();
     };
     void tick();
-    const timer = setInterval(() => {
+    const timer = wsOpen ? null : setInterval(() => {
       void tick();
     }, pollIntervalMs);
     return () => {
       alive = false;
-      clearInterval(timer);
+      if (timer !== null) clearInterval(timer);
       tickRef.current = () => undefined;
     };
-  }, [api, sessionId, pollIntervalMs]);
+  }, [api, sessionId, pollIntervalMs, wsOpen]);
 
   // chat.event 实时帧（P1 第 8 帧）：按消息 id 去重合并（已存在=状态推进替换，不存在=追加排序），
   // 随后立即 REST 校准一轮（summary 终态判定依赖 session.summary，帧载荷不携带）。
   // T-102：kind=tool_activity 合成行（id=负数回合 id、不落库）在此拦截——不进消息流、不触发校准，
   // 追加为「思考中」活动条行（回合切换自动重置）；回合结束行随 pending 消失由下方 effect 清除
-  const store = useWsStore();
   useEffect(() => {
     if (!store || sessionId === null) return;
     return store.onFrame((frame) => {

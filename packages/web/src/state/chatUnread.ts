@@ -6,21 +6,20 @@ import type { UserSocketStore } from '../ws/socket';
 /**
  * 会话未读与回复提醒状态（T-115，独立于通知中心——会话消息不进 notifications 表）。
  *
- * 数据流：
- * - 轮询 GET /api/chat/sessions（10s，与 ChatsPage 列表轮询同频双通道）→ sessions +
- *   totalUnread（各会话 unread_count 之和，侧栏「会话」入口角标）；
+ * 数据流（T-121 轮询治理：撤 10s 定时轮询，改帧驱动 + 重连校准，与通知中心同构）：
+ * - 首屏 REST 一次 GET /api/chat/sessions → sessions + totalUnread（各会话 unread_count
+ *   之和，侧栏「会话」入口角标）；
  * - WS `chat.event` 帧（kind=message 且 role=agent，即 Agent 回复落库下行）：
  *   · 命中正打开会话（activeSessionId === session_id）→ POST :id/read 上报已读 + 即时刷新
  *     ——停留期间持续收敛，不产生未读；
- *   · 非正打开会话 → 入 toast 队列（右下角「Agent 回复了」提醒，点击跳会话）。
- * - activeSessionId 变化（打开/切换会话）→ 立即上报已读 + 刷新（打开即清零，不等轮询）。
+ *   · 非正打开会话 → 入 toast 队列（右下角「Agent 回复了」提醒，点击跳会话）+ 刷新列表
+ *     更新角标（未读 +1 落在 frame 驱动的 REST 校准上）。
+ * - activeSessionId 变化（打开/切换会话）→ 立即上报已读 + 刷新（打开即清零，不等帧）。
+ * - WS 重连 → 全量刷新校准（断线期间错过的回复帧在此收敛）。
  *
- * 不新增 WS 帧（7 帧漂移锁）；轮询兜底断线场景（重连由 socket store 校准信号覆盖，帧驱动
- * 即时性以 WS 在线为前提）。
+ * 不新增 WS 帧（7 帧漂移锁）；无定时轮询——角标即时性以 WS 在线为前提，断线窗口内的
+ * 陈旧角标由重连校准收敛（他端已读上报无推送帧，同样靠下一帧/重连刷新收敛）。
  */
-
-/** 未读列表轮询间隔（ChatsPage LIST_POLL_MS 同频；独立轻查询，量级 ≤100 行） */
-const UNREAD_POLL_MS = 10_000;
 
 /** 单条回复 toast（ChatToasts 渲染；key 递增防重） */
 export interface ChatReplyToast {
@@ -91,7 +90,7 @@ export function useChatUnread(client: ApiClient | null, store: UserSocketStore |
     [client, refresh],
   );
 
-  // 初始加载 / 轮询（登出 → client=null → 状态清零）
+  // 初始加载（首屏 REST 一次；登出 → client=null → 状态清零）
   useEffect(() => {
     if (!client) {
       sessionsRef.current = null;
@@ -100,8 +99,6 @@ export function useChatUnread(client: ApiClient | null, store: UserSocketStore |
       return;
     }
     refresh();
-    const timer = setInterval(refresh, UNREAD_POLL_MS);
-    return () => clearInterval(timer);
   }, [client, refresh]);
 
   // 打开/切换会话：立即上报已读 + 刷新（打开即清零；帧回调对停留期新回复兜同一路径）
@@ -110,10 +107,11 @@ export function useChatUnread(client: ApiClient | null, store: UserSocketStore |
     markRead(activeSessionId);
   }, [client, activeSessionId, markRead]);
 
-  // WS 帧驱动：Agent 回复 → 正打开会话上报已读 / 其他会话入 toast 队列
+  // WS 帧驱动 + 重连校准：Agent 回复 → 正打开会话上报已读 / 其他会话入 toast 队列并刷新角标；
+  // 重连 → 全量刷新（断线窗口内错过的回复帧/他端已读在此收敛）
   useEffect(() => {
     if (!store) return;
-    return store.onFrame((frame) => {
+    const offFrame = store.onFrame((frame) => {
       if (!isAgentReplyFrame(frame)) return;
       if (activeRef.current === frame.session_id) {
         markRead(frame.session_id); // 正看着：立即上报已读（toast 抑制）
@@ -129,8 +127,14 @@ export function useChatUnread(client: ApiClient | null, store: UserSocketStore |
         snippet: snippet === '' ? '（图片消息）' : snippet,
       };
       setToasts((prev) => [...prev, toast].slice(-5));
+      refresh(); // 未读数随回复增长（REST 校准一拍；他端已读无帧，随下一帧/重连收敛）
     });
-  }, [store, markRead]);
+    const offReconnect = store.onReconnect(() => refresh());
+    return () => {
+      offFrame();
+      offReconnect();
+    };
+  }, [store, markRead, refresh]);
 
   const dismissToast = useCallback((key: number): void => {
     setToasts((prev) => prev.filter((t) => t.key !== key));

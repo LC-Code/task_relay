@@ -41,7 +41,7 @@ interface State {
 }
 
 function setup(state: State, props: Partial<ComponentProps<typeof AgentChatPanel>> = {}, opts: { backoffBaseMs?: number } = {}) {
-  fakeApi((call) => {
+  const { calls } = fakeApi((call) => {
     if (call.method === 'GET' && call.path === '/api/chat/sessions/1') {
       return { status: 200, body: { session: state.sess ?? session(), messages: state.messages, last_id: state.messages.at(-1)?.id ?? null } };
     }
@@ -59,7 +59,7 @@ function setup(state: State, props: Partial<ComponentProps<typeof AgentChatPanel
     </SocketProvider>,
   );
   store.connect();
-  return { store, ...view };
+  return { store, calls, ...view };
 }
 
 async function openSocket(): Promise<MockWebSocket> {
@@ -111,7 +111,9 @@ describe('AgentChatPanel × chat.event 实时帧', () => {
     const state: State = { messages: [] };
     setup(state, { pollIntervalMs: 600_000 });
     const sock = await openSocket();
-    state.messages = [msg({ id: 2, role: 'agent', content: '别人的消息' })];
+    // REST 侧保持空（T-121 起 openSocket 的状态翻转即触发一轮校准 tick）——
+    // 断言窗口内唯一可能的消息来源是帧；他会话帧被忽略 → 面板无 agent 气泡
+    state.messages = [];
     sock.simulateMessage(chatEvent(999, msg({ id: 2, role: 'agent', content: '别人的消息' })));
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.queryByTestId('chat-msg-agent')).toBeNull();
@@ -263,5 +265,48 @@ describe('AgentChatPanel × 回合内工具活动（T-102）', () => {
     sock.simulateMessage(activity(9, 'Glob', '第二回合列文件'));
     await waitFor(() => expect(screen.getByTestId('chat-tool-row-0')).toHaveTextContent('第二回合列文件'));
     expect(screen.getAllByTestId(/^chat-tool-row-/)).toHaveLength(1); // 旧回合行已随清除重置
+  });
+});
+
+/* ---------- 轮询治理（T-121）：2s 全量轮询降级为断线兜底 ---------- */
+
+describe('AgentChatPanel × 轮询治理（T-121）', () => {
+  const countPoll = (calls: { method: string; path: string }[]): number => calls.filter((c) => c.method === 'GET' && c.path === '/api/chat/sessions/1').length;
+
+  it('WS open → 定时轮询停止（open 窗口内零周期请求）；断线 → 兜底轮询恢复；重连 → 校准后停', async () => {
+    const state: State = { messages: [] };
+    const { store, calls } = setup(state, { pollIntervalMs: 20 }, { backoffBaseMs: 60_000 });
+    const sock = await openSocket();
+    // open 前（connecting/idle）兜底轮询在跑；open 后 effect 翻转停轮——窗口内至多一次状态
+    // 翻转首轮校准 tick；若停轮失效，20ms 间隔 200ms 内会有 ~10 次增长
+    const t0 = countPoll(calls);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(countPoll(calls) - t0).toBeLessThanOrEqual(1);
+
+    // 断线 → 兜底轮询恢复（20ms 周期持续增长；重连退避 60s 不会自动抢跑）
+    sock.simulateClose();
+    const t1 = countPoll(calls);
+    await waitFor(() => expect(countPoll(calls)).toBeGreaterThan(t1 + 3), { timeout: 2000 });
+
+    // 退避窗口内手动重连成功 → 校准一轮 + 停轮
+    store.connect();
+    await vi.waitFor(() => expect(MockWebSocket.instances).toHaveLength(2));
+    lastSocket().simulateOpen();
+    await new Promise((r) => setTimeout(r, 100)); // 状态翻转重建 effect + 首轮校准落地
+    const t2 = countPoll(calls);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(countPoll(calls) - t2).toBeLessThanOrEqual(1);
+  });
+
+  it('store 为 null（未包 Provider）→ 保持全时兜底轮询（降级环境行为不回退）', async () => {
+    const state: State = { messages: [] };
+    const { calls } = fakeApi((call) => {
+      if (call.method === 'GET' && call.path === '/api/chat/sessions/1') {
+        return { status: 200, body: { session: session(), messages: state.messages, last_id: null } };
+      }
+      return { status: 404, body: { error: 'not_found' } };
+    });
+    render(<AgentChatPanel session={session()} onClose={() => undefined} pollIntervalMs={20} />);
+    await waitFor(() => expect(countPoll(calls)).toBeGreaterThan(2), { timeout: 2000 });
   });
 });

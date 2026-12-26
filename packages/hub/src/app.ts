@@ -5,6 +5,7 @@ import rateLimit from '@fastify/rate-limit';
 import compress from '@fastify/compress';
 import type Database from 'better-sqlite3';
 import { authRoutes, type EmailBuckets } from './auth/routes.js';
+import { verifySession } from './auth/tokens.js';
 import { wsGateway, wsHub, type GatewayOptions } from './ws/gateway.js';
 import { restRoutes } from './routes/rest.js';
 import { chatRoutes } from './routes/chat-routes.js';
@@ -38,6 +39,10 @@ export interface AppOptions {
   logger?: FastifyBaseLogger | false;
 }
 
+/** T-121 限速配额（全局 1 分钟窗；/api/agent/* 与 auth 严格限速走路由级覆盖不受此值影响） */
+export const USER_RATE_LIMIT_MAX = 600;
+export const ANON_RATE_LIMIT_MAX = 120;
+
 /**
  * Hub Fastify 实例装配：CORS 白名单 + 全局限速 + 统一错误 envelope（生产不回显堆栈/SQL）。
  * 路由挂载顺序：auth → （后续 phase：tasks/agents/projects/schedules/artifacts/ws）。
@@ -59,9 +64,30 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
 
   await app.register(cors, { origin: opts.corsOrigins ?? false });
   await app.register(multipart, { limits: { fileSize: 20 * 1024 * 1024 } });
-  // 全局限速 120/分（浏览器流量）；/api/agent/* 机器流量独立高配额见 rest.ts AGENT_RATE_LIMIT；
-  // 登录等严格限速路由级覆盖不动（auth/routes.ts）
-  await app.register(rateLimit, { max: 120, timeWindow: '1 minute' });
+  // T-121 认证感知限速：桶键按身份分维度——持有效 JWT（Bearer session token）→ u:<user_id>
+  // 桶放宽 600/分（浏览器正常流量 >120/分，此前按 IP 全局 120 配额被自己流量打穿，基础请求
+  // 都被 429）；无/坏 token → ip:<req.ip> 桶维持 120/分，匿名防攻击语义完整保留（攻击者
+  // 无有效 token，仍被 IP 限速）。keyGenerator 里 verifySession 为纯 jose 验签（无 DB 查询）；
+  // 坏 token 验签失败落 IP 桶，由路由级认证链 401，限速计数照常（先限速后认证）。
+  // /api/agent/*（rest.ts AGENT_RATE_LIMIT 600/分）与登录严格限速（auth/routes.ts 5/分）
+  // 走路由级 config 覆盖：独立 store 桶互不干扰、继承本 keyGenerator——agent tr_ token 非
+  // JWT 验签失败落 ip 桶，与原按 req.ip 分桶语义一致。
+  await app.register(rateLimit, {
+    timeWindow: '1 minute',
+    keyGenerator: async (req) => {
+      const match = /^Bearer (.+)$/.exec(req.headers.authorization ?? '');
+      if (match) {
+        try {
+          const claims = await verifySession(req.server.jwtSecret as string, match[1]);
+          return `u:${claims.id}`;
+        } catch {
+          /* 坏 token 落 IP 桶 */
+        }
+      }
+      return `ip:${req.ip}`;
+    },
+    max: (_req, key) => (key.startsWith('u:') ? USER_RATE_LIMIT_MAX : ANON_RATE_LIMIT_MAX),
+  });
   // T-90 gzip 压缩：hub 进程内压缩覆盖全部部署形态（生产 Caddy 边缘配置不在仓库，
   // 只改 nginx 容器 gzip 到不了浏览器）；threshold 1KB 以下小响应不压（省 CPU）
   await app.register(compress, { threshold: 1024 });
