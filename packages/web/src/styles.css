@@ -2389,13 +2389,70 @@ button.tree-group-label:hover {
   justify-content: space-between;
   gap: 8px;
 }
-.chats-item-project {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text);
+/* 卡片首行主题（T-115 重排）：PC 与移动端同构——主题替代原项目名占首行 */
+.chats-item-topic {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text);
+}
+/* 未读角标（T-115）：红底白字计数（卡片首行右端 / 移动端 top 行徽章旁） */
+.chats-item-unread {
+  flex: none;
+  min-width: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+  line-height: 18px;
+}
+/* 次行（T-115）：项目 chip + 状态徽章 + 任务号互跳链接 */
+.chats-item-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.chats-item-side {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+/* 归属项目 chip（T-115 降级为次行小 chip；原为首行标题文字） */
+.chats-item-project {
+  flex: none;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  padding: 1px 8px;
+  border-radius: 4px;
+}
+/* 任务号互跳链接（T-115）：卡片 button 内 span 承载（HTML 禁嵌套交互元素），accent 下划线 */
+.chats-item-task {
+  flex: none;
+  font-size: 11px;
+  color: var(--accent);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.chats-item-task:hover,
+.chats-item-task:focus-visible {
+  color: var(--text);
 }
 .chat-status-badge {
   flex: none;
@@ -4742,6 +4799,12 @@ a.notification-main:hover {
   border-color: var(--warn);
   color: var(--warn);
 }
+/* 会话回复 toast 徽章（T-115）：独立于任务类配色（chat accent 弱底） */
+.notification-chip.chat-reply {
+  border-color: #38bdf855;
+  color: var(--accent);
+  background: #38bdf814;
+}
 
 .notification-task {
   display: flex;
@@ -5133,17 +5196,7 @@ a.notification-main:hover {
     white-space: nowrap;
   }
 
-  /* 会话卡移动端精简（T-69）：主题行单行截断（替代项目名行） */
-  .chats-item-topic {
-    flex: 1 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-weight: 600;
-    font-size: 13px;
-    color: var(--text);
-  }
+  /* 会话卡移动端：主题行样式已全局化（T-115 PC 同构），此处不再重复 */
 
   /* 会话列表（设计稿④）：单列全宽 */
   .chats-list.m-full {

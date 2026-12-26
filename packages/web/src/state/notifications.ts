@@ -23,12 +23,16 @@ export interface NotificationCenter {
   markAllRead: () => Promise<void>;
 }
 
-/** 通知触发帧判别：task.status 任意迁移；task.message 仅 question（待确认通知新增） */
+/** 通知触发帧判别：task.status 任意迁移；task.message 仅 question（待确认通知新增）；
+ *  chat.event（T-115）仅 kind=message：会话回复帧入同一防抖刷新通道——通知中心本体仍纯
+ *  任务类（无会话条目，刷新无副作用），挂在同一触发通道保证两套提醒帧驱动语义一致；
+ *  tool_activity 等高频合成帧不触发（避免无谓刷新） */
 function isNotificationTrigger(frame: unknown): boolean {
   if (typeof frame !== 'object' || frame === null) return false;
   const f = frame as { type?: unknown; message?: { kind?: unknown } };
   if (f.type === 'task.status') return true;
   if (f.type === 'task.message') return f.message?.kind === 'question';
+  if (f.type === 'chat.event') return f.message?.kind === 'message';
   return false;
 }
 

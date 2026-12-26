@@ -303,6 +303,10 @@ export type ChatSummaryDTO = z.infer<typeof ChatSummarySchema>;
 /**
  * 会话列表项（GET /api/chat/sessions?project_id=&status=[&q=]）：会话页按项目浏览历史会话。
  * preview = 最近一条对话消息（kind=message）内容单行截断（无消息 → null）；
+ * topic = 会话主题（T-115 列表卡片首行）：summary.title 优先，缺省回退首条用户消息
+ * 单行截断（无任何来源 → null）；
+ * unread_count = 未读 Agent 回复数（T-115：last_read_message_id 之后 role=agent 且
+ * kind=message 的行数；打开会话上报已读即清零；旧 hub 缺省容错 default 0）；
  * message_count = 对话消息条数（不含 summarize_request/summary 元回合）；
  * match = 搜索命中信息（T-81：仅 q 参数检索时非 null）——topic=主题命中（snippet null，
  * 主题本身已在行内展示）；content=内容命中（snippet=命中消息片段，命中窗口截断）；
@@ -316,8 +320,12 @@ export const ChatSessionListItemSchema = z
     summary: ChatSummarySchema.nullable(),
     /** 绑定任务引用（同 ChatSessionSchema.task：converted 徽章/接续入口/伴随标识） */
     task: ChatSessionTaskRefSchema.nullable(),
+    /** 会话主题（T-115 首行）：summary.title 优先，缺省回退首条用户消息单行截断（旧 hub 缺省容错） */
+    topic: z.string().nullable().default(null),
     preview: z.string().nullable(),
     message_count: z.number().int().nonnegative(),
+    /** 未读 Agent 回复数（T-115）：last_read_message_id 之后 role=agent kind=message 行数（旧 hub 缺省容错） */
+    unread_count: z.number().int().nonnegative().default(0),
     match: z
       .object({ kind: z.enum(['topic', 'content']), snippet: z.string().nullable() })
       .nullable()

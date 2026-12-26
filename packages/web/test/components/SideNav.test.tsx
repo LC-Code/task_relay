@@ -82,6 +82,21 @@ describe('SideNav 侧边导航', () => {
     renderNav({ active: 'stats' });
     expect(screen.getByTestId('nav-stats')).toHaveAttribute('aria-current', 'page');
   });
+
+  it('会话入口角标（T-115）：缺省/0 隐藏；正数显示；>99 封顶 99+；与通知角标互不干扰', () => {
+    renderNav();
+    expect(screen.queryByTestId('chats-badge')).toBeNull();
+
+    cleanup();
+    renderNav({ chatsUnreadCount: 5 });
+    expect(screen.getByTestId('chats-badge')).toHaveTextContent('5');
+    expect(screen.queryByTestId('notifications-badge')).toBeNull();
+
+    cleanup();
+    renderNav({ chatsUnreadCount: 120, unreadCount: 2 });
+    expect(screen.getByTestId('chats-badge')).toHaveTextContent('99+');
+    expect(screen.getByTestId('notifications-badge')).toHaveTextContent('2');
+  });
 });
 
 describe('SideNav 三段布局：中部项目过滤区 + 底部用户面板入口', () => {

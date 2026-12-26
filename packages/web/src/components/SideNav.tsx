@@ -14,6 +14,8 @@ export interface SideNavProps {
   active: 'board' | 'notifications' | 'archive' | 'stats' | 'chats' | 'agents' | 'projects' | 'schedules' | 'admin';
   /** 系统通知未读数（通知中心模块；0/缺省 → 不显示角标） */
   unreadCount?: number;
+  /** 会话未读数之和（T-115：各会话未读 Agent 回复数求和；0/缺省 → 不显示角标） */
+  chatsUnreadCount?: number;
   onLogout: () => void;
   /** 中部项目过滤区：用户所属项目列表（null = 加载中） */
   projects?: Project[] | null;
@@ -68,6 +70,7 @@ export function SideNav({
   wsStatus,
   active,
   unreadCount,
+  chatsUnreadCount,
   onLogout,
   projects,
   selectedProjectId,
@@ -117,6 +120,11 @@ export function SideNav({
               {item.key === 'notifications' && unreadCount !== undefined && unreadCount > 0 ? (
                 <span className="nav-badge" data-testid="notifications-badge" aria-label={`${unreadCount} 条未读通知`}>
                   {unreadCount > 99 ? '99+' : unreadCount}
+                </span>
+              ) : null}
+              {item.key === 'chats' && chatsUnreadCount !== undefined && chatsUnreadCount > 0 ? (
+                <span className="nav-badge" data-testid="chats-badge" aria-label={`${chatsUnreadCount} 条未读会话消息`}>
+                  {chatsUnreadCount > 99 ? '99+' : chatsUnreadCount}
                 </span>
               ) : null}
             </a>

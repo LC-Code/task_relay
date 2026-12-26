@@ -9,7 +9,7 @@ import { NewTaskDialog, type FollowupSourceInfo } from '../components/NewTaskDia
 import { Select } from '../components/Select';
 import { ApiError } from '../api/client';
 import { CHAT_STATUS_LABELS, chatErrorText } from '../constants';
-import { formatDateTime, formatRelativeTime } from '../format';
+import { formatRelativeTime } from '../format';
 import { useChatImages } from '../hooks/useChatImages';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { usePendingImagesLightbox } from '../hooks/usePendingImagesLightbox';
@@ -361,8 +361,56 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
     );
   };
 
-  /** 会话列表项：移动端 = 主题行 + 状态徽章 + 消息数/相对时间（T-69 精简，约 2 行）；
-   *  PC 左列 = 项目名行 + 预览 + 消息数/精确时间（原形态不动）；搜索时追加命中片段行 */
+  /** 卡片首行主题（T-115）：hub topic 聚合（summary.title 优先，回退首条用户消息）；
+   *  旧 hub 无 topic 字段 → 回退 preview/summary.title；空会话 → 占位文案 */
+  const topicLineOf = (s: ChatSessionListItem): string => s.topic ?? s.preview ?? (s.summary ? s.summary.title : null) ?? '（暂无消息）';
+
+  /** 卡片未读数（T-115）：正打开的会话视为已读（本地投影即时清零；服务端由 useChatUnread 上报） */
+  const unreadOf = (s: ChatSessionListItem): number => (s.id === selectedId ? 0 : (s.unread_count ?? 0));
+
+  /** 卡片任务号互跳（T-115）：绑定任务引用（converted 归档/active 伴随）→ T-<n> 链接。
+   *  卡片本体是 button（HTML 不允许嵌套 button/a 交互元素）→ span role=link 承载，
+   *  点击 stopPropagation 不触发打开会话；Enter 激活保持键盘可达 */
+  const taskLink = (s: ChatSessionListItem): ReactElement | null => {
+    const ref = s.task;
+    if (!ref) return null;
+    return (
+      <span
+        role="link"
+        tabIndex={0}
+        className="chats-item-task"
+        data-testid={`chats-item-task-${s.id}`}
+        title={`跳转到${!isTerminal(ref.status) ? '伴随' : ''}任务 ${ref.public_id}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          navigate(`#/task/${ref.public_id}`);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.stopPropagation();
+            navigate(`#/task/${ref.public_id}`);
+          }
+        }}
+      >
+        {ref.public_id}
+      </span>
+    );
+  };
+
+  /** 未读角标（T-115）：红底白字计数（>99 折叠），无未读不渲染 */
+  const unreadBadge = (s: ChatSessionListItem): ReactElement | null => {
+    const unread = unreadOf(s);
+    if (unread <= 0) return null;
+    return (
+      <span className="chats-item-unread" data-testid={`chats-item-unread-${s.id}`} aria-label={`${unread} 条未读回复`}>
+        {unread > 99 ? '99+' : unread}
+      </span>
+    );
+  };
+
+  /** 会话列表项（T-115 信息层级重排）：首行=主题+未读角标；次行=项目 chip+状态徽章+任务号；
+   *  预览 ≤2 行；meta=消息数+相对时间（PC 弃带秒精确时间）。移动端同构（项目名并入 meta 行）。
+   *  搜索时追加命中片段行（T-81 形态不变） */
   const sessionItems = visible.map((s) => (
     <li key={s.id}>
       <button
@@ -376,30 +424,43 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
           <>
             <span className="chats-item-top">
               <span className="chats-item-topic" data-testid={`chats-item-topic-${s.id}`}>
-                {s.preview ?? (s.summary ? s.summary.title : '（暂无消息）')}
+                {topicLineOf(s)}
               </span>
-              <span className={`chat-status-badge ${s.status}`} data-testid={`chats-status-${s.id}`}>
-                {CHAT_STATUS_LABELS[s.status] ?? s.status}
+              <span className="chats-item-side">
+                {unreadBadge(s)}
+                <span className={`chat-status-badge ${s.status}`} data-testid={`chats-status-${s.id}`}>
+                  {CHAT_STATUS_LABELS[s.status] ?? s.status}
+                </span>
               </span>
             </span>
-            {/* 无消息时主题行已示「（暂无消息）」，meta 不再重复「0 条消息」 */}
-            <span className="chats-item-meta hint">
-              {s.message_count > 0 ? `${s.message_count} 条消息 · ` : ''}
-              {formatRelativeTime(s.updated_at)}
+            <span className="chats-item-sub">
+              {taskLink(s)}
+              {/* 无消息时主题行已示「（暂无消息）」，meta 不再重复「0 条消息」（T-69 精简形态不变） */}
+              <span className="chats-item-meta hint">
+                {s.message_count > 0 ? `${s.message_count} 条消息 · ` : ''}
+                {formatRelativeTime(s.updated_at)}
+              </span>
             </span>
             {matchLine(s)}
           </>
         ) : (
           <>
             <span className="chats-item-top">
+              <span className="chats-item-topic" data-testid={`chats-item-topic-${s.id}`}>
+                {topicLineOf(s)}
+              </span>
+              {unreadBadge(s)}
+            </span>
+            <span className="chats-item-sub">
               <span className="chats-item-project">{projectName(s.project_id)}</span>
               <span className={`chat-status-badge ${s.status}`} data-testid={`chats-status-${s.id}`}>
                 {CHAT_STATUS_LABELS[s.status] ?? s.status}
               </span>
+              {taskLink(s)}
             </span>
-            <span className="chats-item-preview">{s.preview ?? (s.summary ? s.summary.title : '（暂无消息）')}</span>
+            {s.preview !== null ? <span className="chats-item-preview">{s.preview}</span> : null}
             <span className="chats-item-meta hint">
-              {s.message_count} 条消息 · {formatDateTime(s.updated_at)}
+              {s.message_count} 条消息 · {formatRelativeTime(s.updated_at)}
             </span>
             {matchLine(s)}
           </>
@@ -574,7 +635,7 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
                     {CHAT_STATUS_LABELS[selected.status] ?? selected.status}
                   </span>
                   <span className="hint">
-                    {projectName(selected.project_id)} · {formatDateTime(selected.updated_at)}
+                    {projectName(selected.project_id)} · {formatRelativeTime(selected.updated_at)}
                   </span>
                   {/* converted 复活指引（T-94）：输入已解禁，首条消息经复活端点续聊 */}
                   {selected.status === 'converted' ? (

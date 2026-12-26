@@ -14,11 +14,13 @@ import { StatsPage } from './pages/StatsPage';
 import { TaskDetailPage } from './pages/TaskDetailPage';
 import { MobileMorePage } from './pages/MobileMorePage';
 import { NotificationToasts } from './components/NotificationToasts';
+import { ChatToasts } from './components/ChatToasts';
 import { SideNav, type SideNavProps } from './components/SideNav';
 import { NewTaskDialog } from './components/NewTaskDialog';
 import { BottomTabs, type MobileTab } from './components/mobile/BottomTabs';
 import { useIsMobile } from './hooks/useIsMobile';
 import { AuthProvider, useAuth } from './state/auth';
+import { useChatUnread } from './state/chatUnread';
 import { useNotificationCenter } from './state/notifications';
 import { useProjectFilter } from './state/projectFilter';
 import { navigate, useHashRoute, type Route } from './router';
@@ -113,6 +115,12 @@ function Shell(): ReactElement {
 
   // 系统通知中心（单例状态：侧边栏角标 + 通知页同源；仅认证期激活）
   const notifications = useNotificationCenter(status === 'authed' ? client : null, store);
+  // 会话未读与回复提醒（T-115，独立于通知中心）：侧栏/Tab「会话」角标 + 非正打开会话回复 toast；
+  // 正打开会话 = 路由在 #/chats/:id（route.sessionId），停留期回复即时上报已读不弹 toast
+  const chats = useChatUnread(status === 'authed' ? client : null, store, route.name === 'chats' ? (route.sessionId ?? null) : null);
+  const chatToasts = (
+    <ChatToasts toasts={chats.toasts} onDismiss={chats.dismissToast} />
+  );
 
   // 侧栏中部项目过滤区（T-39）：项目列表 + 看板/归档页过滤选择单点持有
   const projectFilter = useProjectFilter();
@@ -168,7 +176,12 @@ function Shell(): ReactElement {
       <SocketProvider store={store}>
         <div className="mobile-shell" data-testid="mobile-shell">
           <main className="mobile-main">{pageContent}</main>
-          <BottomTabs active={mobileTabOf(route)} unreadCount={notifications.unreadCount} onAdd={() => setAddOpen(true)} />
+          <BottomTabs
+            active={mobileTabOf(route)}
+            unreadCount={notifications.unreadCount}
+            chatsUnreadCount={chats.totalUnread}
+            onAdd={() => setAddOpen(true)}
+          />
           {addOpen && projectFilter.projects ? (
             <NewTaskDialog
               projects={projectFilter.projects}
@@ -181,8 +194,8 @@ function Shell(): ReactElement {
               }}
             />
           ) : null}
-          {/* 悬浮通知 toast（与通知中心同源；未认证 items=null → 不渲染） */}
-          <NotificationToasts center={notifications} />
+          {/* 悬浮通知 toast（与通知中心同源；未认证 items=null → 不渲染；children=会话回复 toast 同栈堆叠） */}
+          <NotificationToasts center={notifications}>{chatToasts}</NotificationToasts>
         </div>
       </SocketProvider>
     );
@@ -197,6 +210,7 @@ function Shell(): ReactElement {
             wsStatus={wsStatus}
             active={activeNavOf(route)}
             unreadCount={notifications.unreadCount}
+            chatsUnreadCount={chats.totalUnread}
             onLogout={() => void logout()}
             projects={projectFilter.projects}
             selectedProjectId={projectFilter.selectedId}
@@ -204,8 +218,8 @@ function Shell(): ReactElement {
           />
         ) : null}
         <main className="app-main">{pageContent}</main>
-        {/* 悬浮通知 toast（与通知中心同源；未认证 items=null → 不渲染） */}
-        <NotificationToasts center={notifications} />
+        {/* 悬浮通知 toast（与通知中心同源；未认证 items=null → 不渲染；children=会话回复 toast 同栈堆叠） */}
+        <NotificationToasts center={notifications}>{chatToasts}</NotificationToasts>
       </div>
     </SocketProvider>
   );

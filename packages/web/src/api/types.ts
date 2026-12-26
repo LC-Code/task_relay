@@ -347,8 +347,12 @@ export interface ChatSessionListItem {
   /** 绑定任务引用（converted 徽章/接续入口 + active 伴随标识） */
   task?: ChatSessionTaskRef | null;
   summary: ChatSummary | null;
+  /** 会话主题（T-115 列表卡片首行）：summary.title 优先，回退首条用户消息截断（旧 hub 缺省容错） */
+  topic?: string | null;
   preview: string | null;
   message_count: number;
+  /** 未读 Agent 回复数（T-115：last_read_message_id 之后 agent 回复行数；旧 hub 缺省容错） */
+  unread_count?: number;
   /** 搜索命中信息（T-81：仅 q 检索时非 null）——topic=主题命中（snippet null）；
    *  content=内容命中（snippet=命中片段）；未检索恒 null（旧 hub 缺省容错） */
   match?: { kind: 'topic' | 'content'; snippet: string | null } | null;

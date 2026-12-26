@@ -57,9 +57,13 @@ export function openDatabase(path: string): HubDb {
     if (!projectCols.some((c) => c.name === name)) db.prepare(`ALTER TABLE projects ADD COLUMN ${ddl}`).run();
   }
   // 存量 chat_sessions 表列迁移：source_task_id=接续源任务内部 id（需求沟通聊天接续上下文，
-  // 无 FK 同 tasks.chat_session_id 先例；归属+同项目校验在服务层）
+  // 无 FK 同 tasks.chat_session_id 先例；归属+同项目校验在服务层）；
+  // last_read_message_id=已读游标（T-115 未读角标：打开会话/发消息推进，列表据此聚合 unread_count）
   const chatCols = db.prepare('PRAGMA table_info(chat_sessions)').all() as Array<{ name: string }>;
-  const chatAdds: Array<[string, string]> = [['source_task_id', 'source_task_id INTEGER']];
+  const chatAdds: Array<[string, string]> = [
+    ['source_task_id', 'source_task_id INTEGER'],
+    ['last_read_message_id', 'last_read_message_id INTEGER'],
+  ];
   for (const [name, ddl] of chatAdds) {
     if (!chatCols.some((c) => c.name === name)) db.prepare(`ALTER TABLE chat_sessions ADD COLUMN ${ddl}`).run();
   }

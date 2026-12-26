@@ -8,6 +8,8 @@ export interface BottomTabsProps {
   active: MobileTab;
   /** 通知未读数（0/缺省 → 不显示角标） */
   unreadCount?: number;
+  /** 会话未读数之和（T-115：各会话未读 Agent 回复数求和；0/缺省 → 不显示角标） */
+  chatsUnreadCount?: number;
   /** 中央＋：新建任务（任意页面一键直达） */
   onAdd: () => void;
 }
@@ -32,12 +34,11 @@ const TAB_ITEMS: TabLinkItem[] = [
  * 中央＋为栏内主色圆形按钮（不凸出、无标签）；激活槽药丸高亮 + 主题色 + 加粗；
  * 通知槽带未读角标。设计稿：cc_center docs/mobile-app-shell-mockup-v1.svg。
  */
-export function BottomTabs({ active, unreadCount, onAdd }: BottomTabsProps): ReactElement {
+export function BottomTabs({ active, unreadCount, chatsUnreadCount, onAdd }: BottomTabsProps): ReactElement {
   return (
     <nav className="bottom-tabs" data-testid="bottom-tabs" aria-label="主导航">
-      {TAB_ITEMS.slice(0, 2).map((item) => (
-        <TabLink key={item.key} item={item} active={active} />
-      ))}
+      <TabLink item={TAB_ITEMS[0]} active={active} />
+      <TabLink item={TAB_ITEMS[1]} active={active} chatsUnreadCount={chatsUnreadCount} />
       <button type="button" className="tab-add" data-testid="tab-add" aria-label="新建任务" onClick={onAdd}>
         <Icon name="plus" size={20} />
       </button>
@@ -47,7 +48,17 @@ export function BottomTabs({ active, unreadCount, onAdd }: BottomTabsProps): Rea
   );
 }
 
-function TabLink({ item, active, unreadCount }: { item: TabLinkItem; active: MobileTab; unreadCount?: number }): ReactElement {
+function TabLink({
+  item,
+  active,
+  unreadCount,
+  chatsUnreadCount,
+}: {
+  item: TabLinkItem;
+  active: MobileTab;
+  unreadCount?: number;
+  chatsUnreadCount?: number;
+}): ReactElement {
   const isActive = item.key === active;
   return (
     <a
@@ -61,6 +72,11 @@ function TabLink({ item, active, unreadCount }: { item: TabLinkItem; active: Mob
       {item.key === 'notifications' && unreadCount !== undefined && unreadCount > 0 ? (
         <span className="tab-badge" data-testid="tab-unread-badge" aria-label={`${unreadCount} 条未读通知`}>
           {unreadCount > 99 ? '99+' : unreadCount}
+        </span>
+      ) : null}
+      {item.key === 'chats' && chatsUnreadCount !== undefined && chatsUnreadCount > 0 ? (
+        <span className="tab-badge" data-testid="tab-chats-badge" aria-label={`${chatsUnreadCount} 条未读会话消息`}>
+          {chatsUnreadCount > 99 ? '99+' : chatsUnreadCount}
         </span>
       ) : null}
     </a>

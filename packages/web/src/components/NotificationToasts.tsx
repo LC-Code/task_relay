@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { NOTIFICATION_LABELS } from '../constants';
 import type { NotificationCenter } from '../state/notifications';
 import type { Notification } from '../api/types';
@@ -26,9 +26,12 @@ export const MAX_VISIBLE_TOASTS = 5;
 export interface NotificationToastsProps {
   /** 通知中心状态（Shell 层 useNotificationCenter 单例注入；与侧边栏角标/通知页同源） */
   center: NotificationCenter;
+  /** 追加渲染进同一堆叠容器的浮层卡（T-115 会话回复 toast：独立数据源共用容器防两
+   *  fixed 定位重叠，与任务通知 toast 同一冒泡栈）；无任务 toast 时有 children 仍渲染容器 */
+  children?: ReactNode;
 }
 
-export function NotificationToasts({ center }: NotificationToastsProps): ReactElement | null {
+export function NotificationToasts({ center, children }: NotificationToastsProps): ReactElement | null {
   const { items } = center;
   /** 当前展示中的通知（旧→新；渲染序即栈序，最新在最下） */
   const [toasts, setToasts] = useState<Notification[]>([]);
@@ -79,7 +82,7 @@ export function NotificationToasts({ center }: NotificationToastsProps): ReactEl
     setToasts((prev) => prev.filter((n) => n.id !== id));
   }, []);
 
-  if (toasts.length === 0) return null;
+  if (toasts.length === 0 && children == null) return null;
 
   const open = (n: Notification): void => {
     void center.markRead(n.id);
@@ -91,6 +94,7 @@ export function NotificationToasts({ center }: NotificationToastsProps): ReactEl
       {toasts.map((n) => (
         <ToastCard key={n.id} n={n} onDismiss={dismiss} onOpen={open} />
       ))}
+      {children}
     </div>
   );
 }

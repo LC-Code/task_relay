@@ -119,6 +119,16 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
+  /** 打开会话上报已读（T-115 未读角标）：已读游标推进到会话当前最大消息 id（任意 kind），
+   *  列表 unread_count 随之清零；非属主/不存在 → 404。幂等：重复上报游标只前进不后退。
+   *  读侧操作不 bump updated_at（不影响列表排序）；无 body（服务端自算 MAX(id)，防伪造/乱序） */
+  app.post<{ Params: { id: string } }>('/api/chat/sessions/:id/read', { preHandler: pre }, (req, reply) => {
+    const id = parseSessionId(req, reply);
+    if (id === null) return;
+    if (!chatService.markChatSessionRead(req.server.db, req.user!.id, id)) return notFound(reply);
+    return reply.code(204).send();
+  });
+
   /** 关闭会话（人工弃置；T-β）：仅未绑定的 active 会话可关——绑定任务存续期为伴随频道,
    *  人工「结束」禁用（非终态任务绑定 → 409 chat_session_bound,先处理任务：取消/等待完成）;
    *  converted（已转化归档）不可弃置 → 409 session_not_active（接续入口保留在归档态）;

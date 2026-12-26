@@ -154,10 +154,12 @@ describe('ChatsPage（会话中心）', () => {
     };
     harness(state);
     await waitFor(() => expect(screen.getByTestId('chats-list')).toBeInTheDocument());
-    expect(screen.getAllByText('proj-a').length).toBe(2); // 两个会话同项目
+    expect(screen.getAllByText('proj-a').length).toBe(2); // 两个会话同项目（T-115：项目 chip 次行）
     expect(screen.getByTestId('chats-status-1')).toHaveTextContent('进行中');
     expect(screen.getByTestId('chats-status-2')).toHaveTextContent('已结束');
-    expect(screen.getByText('想加导出功能')).toBeInTheDocument();
+    // T-115：主题行与预览行同显会话内容（hub topic 缺省时回退 preview）——逐行精确断言
+    expect(screen.getAllByText('想加导出功能').length).toBe(2);
+    expect(screen.getByTestId('chats-item-topic-1')).toHaveTextContent('想加导出功能');
     expect(screen.getByTestId('chats-count')).toHaveTextContent('1 个进行中 · 2 个会话');
   });
 

@@ -71,6 +71,10 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
   -- 接续源任务内部 id（无 FK 同 tasks.chat_session_id 先例：源任务归档/删除不违会话外键；
   -- 归属+同项目校验在服务层；首轮 prompt 烘入【源任务上下文】；存量库经 PRAGMA 列迁移补列）
   source_task_id INTEGER,
+  -- 会话内已读游标（T-115 未读角标）：已读到的最大 chat_messages.id（NULL=从未读过）；
+  -- 打开会话 POST :id/read 推进到当前 MAX(id)，用户发消息时顺带推进（只前进不后退）；
+  -- 未读数 = 之后 role=agent 且 kind=message 的行数；存量库经 PRAGMA 列迁移补列
+  last_read_message_id INTEGER,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );

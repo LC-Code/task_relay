@@ -413,6 +413,31 @@
   全仓 2074 绿，覆盖率 lines 94-96%；一次性 hub E2E（~/taskrelay-verify/e2e-idle-timeout.mjs）
   17 断言全过（活动帧转发/负数合成 id/定态迟到帧丢弃/提醒恰好一条/回答后不再提醒/
   fail{idle_timeout} 落 failed）；可视化验收 2 图（思考中活动条 3 行 + 等待提醒卡片）。
+
+## 会话中心卡片重排 + 会话未读角标/回复 toast（2026-12-26；T-115 交付）
+- [x] shared 先行：`ChatSessionListItemDTO` +`topic`（summary.title 优先，回退首条用户消息
+  单行截断，无来源 null）+`unread_count`（last_read_message_id 之后 role=agent 且 kind=message
+  行数；旧 hub 缺省容错 default）；web `ChatSessionListItem` 类型镜像同步。
+- [x] hub：`chat_sessions` +`last_read_message_id` 列（DDL 直含 + PRAGMA 幂等迁移）；列表
+  聚合子查询补 first_user_message/unread_count（chat_fail 只置用户行 failed 不落 agent 行
+  → 失败不计未读）；`POST /api/chat/sessions/:id/read` 已读上报（归属校验 404 语义、服务端
+  自算 MAX(id) 防伪造、幂等只前进、不 bump updated_at 不影响排序）；用户发消息三路径
+  （原子建会话/复活/普通发送）顺带推进游标——自发消息即已读。
+- [x] web：`useChatUnread` 独立状态 hook（10s 轮询聚合 totalUnread + chat.event 帧驱动——
+  正打开会话回复 → POST read 上报+即时刷新（toast 抑制）；其他会话回复 → toast 入队上限 5，
+  topic 取自本地列表）；`ChatToasts` 卡序列复用 NotificationToasts 堆叠容器（children 注入
+  防双 fixed 容器重叠；30s 自动消失、点击跳 `#/chats/:id`）；`isNotificationTrigger`
+  +chat.event(kind=message) 同通道防抖刷新（通知中心本体仍纯任务类）。
+- [x] web 卡片重排（T-115）：首行=主题+未读角标（红底计数 >99 折叠，正打开会话本地投影
+  清零）；次行=项目 chip+状态徽章+任务号互跳（span role=link 承载——button 内禁嵌套交互
+  元素，Enter 键盘可达，stopPropagation 不触发打开会话）；meta=消息数+相对时间（PC 弃带秒
+  精确时间，详情栏同步）；移动端保持 T-69 精简形态仅加未读角标+任务号；侧栏「会话」入口
+  与移动端 BottomTabs 会话 Tab 各加未读和角标（与通知角标互不干扰）。
+- [x] 测试：hub chat-unread.test.ts 12 例（topic 四来源/未读计数口径/read 上报与幂等/非属主
+  404/发消息推进游标/存量库 PRAGMA 迁移）+ web chatUnread hook 6 例（轮询聚合/帧驱动
+  toast 与抑制/read 上报/上限裁剪/未认证惰性）+ ChatToasts 5 例 + ChatsPage 卡片 9 例 +
+  SideNav/BottomTabs 角标；全仓全绿，覆盖率 lines 94-96%；可视化验收 3 图（列表重排形态/
+  toast+卡片角标+侧栏角标三齐现/打开会话未读清零），假 agent WS 端到端 chat_reply 触发。
 ## 里程碑验收
 - M1（P0-P1）：Hub 启动；主表/对账全分支/守卫/IDOR(body 引用)/审计/DST 测试全绿
 - M2（P2）：真机 Agent 跑通 SDK 任务（ASK 答复恢复/abort 取消/sandbox 硬门/洁净检查/降级切换）

@@ -298,6 +298,7 @@ export function createChatSessionWithFirstMessageForUser(
       )
       .run(sessionRow.id, content, attachmentsJson);
     const messageRow = db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(Number(mInfo.lastInsertRowid)) as ChatMessageRow;
+    advanceReadCursor(db, sessionRow.id, messageRow.id); // 首条消息即已读（T-115：用户自发消息不计未读）
     return { session: sessionRow, message: messageRow };
   })();
   const prompt = buildChatTurnPrompt(db, session, content, project, refs.attachments);
@@ -359,6 +360,7 @@ export function reviveChatSessionWithFirstMessageForUser(
       )
       .run(row.id, content, attachmentsJson);
     const m = db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(Number(mInfo.lastInsertRowid)) as ChatMessageRow;
+    advanceReadCursor(db, s.id, m.id); // 复活首条消息即已读（T-115）
     return { session: s, message: m };
   })();
   const prompt = buildChatTurnPrompt(db, sessionRow, content, project, refs.attachments);
@@ -420,7 +422,7 @@ export function countActiveBoundTasks(db: Database.Database, chatSessionId: numb
 
 /* ---------- 会话列表（T-63 会话中心：按项目浏览历史会话） ---------- */
 
-/** 列表行形状（会话列 + 相关子查询聚合的 preview / message_count / 绑定任务引用） */
+/** 列表行形状（会话列 + 相关子查询聚合的 preview / message_count / 绑定任务引用 / topic / 未读数） */
 interface SessionListRow {
   id: number;
   project_id: number;
@@ -428,6 +430,8 @@ interface SessionListRow {
   summary_json: string | null;
   preview: string | null;
   message_count: number;
+  first_user_message: string | null;
+  unread_count: number;
   bound_public_id: string | null;
   bound_status: string | null;
   created_at: string;
@@ -440,6 +444,17 @@ function previewOf(content: string | null): string | null {
   const oneLine = content.replace(/\s+/g, ' ').trim();
   if (oneLine.length <= CHAT_SESSION_PREVIEW_MAX) return oneLine || null;
   return `${oneLine.slice(0, CHAT_SESSION_PREVIEW_MAX - 1)}…`;
+}
+
+/** 会话主题（T-115 列表卡片首行）：summary.title 优先（单行化防御 Agent 生成带换行），
+ *  缺省回退首条用户消息单行截断；两者皆无 → null（web 显示「（暂无消息）」占位） */
+function topicOf(summaryJson: string | null, firstUserMessage: string | null): string | null {
+  if (summaryJson !== null) {
+    const title = parseSummaryJson(summaryJson)?.title ?? null;
+    const oneLine = previewOf(title);
+    if (oneLine !== null) return oneLine;
+  }
+  return previewOf(firstUserMessage);
 }
 
 /** LIKE 通配符转义（\ % _）：配对 SQL 端 `ESCAPE '\'`——用户关键字按字面匹配，不吞通配符 */
@@ -489,6 +504,9 @@ function matchOf(db: Database.Database, sessionId: number, summaryJson: string |
 /**
  * 会话列表（属主全部会话；可选按项目/状态过滤/关键字检索）：active 优先 + updated_at 倒序，
  * 上限 CHAT_SESSION_LIST_LIMIT。preview = 最近一条对话消息（kind=message）单行截断；
+ * topic = 会话主题（T-115 首行：summary.title 优先，回退首条用户消息单行截断）；
+ * unread_count = 未读 Agent 回复数（T-115：last_read_message_id 之后 role=agent kind=message
+ * 行数——chat_fail 只置用户行 failed 不落 agent 行，失败不计未读，打开会话后可见 failed 行）；
  * message_count = 对话消息条数（元回合不计）；task = 绑定任务引用（T-β 互链：converted
  * 徽章/接续入口 + active 伴随标识）。
  * q（T-81 关键字检索）：主题（summary_json $.title）LIKE ∪ 消息正文 EXISTS 子查询，
@@ -525,6 +543,8 @@ export function listChatSessionsForUser(
       `SELECT s.id, s.project_id, s.status, s.summary_json, s.created_at, s.updated_at,
         (SELECT m.content FROM chat_messages m WHERE m.chat_session_id = s.id AND m.kind = 'message' ORDER BY m.id DESC LIMIT 1) AS preview,
         (SELECT COUNT(*) FROM chat_messages m WHERE m.chat_session_id = s.id AND m.kind = 'message') AS message_count,
+        (SELECT m2.content FROM chat_messages m2 WHERE m2.chat_session_id = s.id AND m2.role = 'user' AND m2.kind = 'message' ORDER BY m2.id ASC LIMIT 1) AS first_user_message,
+        (SELECT COUNT(*) FROM chat_messages m3 WHERE m3.chat_session_id = s.id AND m3.kind = 'message' AND m3.role = 'agent' AND m3.id > COALESCE(s.last_read_message_id, 0)) AS unread_count,
         (SELECT t.public_id FROM tasks t WHERE t.chat_session_id = s.id ORDER BY t.id DESC LIMIT 1) AS bound_public_id,
         (SELECT t2.status FROM tasks t2 WHERE t2.chat_session_id = s.id ORDER BY t2.id DESC LIMIT 1) AS bound_status
        FROM chat_sessions s
@@ -542,12 +562,35 @@ export function listChatSessionsForUser(
     task: r.bound_public_id !== null && r.bound_status !== null
       ? { public_id: r.bound_public_id, status: r.bound_status as ChatSessionTaskRef['status'] }
       : null,
+    topic: topicOf(r.summary_json, r.first_user_message),
     preview: previewOf(r.preview),
     message_count: r.message_count,
+    unread_count: r.unread_count,
     match: q !== null ? matchOf(db, r.id, r.summary_json, q) : null,
     created_at: r.created_at,
     updated_at: r.updated_at,
   }));
+}
+
+/** 已读游标推进（只前进不后退）：last_read_message_id = max(现值, messageId)。
+ *  打开会话上报（ messageId=当前 MAX(id)）与用户发消息（messageId=新落行 id）共用 */
+function advanceReadCursor(db: Database.Database, sessionId: number, messageId: number): void {
+  db.prepare(
+    'UPDATE chat_sessions SET last_read_message_id = MAX(COALESCE(last_read_message_id, 0), ?) WHERE id = ?',
+  ).run(messageId, sessionId);
+}
+
+/** 打开会话上报已读（T-115）：游标推进到会话当前最大消息 id（任意 kind——task_progress 等
+ *  下行行一并视为已读），返回是否命中属主会话（路由层据 false 404）。
+ *  读侧操作：不 bump updated_at（不影响列表排序） */
+export function markChatSessionRead(db: Database.Database, userId: number, sessionId: number): boolean {
+  const session = getChatSessionRow(db, sessionId, userId);
+  if (!session) return false;
+  const maxId = (db
+    .prepare('SELECT COALESCE(MAX(id), 0) AS n FROM chat_messages WHERE chat_session_id = ?')
+    .get(session.id) as { n: number }).n;
+  advanceReadCursor(db, session.id, maxId);
+  return true;
 }
 
 /** 项目内在线 Agent（聊天派发目标；连接存活由路由层经 wsHub.agentConnected 复核） */
@@ -706,6 +749,8 @@ export function postChatMessageForUser(
     )
     .run(session.id, content, attachmentsJson, injectFlow ? 'judging' : null);
   const row = db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(Number(info.lastInsertRowid)) as ChatMessageRow;
+  // 用户发消息即视为已读此前全部消息（T-115：回复前必已见上下文，游标只前进不后退）
+  advanceReadCursor(db, session.id, row.id);
   if (injectFlow) {
     const prompt = buildInjectVerdictPrompt(boundTask!, content, refs.attachments);
     return {
