@@ -170,15 +170,22 @@ describe('StatsPage 摘要条与区块齐全（定稿 v10 冻结维度）', () =
     expect(donut).toHaveTextContent('70 个存量任务近似');
   });
 
-  it('直方图：五桶标签与计数 + 尾部占比；优先级条 urgent→low 序与时长', async () => {
+  it('直方图：五桶轨道条行（桶名左/轨道宽按计数占比/计数右对齐）+ 尾部占比；优先级条 urgent→low 序与时长', async () => {
     harness(ADMIN);
     await waitFor(() => expect(screen.getByTestId('stats-histogram')).toBeInTheDocument());
     const hist = screen.getByTestId('stats-histogram');
     for (const label of ['<10m', '10-60m', '1-4h', '4-12h', '>12h']) {
       expect(hist).toHaveTextContent(label);
     }
+    // 轨道条行结构：与优先级/失败分布同款行模式（listitem = 桶名 + 轨道 + 右对齐计数）
+    const histRows = within(hist).getAllByRole('listitem');
+    expect(histRows).toHaveLength(5);
     expect(screen.getByTestId('hist-count-<10m')).toHaveTextContent('40');
     expect(screen.getByTestId('hist-count->12h')).toHaveTextContent('5');
+    // 轨道宽按桶计数占最大值比例（max=40：40→100%、35→88%、5→13%）
+    expect(screen.getByTestId('hist-row-<10m').querySelector('.hist-bar')).toHaveStyle({ width: '100%' });
+    expect(screen.getByTestId('hist-row-10-60m').querySelector('.hist-bar')).toHaveStyle({ width: '88%' });
+    expect(screen.getByTestId('hist-row->12h').querySelector('.hist-bar')).toHaveStyle({ width: '13%' });
     expect(hist).toHaveTextContent('尾部 >12h 占 5%');
 
     const prio = screen.getByTestId('stats-priority');
@@ -187,6 +194,23 @@ describe('StatsPage 摘要条与区块齐全（定稿 v10 冻结维度）', () =
     expect(screen.getByTestId('prio-value-urgent')).toHaveTextContent('6m');
     expect(screen.getByTestId('prio-value-medium')).toHaveTextContent('22m');
     expect(screen.getByTestId('prio-value-low')).toHaveTextContent('38m');
+  });
+
+  it('直方图：零值桶空轨道（宽 0%）且计数显 0', async () => {
+    const f = statsFixture();
+    harness(
+      ADMIN,
+      statsFixture({
+        duration_histogram: {
+          ...f.duration_histogram,
+          buckets: f.duration_histogram.buckets.map((b) => ({ ...b, count: b.label === '>12h' ? 0 : b.count })),
+          tail_share: 0,
+        },
+      }),
+    );
+    await waitFor(() => expect(screen.getByTestId('stats-histogram')).toBeInTheDocument());
+    expect(screen.getByTestId('hist-row->12h').querySelector('.hist-bar')).toHaveStyle({ width: '0%' });
+    expect(screen.getByTestId('hist-count->12h')).toHaveTextContent('0');
   });
 
   it('失败分布四桶计数 + 待确认最久列表（跳详情/平均停留）+ token 明细表', async () => {
@@ -220,9 +244,10 @@ describe('StatsPage 热力图（纵=周 横=星期）', () => {
     harness(ADMIN);
     await waitFor(() => expect(screen.getByTestId('stats-heatmap')).toBeInTheDocument());
     const heat = screen.getByTestId('stats-heatmap');
-    // 星期表头行：一..日 逐列（顶部）
+    // 星期表头行：一..日 逐列（顶部）；7 标签 + 1 月份占位 = 8 子元素，与 8 列网格模板一致（标签正对数据列、无错位）
     const weekdayRow = heat.querySelector('.hm-weekdays');
     expect(weekdayRow?.textContent?.replace(/\s/g, '')).toBe('一二三四五六日');
+    expect(weekdayRow?.children).toHaveLength(8);
     // 纵=周：2026-12-14（周一）位于其行首列
     const cell = screen.getByTestId('hm-cell-2026-12-14');
     const row = cell.parentElement;

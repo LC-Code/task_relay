@@ -135,7 +135,6 @@ export function Heatmap({ daily, rangeStart, rangeEnd }: HeatmapProps): ReactEle
       <div className="hm-scroll">
         <div className="hm-grid" ref={gridRef} role="img" aria-label="每日活跃度热力图：纵轴为周、横轴为星期，色阶表示当前指标量级">
           <div className="hm-weekdays" aria-hidden="true">
-            <span />
             {WEEKDAY_HEADERS.map((w) => (
               <span key={w}>{w}</span>
             ))}

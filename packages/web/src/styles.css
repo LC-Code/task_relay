@@ -5685,7 +5685,8 @@ a.notification-main:hover {
   }
 }
 
-/* 热力图：纵=周 横=星期（标签顶部逐列、行尾月份）；格 14px + 3px 面隙 */
+/* 热力图：纵=周 横=星期（标签顶部逐列、行尾月份）；格为等分弹性横条铺满卡宽（高 16px + 小面隙）
+   ——月份列固定 30px 保证各行 1fr 列边界一致（行内独立 grid，max-content 会随月份标签有无漂移） */
 .hm-scroll {
   overflow-x: auto;
   scrollbar-width: thin;
@@ -5693,25 +5694,22 @@ a.notification-main:hover {
 .hm-grid {
   position: relative;
   display: grid;
-  gap: 3px;
-  width: max-content;
+  gap: 5px;
 }
 .hm-weekdays,
 .hm-row {
   display: grid;
-  grid-template-columns: repeat(7, 14px) max-content;
-  gap: 3px;
+  grid-template-columns: repeat(7, minmax(0, 1fr)) 30px;
+  gap: 6px;
   align-items: center;
 }
 .hm-weekdays span {
   font-size: 9px;
   color: var(--muted);
   text-align: center;
-  width: 14px;
 }
 .hm-cell {
-  width: 14px;
-  height: 14px;
+  height: 16px;
   border-radius: 3px;
 }
 .hm-cell-out {
@@ -5824,45 +5822,10 @@ a.notification-main:hover {
   font-size: 10px;
 }
 
-/* 完成时长直方图（竖条 + 直接计数标签） */
-.hist-plot {
-  display: flex;
-  gap: 8px;
-}
-.hist-col {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-.hist-count {
-  font-size: 11px;
-  height: 14px;
-}
-.hist-bar-slot {
-  height: 90px;
-  width: 100%;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-}
-.hist-bar {
-  width: 70%;
-  max-width: 44px;
-  background: #338ced;
-  border-radius: 3px 3px 0 0;
-}
-.hist-label {
-  font-size: 9px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-/* 优先级 / 失败原因横条（直接标签承载身份，颜色仅量级） */
+/* 优先级 / 失败原因 / 完成时长直方图横条（直接标签承载身份，颜色仅量级；轨道+右对齐计数同款视觉语言） */
 .prio-list,
-.fail-list {
+.fail-list,
+.hist-list {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -5871,14 +5834,16 @@ a.notification-main:hover {
   gap: 7px;
 }
 .prio-row,
-.fail-row {
+.fail-row,
+.hist-row {
   display: flex;
   align-items: center;
   gap: 8px;
   font-size: 12px;
 }
 .prio-label,
-.fail-label {
+.fail-label,
+.hist-label {
   width: 88px;
   flex: none;
   color: var(--muted);
@@ -5888,7 +5853,8 @@ a.notification-main:hover {
   white-space: nowrap;
 }
 .prio-bar-slot,
-.fail-bar-slot {
+.fail-bar-slot,
+.hist-bar-slot {
   flex: 1;
   height: 10px;
   background: var(--panel-2);
@@ -5898,7 +5864,8 @@ a.notification-main:hover {
   min-width: 40px;
 }
 .prio-bar,
-.fail-bar {
+.fail-bar,
+.hist-bar {
   display: block;
   height: 100%;
   border-radius: 3px;
@@ -5906,8 +5873,12 @@ a.notification-main:hover {
 .fail-bar {
   background: #eb6263;
 }
+.hist-bar {
+  background: #338ced;
+}
 .prio-value,
-.fail-value {
+.fail-value,
+.hist-value {
   width: 64px;
   flex: none;
   text-align: right;

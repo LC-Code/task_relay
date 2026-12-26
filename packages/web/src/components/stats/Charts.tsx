@@ -107,6 +107,7 @@ interface HistogramProps {
 }
 
 export function DurationHistogram({ buckets, tailShare }: HistogramProps): ReactElement {
+  // 行式轨道条（与优先级/失败分布同款视觉语言）：桶名左、轨道宽按计数占比、计数右对齐、零值空轨道
   const max = Math.max(1, ...buckets.map((b) => b.count));
   return (
     <div className="stats-hist" data-testid="stats-histogram">
@@ -114,19 +115,23 @@ export function DurationHistogram({ buckets, tailShare }: HistogramProps): React
         <h3>完成时长分布</h3>
         <span className="hint stats-card-sub">{tailShare !== null ? `尾部 >12h 占 ${formatShare(tailShare)}` : '暂无完成样本'}</span>
       </div>
-      <div className="hist-plot" role="img" aria-label="完成时长分布直方图，按五个时长分桶">
+      <ul className="hist-list" aria-label="完成时长分布直方图，按五个时长分桶">
         {buckets.map((b) => (
-          <div className="hist-col" key={b.label}>
-            <span className="hist-count" data-testid={`hist-count-${b.label}`}>
-              {b.count > 0 ? b.count : ''}
-            </span>
-            <div className="hist-bar-slot">
-              <div className="hist-bar" style={{ height: `${Math.round((b.count / max) * 100)}%` }} title={`${b.label}：${b.count} 个`} />
-            </div>
+          <li className="hist-row" key={b.label} data-testid={`hist-row-${b.label}`}>
             <span className="hist-label">{b.label}</span>
-          </div>
+            <span className="hist-bar-slot">
+              <span
+                className="hist-bar"
+                style={{ width: b.count > 0 ? `${Math.max(2, Math.round((b.count / max) * 100))}%` : '0%' }}
+                title={`${b.label}：${b.count} 个`}
+              />
+            </span>
+            <span className="hist-value" data-testid={`hist-count-${b.label}`}>
+              {b.count}
+            </span>
+          </li>
         ))}
-      </div>
+      </ul>
     </div>
   );
 }
