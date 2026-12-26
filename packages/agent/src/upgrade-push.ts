@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { compareVersionCores } from '@taskrelay/shared';
+import { compareVersionCores, UPGRADE_FAILED_STAGES, type UpgradeFailedStage } from '@taskrelay/shared';
 import { depsUpToDate, performUpgradeCore, readInstalledVersion, restartAgent, verifySha256, type SpawnLike } from './upgrade.js';
 
 /**
@@ -31,7 +31,19 @@ export interface PendingUpgrade {
   tasks?: string[];
   /** 受理时间（ISO；排查用） */
   accepted_at: string;
+  /** 启动 resume 连续重跑计数（根治③，2026-12-26 事故：达 MAX_RESUME_ATTEMPTS 停止并置 failed，
+   *  杜绝「重启 → deps 失败 → failed 帧打回 hub 状态」无限循环；transient 失败中断计数；
+   *  新帧受理 = 新记录，计数自然清零） */
+  resume_attempts?: number;
+  /** 最近一次失败阶段+原因（随 pending 持久化：resume 重试上限帧的 stage 如实反映最后真实失败） */
+  last_failure?: { stage: UpgradeFailedStage; error: string };
 }
+
+/** resume 连续重跑上限（根治③）：持久性失败（deps/swap——包已换入，重跑必走同一路径，
+ *  如 tarball 自带 deps bug）累计达此数 → 停止重试、清 pending、发一帧 upgrade_failed 置 failed。
+ *  恢复路径 = 更新版本推送（计数清零）或人工干预；transient 失败（download/verify）不计入——
+ *  重启自愈重试是原语义。 */
+export const MAX_RESUME_ATTEMPTS = 3;
 
 export interface PendingLoadResult {
   pending: PendingUpgrade | null;
@@ -67,18 +79,34 @@ export class PendingUpgradeStore {
   }
 }
 
+/** last_failure 盘上形状校验（stage 必属协议枚举——畸形帧宁可不上报也不发非法 stage） */
+function parseLastFailure(raw: unknown): { stage: UpgradeFailedStage; error: string } | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  if (typeof o.stage !== 'string' || !(UPGRADE_FAILED_STAGES as readonly string[]).includes(o.stage)) return undefined;
+  if (typeof o.error !== 'string') return undefined;
+  return { stage: o.stage as UpgradeFailedStage, error: o.error };
+}
+
 /** 盘上形状校验（逐字段；不合 → null） */
 function parsePending(raw: Record<string, unknown>): PendingUpgrade | null {
   if (typeof raw.version !== 'string' || !raw.version) return null;
   if (typeof raw.src !== 'string' || !raw.src) return null;
   if (typeof raw.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(raw.sha256)) return null;
   if (raw.force !== undefined && typeof raw.force !== 'boolean') return null;
+  const attempts =
+    typeof raw.resume_attempts === 'number' && Number.isInteger(raw.resume_attempts) && raw.resume_attempts > 0
+      ? raw.resume_attempts
+      : undefined;
+  const lastFailure = parseLastFailure(raw.last_failure);
   return {
     version: raw.version,
     src: raw.src,
     sha256: raw.sha256,
     ...(raw.force === true ? { force: true } : {}),
     accepted_at: typeof raw.accepted_at === 'string' ? raw.accepted_at : new Date().toISOString(),
+    ...(attempts !== undefined ? { resume_attempts: attempts } : {}),
+    ...(lastFailure ? { last_failure: lastFailure } : {}),
   };
 }
 
@@ -241,6 +269,40 @@ export class UpgradeChannel {
     // 重试收敛（根治③）：盘上新 dist 重跑——重启后由新代码执行 deps 阶段（含 --ignore-scripts 降级），
     // 「旧代码 deps bug 重试永远走同一路径」的鸡生蛋自锁由此打破（2026-12-26 事故当时须人工
     // npm ci + 重启解除；此后任何一次重启即可收敛，无需人工干预）。
+    //
+    // resume 重试上限（根治③续，2026-12-26 事故）：tarball 自身带 deps bug 时「新代码收敛 deps」
+    // 不成立——重跑必走同一路径必败，每次重启发一帧 upgrade_failed 把 hello 刚清的 hub 状态打回
+    // failed，无限循环。计数规则：只计**持久性失败**（deps/swap——包已换入/清单已同步，重跑必同路）；
+    // transient 失败（download/verify——树未动，hub 恢复即好）中断计数、清零重计（自愈原语义保留）。
+    // 达 MAX_RESUME_ATTEMPTS → 停止重试：清 pending + 发一帧 upgrade_failed（stage 如实取最后失败）
+    // 置 hub failed 后状态安定；恢复路径 = 更新版本推送（onUpgradeFrame 新记录计数清零）或人工干预。
+    const lastStage = p.last_failure?.stage;
+    const persistent = lastStage === 'deps' || lastStage === 'swap';
+    if (!persistent && p.resume_attempts !== undefined) {
+      p.resume_attempts = undefined; // transient 失败中断连续计数（陈旧计数不跨失败类型累积）
+      this.persistPending(p, 'retry-count reset');
+    }
+    const attempts = persistent ? (p.resume_attempts ?? 0) + 1 : 0;
+    if (persistent && attempts >= MAX_RESUME_ATTEMPTS) {
+      const last = p.last_failure;
+      this.deps.log(
+        `resume retry limit reached (${attempts} consecutive failed attempt(s); last [${last?.stage}]: ${last?.error}); ` +
+          'giving up: clearing pending + reporting failed once (hub state settles; recover via newer upgrade push or manual intervention)',
+      );
+      this.pending = null;
+      this.draining = false;
+      this.clearPendingFile();
+      this.deps.send({
+        type: 'upgrade_failed',
+        stage: last?.stage ?? 'deps',
+        error: `resume retry limit reached (${attempts} consecutive failed attempt(s)); last failure: ${last?.error ?? 'unknown'}`,
+      });
+      return;
+    }
+    if (persistent) {
+      p.resume_attempts = attempts;
+      this.persistPending(p, 'retry-count persist'); // 计数落盘：两次重启之间崩溃不丢
+    }
     this.generation += 1;
     const gen = this.generation;
     this.draining = true;
@@ -360,8 +422,21 @@ export class UpgradeChannel {
     if (!keepPending) {
       this.pending = null;
       this.clearPendingFile();
+    } else if (this.pending) {
+      // 失败阶段+原因随 pending 持久化（根治③）：resume 重试上限帧的 stage 如实反映最后真实失败
+      this.pending.last_failure = { stage, error };
+      this.persistPending(this.pending, 'failure record persist');
     }
     this.deps.send({ type: 'upgrade_failed', stage, error });
+  }
+
+  /** pending 记录尽力而为持久化（计数/失败阶段）：失败只记日志，不翻整局 */
+  private persistPending(p: PendingUpgrade, what: string): void {
+    try {
+      this.store.save(p);
+    } catch (err) {
+      this.deps.log(`pending-upgrade.json ${what} failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   /** 清 pending 文件（尽力而为，验收①兜底）：失败只记日志——绝不把已完成的升级翻成 failed、

@@ -298,7 +298,18 @@ export function restartAgent(deps: UpgradeDeps = {}): { restarted: boolean; hint
   return { restarted: false, hint: `schtasks 失败；${manual}：任务计划程序重启 TaskRelayAgent` };
 }
 
-/** 读已换入/已安装版本（npmRoot/packages/agent/dist/version.json；缺失 → undefined 不报错） */
+/** 版本核心格式（x.y.z；+build 元数据可选）——VERSION 文件回落的合法性校验 */
+const VERSION_CORE_RE = /^\d+\.\d+\.\d+(\+\S+)?$/;
+
+/**
+ * 读已换入/已安装版本（统一读取链，2026-12-26 事故根治①②）：
+ * 1. `packages/agent/dist/version.json`——构建期注入（权威源，x.y.z[+sha]）；
+ * 2. 安装树根 `VERSION` 文件——构建期同源生成、安装/升级换包落盘（performUpgradeCore 拷贝）；
+ * 3. `packages/agent/package.json`——裸核心版本回落（旧树 dist 无 version.json 且根无 VERSION：
+ *    resume 自检经 compareVersionCores 忽略 +sha，x.y.z 与 x.y.z+sha 判等，
+ *    消除「installed 不可解析 → 无条件重跑升级」的误重试）。
+ * 全部缺失 → undefined（不妄判不报错）。
+ */
 export function readInstalledVersion(npmRoot: string): string | undefined {
   try {
     const v = JSON.parse(readFileSync(join(npmRoot, 'packages', 'agent', 'dist', 'version.json'), 'utf8')) as {
@@ -307,7 +318,19 @@ export function readInstalledVersion(npmRoot: string): string | undefined {
     };
     if (typeof v.version === 'string' && v.version) return typeof v.sha === 'string' && v.sha ? `${v.version}+${v.sha}` : v.version;
   } catch {
-    /* 旧包无 version.json → 不上报版本 */
+    /* 无 version.json → 回落 VERSION/package.json */
+  }
+  try {
+    const v = readFileSync(join(npmRoot, 'VERSION'), 'utf8').trim();
+    if (VERSION_CORE_RE.test(v)) return v;
+  } catch {
+    /* 无 VERSION → 回落 package.json */
+  }
+  try {
+    const p = JSON.parse(readFileSync(join(npmRoot, 'packages', 'agent', 'package.json'), 'utf8')) as { version?: unknown };
+    if (typeof p.version === 'string' && p.version) return p.version;
+  } catch {
+    /* 兜底 */
   }
   return undefined;
 }
@@ -334,6 +357,15 @@ export function performUpgradeCore(stagedRoot: string, npmRoot: string, deps: Up
     return { ok: false, stage: 'swap', error: errText(err) };
   }
   log('dist swapped（旧 dist 保留于 dist.old 供回滚）');
+  // VERSION 文件落盘（根治①，2026-12-26 事故）：tarball 根 VERSION（= x.y.z[+sha]，构建期与
+  // dist/version.json 同源生成）→ 安装树根——resume 自检与 hello 上报的统一可读版本源。
+  // 尽力而为：staged 无 VERSION（旧 tarball）/ 拷贝失败 → 跳过记日志，不翻升级整局。
+  try {
+    const stagedVersion = join(stagedRoot, 'VERSION');
+    if (existsSync(stagedVersion)) copyFileSync(stagedVersion, join(npmRoot, 'VERSION'));
+  } catch (err) {
+    log(`VERSION file copy skipped: ${errText(err)}`);
+  }
   let lockChanged = false;
   try {
     lockChanged = syncManifests(npmRoot, stagedRoot).lockChanged;

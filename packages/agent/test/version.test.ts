@@ -44,6 +44,29 @@ describe('readVersionInfo / readAgentVersion', () => {
     expect(readAgentVersion(dist)).toBe('0.2.0');
   });
 
+  it('无 version.json → 安装树根 VERSION（dist 上三级，安装/升级换包落盘）→ hello 上报 x.y.z+sha（根治①）', () => {
+    const root = fixture();
+    const dist = join(root, 'packages', 'agent', 'dist');
+    mkdirSync(dist, { recursive: true });
+    writeFileSync(join(root, 'VERSION'), '0.3.15+c19d379\n');
+    writeFileSync(join(root, 'packages', 'agent', 'package.json'), JSON.stringify({ name: '@taskrelay/agent', version: '0.3.15' }));
+    expect(readVersionInfo(dist)).toEqual({ version: '0.3.15', sha: 'c19d379' });
+    expect(readAgentVersion(dist)).toBe('0.3.15+c19d379'); // hello 带后缀上报（不退化裸核心版本）
+  });
+
+  it('version.json 优先于 VERSION；VERSION 畸形 → 跳过回落 package.json', () => {
+    const root = fixture();
+    const dist = join(root, 'packages', 'agent', 'dist');
+    mkdirSync(dist, { recursive: true });
+    writeFileSync(join(dist, 'version.json'), JSON.stringify({ version: '0.3.16', sha: 'aaa1111' }));
+    writeFileSync(join(root, 'VERSION'), '0.3.15+c19d379\n');
+    expect(readAgentVersion(dist)).toBe('0.3.16+aaa1111');
+    rmSync(join(dist, 'version.json'));
+    writeFileSync(join(root, 'VERSION'), 'garbage\n');
+    writeFileSync(join(root, 'packages', 'agent', 'package.json'), JSON.stringify({ version: '0.3.15' }));
+    expect(readAgentVersion(dist)).toBe('0.3.15');
+  });
+
   it('version.json 损坏 → 回落 package.json；两者皆无 → 0.0.0 兜底', () => {
     const dir = fixture();
     const dist = join(dir, 'dist');

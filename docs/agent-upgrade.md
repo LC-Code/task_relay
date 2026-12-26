@@ -222,6 +222,28 @@ win32 分隔符 `;`、键名沿用 base env 现有大小写（Path/PATH）、按
 
 confDir（config.json / .env / settings.json）**升级不触碰**——配置零迁移。
 
+**版本判定统一 + resume 重试上限（2026-12-26 午间事故 · pending 0.3.15+c19d379 重启循环）**：
+
+事故：本机安装树无 VERSION 文件、旧 dist 无 version.json → `readInstalledVersion` 得 undefined →
+resume 自检「版本不可解析」无条件重跑升级；swap 成功但 deps 挂（上一节 PATH 事故，tarball 内代码
+尚无修复）→ pending 保留 → 每次重启重跑重发 `upgrade_failed`，把 hello 对账刚清的 hub `upgrade_state`
+又打回 failed——重启循环、状态抖动。三处根治：
+
+1. **VERSION 文件落盘统一（根治①）**：`performUpgradeCore` 换包后把 staged 根 `VERSION`（构建期与
+   dist/version.json 同源生成）拷贝到安装树根（入口 A/B 共用；尽力而为，缺失/失败只记日志）。
+   安装器 `--src` 模式 tarball 根含 VERSION，解压即落盘（既有行为）。
+2. **版本读取链统一（根治②）**：`readInstalledVersion`（resume 自检/upgrade_done 报版）与
+   `readVersionInfo`（hello 上报）同链 = `dist/version.json` → 安装树根 `VERSION`（x.y.z[+sha] 原样）
+   → `packages/agent/package.json`（裸核心版本，旧树回落）。配合既有 `compareVersionCores`（忽略
+   +sha）：裸 0.3.15 vs pending 0.3.15+c19d379 判**核心相等**——后缀差异不再触发误重试；hello
+   即使 dist 缺 version.json 也经 VERSION 带后缀上报。
+3. **resume 重试上限（根治③）**：pending 记录新增 `resume_attempts`（连续重跑计数）与
+   `last_failure{stage,error}`（sendFailed 随 pending 持久化）。resume 重跑只计**持久性失败**
+   （deps/swap——包已换入，重跑必走同一路径）；transient（download/verify）中断计数清零（自愈
+   原语义保留）。计数达 `MAX_RESUME_ATTEMPTS=3` → 停止重试：清 pending + 发**一帧**
+   `upgrade_failed`（stage 如实取最后失败）置 hub failed 后状态安定；恢复 = 更新版本推送
+   （onUpgradeFrame 新记录计数清零）或人工干预。tarball 自带 deps bug 时不再每次重启空转。
+
 ## 11. 失败与回滚语义
 
 - 任一步失败 → `upgrade_failed{stage}` UI 浮出 + 审计日志；旧代码继续运行（dist.old 不删）。
@@ -231,6 +253,8 @@ confDir（config.json / .env / settings.json）**升级不触碰**——配置�
 - deps 失败收敛路径（2026-12-26 根治）：pending 保留 → **任何一次重启**由 resumeOnStartup 以盘上已
   换入的新 dist 重跑（守卫要求同版且 deps 标记一致才判「已应用」，「换包成功但 deps 失败」不再误判）
   → 三级阶梯 `--ignore-scripts` 降级兜底；hub 侧强制升级帧为管理员兜底。stage/error 可见性保持。
+  重跑有上限（`MAX_RESUME_ATTEMPTS=3`，只计 deps/swap 持久性失败）：tarball 自带 bug 时达限即停 +
+  一帧 failed 置状态，不再每次重启空转打回 hub 状态（§10「版本判定统一 + resume 重试上限」）。
 - 自回滚（新 dist 启动崩溃循环 → 自动换回 dist.old）→ 三期；签名分发 → 衔接 Phase 5 既有规划
   「Agent 签名自更新」（README 威胁模型「自更新未签名」注记在此之前不变）。
 

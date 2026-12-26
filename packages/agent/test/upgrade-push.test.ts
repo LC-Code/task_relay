@@ -434,6 +434,96 @@ describe('pending 残留死锁修复（2026-12-26 事故：残留 pending 拦下
   });
 });
 
+describe('resume 自检后缀误判修复 + 重试上限（2026-12-26 事故根治②③：pending 0.3.15+c19d379 vs 运行 0.3.15）', () => {
+  it('验收②：installed 裸核心版本（package.json 回落 0.3.15）vs pending 0.3.15+c19d379 + deps 标记一致 → 判已应用，清盘无帧', async () => {
+    const h = mkHarness();
+    // 事故现场树形态：dist 无 version.json、根无 VERSION、packages/agent/package.json 裸 0.3.15
+    rmSync(join(h.npmRoot, 'packages', 'agent', 'version.json'), { force: true });
+    writeFileSync(join(h.npmRoot, 'packages', 'agent', 'package.json'), '{"name":"@taskrelay/agent","version":"0.3.15"}\n');
+    new PendingUpgradeStore(join(h.confDir, 'pending-upgrade.json')).save({
+      version: '0.3.15+c19d379',
+      src: '/install/agent-src.tgz',
+      sha256: TgzSha,
+      accepted_at: '2026-12-26T03:42:00.000Z',
+    });
+    const h2 = mkHarnessWithNpmRoot(h.npmRoot, h.confDir);
+    await h2.channel.resumeOnStartup();
+    expect(frameTypes(h2.frames)).toEqual([]); // semver 核心相等（+sha 差异不计）+ deps fresh → already applied
+    expect(h2.logs.join('\n')).toContain('already applied');
+    expect(h2.restarts.count).toBe(0);
+    expect(new PendingUpgradeStore(join(h.confDir, 'pending-upgrade.json')).load().pending).toBeNull();
+  });
+
+  it('验收①：VERSION 文件随安装落盘（0.3.15+c19d379）vs 同版 pending → 判已应用清盘（读取链统一）', async () => {
+    const h = mkHarness();
+    writeFileSync(join(h.npmRoot, 'VERSION'), '0.3.15+c19d379\n');
+    new PendingUpgradeStore(join(h.confDir, 'pending-upgrade.json')).save({
+      version: '0.3.15+c19d379',
+      src: '/install/agent-src.tgz',
+      sha256: TgzSha,
+      accepted_at: '2026-12-26T03:42:00.000Z',
+    });
+    const h2 = mkHarnessWithNpmRoot(h.npmRoot, h.confDir);
+    await h2.channel.resumeOnStartup();
+    expect(frameTypes(h2.frames)).toEqual([]);
+    expect(new PendingUpgradeStore(join(h.confDir, 'pending-upgrade.json')).load().pending).toBeNull();
+  });
+
+  it('验收③：连续 deps 失败达上限 → 停止重试：清 pending + 仅一帧 upgrade_failed（不再下载/换包），重启循环终止', async () => {
+    const { npmRoot, stagedRoot } = mkTrees();
+    const confDir = mkdtempSync(join(rootDir, 'conf-cap-'));
+    const failingSpawn: SpawnLike = () => ({ status: 1, stderr: "/usr/bin/env: 'node': No such file or directory" });
+    // dist 已换入 0.4.0（version.json 报新版）但 deps 标记缺失 → resume 必重跑且必败（tarball 自带 deps bug 场景）
+    writeFileSync(join(npmRoot, 'packages', 'agent', 'dist', 'version.json'), '{"version":"0.4.0","sha":"deadbeef"}\n');
+    rmSync(join(npmRoot, 'node_modules', '.taskrelay-deps-lock'), { force: true });
+    const mk = (): Harness => mkHarnessIn(npmRoot, stagedRoot, confDir, { spawnImpl: failingSpawn });
+    const store = () => new PendingUpgradeStore(join(confDir, 'pending-upgrade.json'));
+
+    // 首帧受理 → deps 失败；失败阶段随 pending 持久化（上限帧的 stage 原料）
+    const h0 = mk();
+    await h0.channel.onUpgradeFrame({ version: '0.4.0', src: '/install/agent-src.tgz', sha256: TgzSha });
+    expect(frameTypes(h0.frames)).toEqual(['upgrade_accepted', 'upgrade_failed']);
+    expect(store().load().pending?.last_failure).toMatchObject({ stage: 'deps' });
+
+    // 重启 ×2：持久性失败计数 1/2 < 3 → 照常重跑（自愈路径保留）
+    for (let i = 0; i < 2; i += 1) {
+      const hx = mk();
+      await hx.channel.resumeOnStartup();
+      expect(frameTypes(hx.frames)).toEqual(['upgrade_accepted', 'upgrade_failed']);
+      expect(store().load().pending?.resume_attempts).toBe(i + 1);
+    }
+
+    // 重启 #3：计数 3 >= 上限 → 停止：仅一帧 failed（无 accepted = 不再下载/换包），pending 清盘
+    const h3 = mk();
+    await h3.channel.resumeOnStartup();
+    expect(frameTypes(h3.frames)).toEqual(['upgrade_failed']);
+    expect(h3.frames[0]).toMatchObject({ type: 'upgrade_failed', stage: 'deps' });
+    expect(h3.logs.join('\n')).toContain('retry limit');
+    expect(h3.channel.current()).toBeNull();
+    expect(store().load().pending).toBeNull(); // 下次启动无残留 → 重启循环终止
+  });
+
+  it('transient 失败（download）不计入上限：陈旧计数清零、重启自愈重试原语义保留', async () => {
+    const h = mkHarness({ fetchStatus: 500 });
+    await h.channel.onUpgradeFrame({ version: '0.4.0', src: '/install/agent-src.tgz', sha256: TgzSha });
+    expect(frameTypes(h.frames)).toEqual(['upgrade_accepted', 'upgrade_failed']);
+    expect(h.frames[1]).toMatchObject({ stage: 'download' });
+    // 陈旧计数 2 + 本次失败为 download（transient）→ 重启应清零计数照常重试（若误计入上限会 give up）
+    new PendingUpgradeStore(join(h.confDir, 'pending-upgrade.json')).save({
+      version: '0.4.0',
+      src: '/install/agent-src.tgz',
+      sha256: TgzSha,
+      accepted_at: '2026-12-26T00:00:00.000Z',
+      resume_attempts: 2,
+      last_failure: { stage: 'download', error: 'tarball download failed: HTTP 500' },
+    });
+    const h2 = mkHarnessWithNpmRoot(h.npmRoot, h.confDir); // 本次 fetch 正常 → 应完整升级成功
+    await h2.channel.resumeOnStartup();
+    expect(frameTypes(h2.frames)).toEqual(['upgrade_accepted', 'upgrade_done']);
+    expect(h2.restarts.count).toBe(1);
+  });
+});
+
 /** 复用既有 confDir 重建 channel（模拟进程重启） */
 function mkHarnessWithStore(confDir: string): Harness {
   const { npmRoot, stagedRoot } = mkTrees();

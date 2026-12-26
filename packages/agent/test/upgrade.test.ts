@@ -15,6 +15,8 @@ import {
   depsUpToDate,
   installDeps,
   performUpgrade,
+  performUpgradeCore,
+  readInstalledVersion,
   restartAgent,
   resolveNpmCommand,
   runUpgradeCli,
@@ -603,5 +605,60 @@ describe('runUpgradeCli（安装器 --upgrade 调用的 CLI 入口）', () => {
     });
     expect(r.ok).toBe(true);
     expect(r.version).toBe('0.2.0+abc1234');
+  });
+});
+describe('readInstalledVersion（统一版本读取链：dist/version.json → 根 VERSION → agent package.json；根治①②）', () => {
+  it('dist/version.json（含 sha）优先 → x.y.z+sha（VERSION/package.json 不越级）', () => {
+    const root = tmp();
+    mkInstallRoot(root, 'lock-x', 'old');
+    writeFileSync(join(root, 'packages', 'agent', 'dist', 'version.json'), '{"version":"0.3.15","sha":"c19d379"}\n');
+    writeFileSync(join(root, 'VERSION'), '9.9.9+shouldnotwin\n');
+    writeFileSync(join(root, 'packages', 'agent', 'package.json'), '{"name":"@taskrelay/agent","version":"0.0.1"}\n');
+    expect(readInstalledVersion(root)).toBe('0.3.15+c19d379');
+  });
+
+  it('无 version.json → 安装树根 VERSION 文件（x.y.z+sha 原样，安装/升级换包落盘）', () => {
+    const root = tmp();
+    mkInstallRoot(root, 'lock-x', 'old');
+    writeFileSync(join(root, 'VERSION'), '0.3.15+c19d379\n');
+    expect(readInstalledVersion(root)).toBe('0.3.15+c19d379');
+  });
+
+  it('VERSION 畸形 → 跳过；无 VERSION → agent package.json 裸核心版本（旧树回落，semver 判等忽略 +sha）', () => {
+    const root = tmp();
+    mkInstallRoot(root, 'lock-x', 'old');
+    writeFileSync(join(root, 'VERSION'), 'garbage\n');
+    writeFileSync(join(root, 'packages', 'agent', 'package.json'), '{"name":"@taskrelay/agent","version":"0.3.15"}\n');
+    expect(readInstalledVersion(root)).toBe('0.3.15');
+  });
+
+  it('全部缺失 → undefined（不妄判不报错）', () => {
+    expect(readInstalledVersion(tmp())).toBeUndefined();
+  });
+});
+
+describe('performUpgradeCore VERSION 落盘（根治①：换包即落，hello/resume 自检统一读取源）', () => {
+  it('staged 根 VERSION → 拷贝安装树根（与 dist/version.json 同源）', () => {
+    const npmRoot = tmp();
+    const stagedRoot = tmp();
+    mkInstallRoot(npmRoot, 'lock-same', 'old');
+    mkDepsMarker(npmRoot, 'lock-same'); // 标记一致 → 跳过 npm ci（spawnImpl 置败即暴露误触发）
+    mkStagedRoot(stagedRoot, 'lock-same', '0.4.0', 'deadbeef');
+    writeFileSync(join(stagedRoot, 'VERSION'), '0.4.0+deadbeef\n');
+    const r = performUpgradeCore(stagedRoot, npmRoot, { spawnImpl: () => ({ status: 1 }) });
+    expect(r.ok).toBe(true);
+    expect(readFileSync(join(npmRoot, 'VERSION'), 'utf8').trim()).toBe('0.4.0+deadbeef');
+    expect(r.version).toBe('0.4.0+deadbeef');
+  });
+
+  it('staged 无 VERSION（旧 tarball）→ 升级照常，不崩不写', () => {
+    const npmRoot = tmp();
+    const stagedRoot = tmp();
+    mkInstallRoot(npmRoot, 'lock-same', 'old');
+    mkDepsMarker(npmRoot, 'lock-same');
+    mkStagedRoot(stagedRoot, 'lock-same', '0.4.0', 'deadbeef');
+    const r = performUpgradeCore(stagedRoot, npmRoot, { spawnImpl: () => ({ status: 1 }) });
+    expect(r.ok).toBe(true);
+    expect(existsSync(join(npmRoot, 'VERSION'))).toBe(false);
   });
 });
