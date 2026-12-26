@@ -3785,14 +3785,25 @@ button.tree-group-label:hover {
   margin: 0 0 6px;
   padding-left: 18px;
 }
+/* T-118 对话图缩略图规格：200×150 最大盒、等比 contain（与首条消息参考附图统一），点击灯箱放大 */
 .conv-img {
   display: block;
-  max-width: 100%;
-  max-height: 320px;
-  margin-top: 6px;
+  max-width: 200px;
+  max-height: 150px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   object-fit: contain;
+}
+/* T-118 多图同气泡并排：flex 行内、超宽自动换行（与附图区同形态）；气泡宽度贴内容
+   （覆写 .group-body .msg 的 width:100% 拉伸，同 .exec-text 覆写模式） */
+.conv-imgs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-start;
+}
+.msg-group .group-body .msg.kind-images {
+  width: fit-content;
 }
 
 /* 全对话化：首条任务消息（用户气泡）——描述原文保留换行；超长折叠按钮；参考图附图 */
@@ -3820,11 +3831,6 @@ button.tree-group-label:hover {
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 8px;
-}
-.msg-attachments .conv-img {
-  max-width: 200px;
-  max-height: 150px;
-  margin-top: 0;
 }
 
 /* ---------- T-93 任务完成总结卡（对话流收尾报告卡：结果去气泡化，完成/失败/取消三态同构） ---------- */

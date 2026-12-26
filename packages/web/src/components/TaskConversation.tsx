@@ -54,6 +54,9 @@ export type ConversationItem =
   | { kind: 'progress'; at: number; group: ProgressGroup }
   | { kind: 'result'; at: number };
 
+/** T-118：图条目（连续并排图片气泡的渲染单元） */
+type ImageConversationItem = Extract<ConversationItem, { kind: 'image' }>;
+
 /**
  * 时间戳 → ms 排序键（parseDbTimestamp 口径：REST 落库的无时区标记 UTC 串按 UTC 解析、
  * WS 实时帧的 ISO Z 串原样解析——两套口径统一，否则东八区下排序键早 8h 且与 WS 事件错序）；
@@ -436,29 +439,7 @@ export function TaskConversation({
       return <TaskSummaryCard key="task-result" task={task} />;
     }
     if (it.kind === 'image') {
-      const a = it.artifact;
-      return (
-        <div
-          key={`img-${a.id}`}
-          className={`msg msg-${it.author} kind-image`}
-          data-testid={`msg-img-${a.id}`}
-          data-author={it.author}
-          title={formatDateTime(a.created_at)}
-        >
-          {imgUrls[a.id] !== undefined ? (
-            <button
-              type="button"
-              className="conv-img-btn"
-              aria-label={`放大查看 ${a.filename}`}
-              onClick={() => openLightbox(a)}
-            >
-              <img className="conv-img" role="img" data-testid={`artifact-img-${a.id}`} src={imgUrls[a.id]} alt={a.filename} />
-            </button>
-          ) : (
-            <span className="hint">预览加载中…</span>
-          )}
-        </div>
-      );
+      return renderImagesBubble([it]);
     }
     if (it.kind === 'message') {
       return (
@@ -494,6 +475,74 @@ export function TaskConversation({
       return null;
     }
     return <ProgressBubble key={it.group.seq} group={it.group} at={it.at} />;
+  };
+
+  /**
+   * T-118 图片气泡：连续多张图并入同一气泡并排（.conv-imgs flex 行内、超宽自动换行），
+   * 气泡宽度贴内容（.msg.kind-images width: fit-content，覆写组内 .msg width:100% 拉伸）；
+   * 单图同构（一格）。testid 粒度不变：msg-img-<id> 在图格、artifact-img-<id> 在 img（点击开灯箱）。
+   */
+  const renderImagesBubble = (run: ImageConversationItem[]): ReactElement => {
+    const author = run[0].author;
+    return (
+      <div
+        key={`msg-imgs-${run[0].artifact.id}`}
+        className={`msg msg-${author} kind-images`}
+        data-author={author}
+        title={formatDateTime(run[0].artifact.created_at)}
+      >
+        <div className="conv-imgs">
+          {run.map((it) => {
+            const a = it.artifact;
+            return (
+              <span
+                key={a.id}
+                className="conv-img-cell"
+                data-testid={`msg-img-${a.id}`}
+                title={formatDateTime(a.created_at)}
+              >
+                {imgUrls[a.id] !== undefined ? (
+                  <button
+                    type="button"
+                    className="conv-img-btn"
+                    aria-label={`放大查看 ${a.filename}`}
+                    onClick={() => openLightbox(a)}
+                  >
+                    <img className="conv-img" role="img" data-testid={`artifact-img-${a.id}`} src={imgUrls[a.id]} alt={a.filename} />
+                  </button>
+                ) : (
+                  <span className="hint">预览加载中…</span>
+                )}
+              </span>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
+  /**
+   * T-118 组内主体渲染：时间序相邻的图条目归并进同一图片气泡（夹叙述/消息则分属两气泡），
+   * 其余条目逐条 renderItem（tools 组返回 null 跳过，行为与原 map 一致）。
+   */
+  const renderGroupBody = (its: ConversationItem[]): ReactElement[] => {
+    const out: ReactElement[] = [];
+    let run: ImageConversationItem[] = [];
+    const flushRun = (): void => {
+      if (run.length > 0) out.push(renderImagesBubble(run));
+      run = [];
+    };
+    for (const it of its) {
+      if (it.kind === 'image') {
+        run.push(it);
+        continue;
+      }
+      flushRun();
+      const el = renderItem(it, true);
+      if (el !== null) out.push(el);
+    }
+    flushRun();
+    return out;
   };
 
   // 对话图预览（首条消息附图 + 效果图）：认证取回 blob → objectURL（与附件画廊同机制；下载端点需 Authorization 头）
@@ -580,7 +629,7 @@ export function TaskConversation({
                       </span>
                       <span className="msg-time">{formatChatTime(isoOfItem(block.items[0], task))}</span>
                     </div>
-                    <div className="group-body">{block.items.map((it) => renderItem(it, true))}</div>
+                    <div className="group-body">{renderGroupBody(block.items)}</div>
                   </div>
                   {bar}
                 </Fragment>

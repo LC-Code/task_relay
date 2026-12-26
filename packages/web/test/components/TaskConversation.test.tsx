@@ -262,6 +262,47 @@ describe('TaskConversation', () => {
     expect(within(screen.getByTestId('conv-image-lightbox')).getByRole('img')).toHaveAttribute('src', 'blob:mock-object-url');
   });
 
+  it('连续多张效果图并入同一气泡并排（T-118）：同 .msg 容器 + .conv-imgs 缩略图格，点击任一 → 灯箱', async () => {
+    const user = userEvent.setup();
+    renderConversation({
+      effectImages: [
+        artifact({ id: 410, kind: 'effect', mime_type: 'image/png', filename: 'a.png', created_at: '2026-12-18T09:30:00.000Z' }),
+        artifact({ id: 411, kind: 'effect', mime_type: 'image/png', filename: 'b.png', created_at: '2026-12-18T09:31:00.000Z' }),
+      ],
+    });
+    const imgA = await screen.findByTestId('artifact-img-410');
+    const imgB = screen.getByTestId('artifact-img-411');
+    // 同气泡：两图 closest('.msg') 为同一元素，角色类与 data-author 完整（单测契约沿用）
+    const bubble = imgA.closest('.msg');
+    expect(bubble).not.toBeNull();
+    expect(imgB.closest('.msg')).toBe(bubble);
+    expect(bubble?.classList.contains('msg-agent')).toBe(true);
+    expect(bubble?.classList.contains('kind-images')).toBe(true);
+    // 缩略图格粒度：msg-img-<id> 在格元素上，格共用 .conv-imgs flex 并排容器（超宽换行由 CSS 承担）
+    const cellA = screen.getByTestId('msg-img-410');
+    const cellB = screen.getByTestId('msg-img-411');
+    expect(cellA.parentElement?.classList.contains('conv-imgs')).toBe(true);
+    expect(cellB.parentElement?.classList.contains('conv-imgs')).toBe(true);
+    // 既有交互不变：点击缩略图 → 灯箱
+    await user.click(imgA);
+    expect(screen.getByTestId('conv-image-lightbox')).toBeInTheDocument();
+  });
+
+  it('图与图之间夹叙述消息 → 分属两个气泡（T-118「连续」= 时间序相邻图条目）', async () => {
+    renderConversation({
+      messages: [message({ id: 500, author_type: 'agent', content: '中间叙述', created_at: '2026-12-18T09:30:30.000Z' })],
+      effectImages: [
+        artifact({ id: 410, kind: 'effect', mime_type: 'image/png', filename: 'a.png', created_at: '2026-12-18T09:30:00.000Z' }),
+        artifact({ id: 411, kind: 'effect', mime_type: 'image/png', filename: 'b.png', created_at: '2026-12-18T09:31:00.000Z' }),
+      ],
+    });
+    const bubbleA = (await screen.findByTestId('artifact-img-410')).closest('.msg');
+    const bubbleB = screen.getByTestId('artifact-img-411').closest('.msg');
+    expect(bubbleA).not.toBeNull();
+    expect(bubbleB).not.toBeNull();
+    expect(bubbleB).not.toBe(bubbleA);
+  });
+
   it('agent 消息接 Markdown（标题成块级节点）；user 消息 # 开头不渲染成标题', () => {
     renderConversation({
       messages: [
