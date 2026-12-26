@@ -103,6 +103,69 @@ describe('buildAssignPrompt（上下文烘入）', () => {
   });
 });
 
+describe('buildAssignPrompt（标题烘入：仅标题任务可被有意义执行）', () => {
+  const mkRaw = (userId: number, projectId: number, title: string, description: string | null) =>
+    createTask(db, {
+      user_id: userId, project_id: projectId, title, description, priority: 'medium',
+      permission_mode: null, timeout_s: 600, max_budget_usd: 2, auto_commit_push: 1,
+      followup_of: null, parent_source: null,
+    });
+
+  it('仅标题任务（无描述、无聊天、非接续）：prompt 含标题行，【本次要做】兜底为标题且非空', () => {
+    const { u, p } = stack();
+    const t = mkRaw(u.id, p.id, '修复登录页样式', null);
+    const prompt = buildAssignPrompt(db, t);
+    // 标题行恒定烘入（【任务】T-xxx · 标题，Agent 始终有任务名语境）
+    expect(prompt).toContain(`【任务】${t.public_id} · 修复登录页样式`);
+    // 描述为 null → 【本次要做】内容兜底为标题，不出现空指令块（assign 帧 prompt.min(1) 恒满足）
+    expect(prompt).toContain('【本次要做】\n修复登录页样式');
+    // 既有追加块行为不回归（探索纪律 / 可视化验收 / 语言纪律）
+    expect(prompt).toContain('探索纪律');
+    expect(prompt).toContain('可视化验收');
+    expect(prompt).toContain(LANGUAGE_DISCIPLINE_BLOCK);
+  });
+
+  it('描述为纯空白：同样兜底为标题（不出现空指令块）', () => {
+    const { u, p } = stack();
+    const t = mkRaw(u.id, p.id, '整理 README', '  \n ');
+    const prompt = buildAssignPrompt(db, t);
+    expect(prompt).toContain(`【任务】${t.public_id} · 整理 README`);
+    expect(prompt).toContain('【本次要做】\n整理 README');
+  });
+
+  it('有描述任务：prompt 同时含标题行与描述全文，标题行位于【本次要做】之前', () => {
+    const { u, p } = stack();
+    const t = mk(u.id, p.id, '新的活'); // mk 缺省 description: '描述正文'
+    const prompt = buildAssignPrompt(db, t);
+    expect(prompt).toContain(`【任务】${t.public_id} · 新的活`);
+    expect(prompt).toContain('描述正文');
+    expect(prompt.indexOf(`【任务】${t.public_id}`)).toBeLessThan(prompt.indexOf('【本次要做】'));
+    // 既有上下文块（纪律块）行为不回归
+    expect(prompt).toContain('探索纪律');
+  });
+
+  it('派发链路：仅标题任务的 assign payload prompt 含标题行且【本次要做】非空（prompt.min(1) 恒满足）', () => {
+    const { u, p, agent } = stack();
+    const t = mkRaw(u.id, p.id, '检查部署文档', null);
+    const payload = dispatchNext(db, agent.id);
+    expect(payload?.task_id).toBe(t.public_id);
+    expect(payload?.prompt).toContain(`【任务】${t.public_id} · 检查部署文档`);
+    expect(payload?.prompt).toContain('【本次要做】\n检查部署文档');
+    expect((payload?.prompt ?? '').length).toBeGreaterThan(0);
+  });
+
+  it('接续任务：标题行与源任务摘要块并存（标题行在前，源摘要照常烘入）', () => {
+    const { u, p } = stack();
+    const src = mk(u.id, p.id, 'src');
+    updateTaskStatus(db, src.id, u.id, ['pending'], 'done');
+    const child = mk(u.id, p.id, 'child', { followup_of: src.id }); // followup_of 列为内部 id（FK）
+    const prompt = buildAssignPrompt(db, child);
+    expect(prompt).toContain(`【任务】${child.public_id} · child`);
+    expect(prompt).toContain('源任务摘要');
+    expect(prompt.indexOf(`【任务】${child.public_id}`)).toBeLessThan(prompt.indexOf('【源任务摘要'));
+  });
+});
+
 describe('dispatchNext（并发派发 + workdir 来源）', () => {
   it('并发 1：首派成功；running 后不再派；fail 释放后可派下一单', () => {
     const { u, p, agent } = stack();

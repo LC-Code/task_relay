@@ -309,11 +309,16 @@ function buildAcceptanceSamplesBlock(db: Database.Database, task: TaskRow): stri
   return lines.join('\n');
 }
 
-/** 上下文烘入（接续主机制）：源摘要≤800 + 源线程最近 10 条≤300/条 + 需求沟通记录（建前聊天，如有）
- *  + Hub 级执行记录（排除源任务）；末尾统一追加探索纪律块 + 可视化验收块 + 语言纪律块
- *  （T-8：新会话免通读全项目；T-97：线程回复统一简体中文叙述） */
+/** 上下文烘入（接续主机制）：任务标题行恒定置首（【任务】T-xxx · 标题）+ 源摘要≤800 + 源线程最近
+ *  10 条≤300/条 + 需求沟通记录（建前聊天，如有）+ Hub 级执行记录（排除源任务）；描述为空/纯空白时
+ *  【本次要做】内容兜底为标题（仅标题任务可被有意义执行）；末尾统一追加探索纪律块 + 可视化验收块
+ *  + 语言纪律块（T-8：新会话免通读全项目；T-97：线程回复统一简体中文叙述） */
 export function buildAssignPrompt(db: Database.Database, task: TaskRow): string {
-  const body = task.description ?? '';
+  const bodyRaw = task.description ?? '';
+  // 描述为空/纯空白 → 【本次要做】内容兜底为标题：不出现空指令块（assign 帧 prompt.min(1) 恒满足）
+  const body = bodyRaw.trim() === '' ? task.title : bodyRaw;
+  // 任务标题行恒定烘入（有描述的任务也带标题，Agent 始终有任务名语境）
+  const titleLine = `【任务】${task.public_id} · ${task.title}`;
   const refPublicId = task.followup_of ?? task.parent_source;
   const parts: string[] = [];
   // 需求沟通记录：建任务前与 Agent 的对话（总结+最近消息），作为任务起始上下文
@@ -338,7 +343,9 @@ export function buildAssignPrompt(db: Database.Database, task: TaskRow): string 
   // Hub 级执行记录：本项目近期终态任务；接续任务排除源任务（源摘要块已覆盖，避免重复烘入）
   const history = buildExecutionHistoryBlock(db, task, refPublicId !== null ? [refPublicId] : []);
   if (history) parts.push(history);
-  const base = parts.length > 0 ? `${parts.join('\n')}\n\n【本次要做】\n${body}` : body;
+  // 结构恒定：标题行 →（上下文块，如有）→【本次要做】→ 正文（描述或标题兜底）
+  const context = parts.length > 0 ? `${parts.join('\n')}\n\n` : '';
+  const base = `${titleLine}\n\n${context}【本次要做】\n${body}`;
   const acceptance = buildAcceptanceSamplesBlock(db, task);
   // 伴随会话进度纪律块（T-γ）：仅绑定会话的任务追加（否则 Agent 零 chat_progress 行为）
   const progressBlock = task.chat_session_id !== null ? CHAT_PROGRESS_DISCIPLINE_BLOCK : null;
