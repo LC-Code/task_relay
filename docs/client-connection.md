@@ -130,7 +130,8 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
   回合结束（无论成败）清理临时目录。Agent 回复可用 ```svg 围栏输出线框示意图（角色块引导，纯文本
   透传零改动），Web 在 Markdown 组件将其渲染为 **data-URI `<img>`**（SVG 在 `<img>` 安全静态模式下
   脚本不执行；DOM 零 svg 节点，兼容第三方 XSS 审计）。Web 侧气泡缩略图经 `GET /api/uploads/:id`
-  （用户 JWT）取 blob 显示、点击入灯箱；建任务转存后 uploads 行删除 → 404 回落文件名占位
+  （用户 JWT）取 blob 显示、点击入灯箱；建任务转存后 uploads 行删除 → 404 回落文件名占位。
+  Web 输入框支持选图与 **Ctrl+V 粘贴截图**（同一 pickImages 上传管线，校验同源）
 - **SVG 围栏定稿约定与转存**（T-70）：角色块第 5 条约定**定稿图用 ```` ```svg final ```` 围栏（可多张）、
   探索/对比稿用普通 ```` ```svg ````**；Web 渲染 final 围栏加「定稿」徽章（会话内即可确认标记）。
   提取/净化/定稿判定单一事实源 = shared `svg.ts`（仅认 `<svg` 根、拒 `<script`、限长；web 渲染同源）。
@@ -271,13 +272,21 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
   重新排队：原会话仍 active 且未被其他非终态任务占用 → 自动恢复绑定（伴随上下文延续），
   否则清引用无伴随重跑，重跑前重置执行结果列。**关闭对话框不删除会话**（会话页找回）；
   未绑定 active 会话经会话页显式 DELETE → closed（**T-α 起 24h 超时懒回收已移除**——空会话
-  不再产生，其防孤儿使命消失；CHAT_SESSION_CAP=20 防堆积）。
+  不再产生，其防孤儿使命消失；CHAT_SESSION_CAP=20 防堆积）。④ **搜索（T-81）**：列表 API
+  `GET /api/chat/sessions?project_id=&status=&q=`——q 命中**主题 ∪ 消息正文**，命中行携 `match`
+  片段；会话中心搜索框与建任务对话框「改用已有会话」弹窗共用同一 API。
 - **任务↔会话全生命周期（T-β）**：建任务=转化（伴随频道不关，其他任务残留引用清 NULL）；
   任务终态→会话 converted（只读+「接续任务」入口）；取消→软解绑回 active；cancelled→pending
   重新排队恢复绑定/清引用（重跑前重置执行结果列：result_summary/error/cost_usd/num_turns/
   model_usage_json/diff_snapshot/commits_json/session_id/started_at/finished_at 全清空 +
   agent_id 一并清）；会话↔任务互链（会话 DTO `task{public_id,status}` 绑定引用字段 + 任务详情
   chat_session_id 显示「沟通会话」入口 `#/chats/:id`）
+- **接续复活（T-80）**：converted 会话可经接续任务**复活回 active**——建任务四校验仅接续场景
+  （followup_of 非空）放行 converted，任务创建事务内复活+绑定原子生效；首条消息路径走
+  `POST /api/chat/sessions/:id/revive`（复活+落首条原子；closed/active 拒 409
+  session_not_active）。会话 DTO `task_chain` = 绑定任务链（followup_of 串接、链尾=当前绑定），
+  会话头渲染接续链条（历史可点/当前高亮/超 3 折叠）；任务详情与会话中心两个接续入口按源会话
+  现状分派（converted→继承复活；active 被占用/closed/拉取失败→降级新建+徽章提示）
 
 ### 1.9 升级通道与取消回滚（upgrade / upgrade_* 帧 + cancel.rollback；docs/agent-upgrade.md）
 - **能力声明（caps）**：hello 可选字段 `caps:[…]`（现枚举 `["upgrade"]`，shared AGENT_CAPS）——

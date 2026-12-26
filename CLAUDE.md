@@ -72,68 +72,13 @@ cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web
 ## 数据模型速记
 
 - `tasks.followup_of / parent_source` 存**内部 id**（public_id `T-<n>` 只用于 API 边界与展示）。
-- 执行结果列都在 tasks 表：`result_summary/error/cost_usd/num_turns/model_usage_json/diff_snapshot/commits_json/
-  session_id/started_at/finished_at`；Hub 级执行记录 = 按项目聚合这些列（不另建表）。
-- **执行中实时 diff（T-79 乙）**：tasks.`live_diff/live_diff_truncated/live_diff_at` 三列=agent
-  `task_live_diff` 帧最新态（≥10s 节流+内容变化才发、64KB 字节截断）；下行 USER_PUSH 第 9 帧
-  `task.live_diff`，断线重连走任务行 REST 兜底；终态清列（diff_snapshot 权威）；机制详见
-  `docs/client-connection.md` §1.10。
+- 执行结果列全在 tasks 表（result_summary/error/cost_usd/num_turns/model_usage_json/diff_snapshot/
+  commits_json/session_id/started_at/finished_at）；Hub 级执行记录 = 按项目聚合这些列（不另建表）。
 - 迁移方式：`openDatabase` 每次启动全量幂等 DDL（IF NOT EXISTS）+ PRAGMA 列迁移（agents/tasks 表）。
-- **需求沟通聊天**（建任务「聊一聊」侧栏 + **会话中心页 T-63**）：`chat_sessions/chat_messages` 表
-  + Agent 帧 `chat_assign/chat_reply/chat_fail`（纯对话通道：无标记行/产物/git）+ 用户推送第 8 帧
-  `chat.event{session_id,message}` 实时下行（回传落库后 hub 推会话属主；REST 轮询保留作断线
-  重连兜底）；`tasks.chat_session_id`（无 FK 同 schedule_id 先例）→ 沟通记录烘入 assign prompt。
-  **任务进度进伴随会话（T-γ）**：`chat_progress{chat_id,task_id,content,milestone?}` 帧 →
-  `chat_messages(kind=task_progress, role=system, milestone 列)`（时间线交织=web「任务进度卡片」；
-  纯下行不占回合）；`assign` 帧携 `chat_id?`（未绑定省略=零进度行为）；固定事件=started（runner）+
-  complete/failed/cancelled（hub 终态同点先落库、会话后转 converted）；里程碑=纪律块
-  `CHAT_PROGRESS: <一句话>` 标记行（shared markers 解析，配额 30/会话）；详见 client-connection.md §1.8。
-  **执行中指令注入（T-δ）**：执行期用户消息先走只读**判定回合**（judging→confirm 卡片，人工
-  「注入/忽略」确认，不自动分流；频控 5、agent caps 须有 inject）→ `task_inject` 帧 → **回合边界
-  温和注入**同一 CLI 会话（cli 双向 stdin / sdk prompt 异步 iterable；桥按 message_id 幂等、
-  waiting_confirm 持有续传）→ `task_inject_ack` 状态只前进；任务线程 comment 留痕 + chat.event
-  徽章实时收敛；终态取消 pending；hello 重连对账重发（断线不丢）；详见 client-connection.md §1.8。
-  **会话三态（T-β 全生命周期伴随频道）**：active=未绑定永活可转化，绑定任务存续期=伴随频道
-  （可续聊补需求）；converted=绑定任务终态（done/failed 含僵尸处置）→ 归档只读+「接续任务」
-  入口（closed 不复活）；closed=人工弃置（仅未绑定 active 可关），只读无转化入口。
-  **接续复活（T-80）**：converted 会话可经接续任务复活回 active——建任务四校验仅接续场景
-  （followup_of 非空）放行 converted，任务创建事务内复活+绑定原子生效；首条消息路径走
-  POST /api/chat/sessions/:id/revive（复活+落首条原子，closed/active 拒 409 session_not_active）；
-  会话 DTO `task_chain` = 绑定任务链（followup_of 串接，链尾=当前绑定），会话头渲染接续链条
-  （历史可点/当前高亮/超 3 折叠）；任务详情与会话中心两个接续入口按源会话现状分派
-  （converted→继承复活；active 被占用/closed/拉取失败→降级新建+徽章提示）。
-  **建任务=转化**：带 chat_session_id 四校验（须 active，接续场景 converted 放行——T-80；
-  进行中回合→409 turn_in_progress；被其他非终态任务占用→409 chat_session_occupied；
-  跨项目/他人→404 chat_session_not_found）→
-  会话保持 active **不关闭**，其他任务残留引用清 NULL（转化独占）；取消（含取消并回滚/强制
-  升级取消）→ 软解绑回 active（任务行保留引用）；cancelled→pending 重新排队：原会话 active
-  且未占用则恢复绑定、否则清引用，重跑前重置执行结果列（agent_id 一并清）。DELETE 会话守卫：
-  非终态绑定→409 chat_session_bound；converted→409 session_not_active；closed 幂等 204。
-  summarize 仅 active 放行（busy 回合 409 turn_in_progress；closed 放行旧设计已废除）；会话
-  DTO 带 `task{public_id,status}` 绑定引用（+`task_chain` 绑定链，T-80），会话中心↔任务详情
-  互链（「沟通会话」`#/chats/:id`）。
-  T-α 草稿态：点「聊一聊」只开草稿面板、首条消息发出才建会话（POST 携 first_message 原子路径；
-  24h 懒回收已移除，CHAT_SESSION_CAP=20 兜底）。列表 API
-  `GET /api/chat/sessions?project_id=&status=[&q=]`（preview/message_count 聚合；q=主题∪消息正文
-  检索，命中行携 match 片段——T-81 会话中心搜索 + 建任务对话框「改用已有会话」弹窗共用）。**独立聊天线程**（T-54）：聊天不取 per-workdir 锁、与任务
-  并发，安全兜底 = 只读硬约束 `CHAT_DISALLOWED_TOOLS`（deny 写类/委派类，bypass 下仍生效）。
-  **图片收发**：消息带 `image_ids`（≤3 张/条、单张 ≤5MB，uploads 表引用）→ `chat_messages.attachments_json`
-  + `chat_assign.images?` 元数据（不内联 base64）；agent 经 `GET /api/agent/uploads/:id` 下载到仓库外
-  临时目录供 Read（回合末清理），web 经 `GET /api/uploads/:id`（JWT）显示缩略图/灯箱；web 输入框
-  支持选图与 **Ctrl+V 粘贴截图**（同一 pickImages 上传管线，校验同源）；Agent 可用
-  svg 围栏代码块回复线框图（web 渲染为 data-URI `<img>`，DOM 零 svg 节点）；**定稿线框用
-  ```` ```svg final ```` 围栏**（可多张，web 加「定稿」徽章）——「从对话生成」建任务时全部 svg 围栏
-  经 shared `svg.ts` 净化转存为任务附件（定稿 `final-<消息id>.svg` 标识验收样例并烘入 assign
-  prompt 验收块、草稿 `svg-<消息id>.svg` 仅参考；与图片合并 ≤20）；会话图片**完整转存**为任务
-  screenshot 附件；svg 附件下载路由加 CSP sandbox（净化拒 `<script` 之外双保险）。机制详见
-  `docs/client-connection.md` §1.8。
-- **升级通道与取消回滚**（二期）：`agents.caps_json/upgrade_state/upgrade_state_json` 列 + 帧
-  `upgrade`（下行）/`upgrade_accepted/deferred/done/failed`（上行）+ `cancel.rollback?`/`hello.caps?`
-  可选字段；hub 基线 = 下发 tarball 的 VERSION，推送状态机 pushed→accepted→draining→done/failed，
-  进行中派发排除；agent 回滚核心 `packages/agent/src/rollback.ts`（基线树恢复 + 已推送提交 revert 绝不改写
-  历史）+ 推送通道 `upgrade-push.ts`（drain 门禁 + pending-upgrade.json 持久化）+ tarball 清单 =
-  agent+shared 闭包裁剪（构建期 `trim-agent-lockfile.mjs`，deps 阶段默认跳过；ci 失败三级阶梯
-  `--ignore-scripts` 降级兜底）。机制详解见 `docs/agent-upgrade.md` 与 `docs/client-connection.md` §1.9。
+- **机制细节一律查 docs，本文件不重复**：需求沟通聊天全体系（会话中心/三态/接续复活/草稿态/搜索/
+  进度卡/指令注入/独立线程只读约束/图片与 svg 定稿转存）→ `docs/client-connection.md` §1.8；
+  执行中实时 diff → §1.10；超时双轨与活性可视化 → §1.11；升级通道与取消回滚 →
+  `docs/agent-upgrade.md` + §1.9。
 
 ## 测试约定
 
