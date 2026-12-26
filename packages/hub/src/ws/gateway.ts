@@ -555,6 +555,20 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
             app.log.warn({ frame }, 'ignored{unknown_task} on running task → interrupted');
           }
         }
+        // T-114 任务① 拒收回退兜底：Agent 拒收（already_running——workdir 锁占用/升级 drain 门禁）
+        // 而任务仍 assigned 时回退 pending、释放并发名额。此前只记日志不回退 → 任务卡 assigned
+        // 静默独占名额，要等 120s 宽限的僵尸扫描才收敛。处置与僵尸兜底同路径（disposeAssignedZombie：
+        // requeue_attempts 计数防无限循环，限尽 → failed 浮出人工）；不立即重派——锁占用场景立即
+        // 重派只会被再拒直至限尽，等前一任务终态让槽后的自然触发派发才是正确时机
+        if (frame.reason === 'already_running') {
+          const row = taskRef(String(frame.task_id));
+          if (row && ownsTask(row, agentId, agent.user_id) && row.status === 'assigned') {
+            const attempts = (db.prepare('SELECT requeue_attempts FROM tasks WHERE id = ?').get(row.id) as { requeue_attempts: number })
+              .requeue_attempts;
+            const decision = attempts >= (opts.zombieRequeueMax ?? ZOMBIE_REQUEUE_MAX) ? 'failed' : 'requeue';
+            disposeAssignedZombie(row, decision, 'assign-rejected');
+          }
+        }
         return;
       }
       case 'question': {
@@ -722,18 +736,32 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
    * requeue → pending + 计数（主表合法，看门狗同形——agent_id 保留作派发审计与
    * pending_to_running 归属校验依据）；failed → 限次已尽（error+通知+审计浮出人工）。
    */
-  const disposeAssignedZombie = (row: { id: number; user_id: number; public_id: string }, decision: 'requeue' | 'failed'): boolean => {
+  const disposeAssignedZombie = (
+    row: { id: number; user_id: number; public_id: string },
+    decision: 'requeue' | 'failed',
+    /** 处置原因标签（日志措辞区分）：zombie-grace=宽限到期未 started（缺省）；assign-rejected=
+     *  Agent 拒收（ignored{already_running}，T-114 任务①——同形处置：回队计数/限尽 failed） */
+    cause: 'zombie-grace' | 'assign-rejected' = 'zombie-grace',
+  ): boolean => {
     if (decision === 'requeue') {
       if (updateTaskStatus(db, row.id, row.user_id, ['assigned'], 'pending') !== 1) return false;
       db.prepare('UPDATE tasks SET requeue_attempts = requeue_attempts + 1 WHERE id = ?').run(row.id);
       insertAuditLog(db, { actor_id: null, actor_type: 'system', action: 'task_zombie_requeue', target: row.public_id, ip: null });
       wsHub.pushUser(row.user_id, { type: 'task.status', task_id: row.public_id, status: 'pending' });
-      app.log.warn({ publicId: row.public_id }, 'assigned zombie: grace elapsed without started → requeued for redispatch');
+      app.log.warn(
+        { publicId: row.public_id, cause },
+        cause === 'assign-rejected'
+          ? 'assign rejected by agent (already_running) → requeued for redispatch'
+          : 'assigned zombie: grace elapsed without started → requeued for redispatch',
+      );
       return true;
     }
     if (updateTaskStatus(db, row.id, row.user_id, ['assigned'], 'failed') !== 1) return false;
     const attempts = (db.prepare('SELECT requeue_attempts FROM tasks WHERE id = ?').get(row.id) as { requeue_attempts: number }).requeue_attempts;
-    const err = `派发僵尸：assign 后宽限期内未 started，自动回队重派 ${attempts} 次仍未恢复，转人工排查`;
+    const err =
+      cause === 'assign-rejected'
+        ? `派发被拒：Agent 多次拒收任务（already_running，工作目录占用/升级排空），自动回队重派 ${attempts} 次仍未恢复，转人工排查`
+        : `派发僵尸：assign 后宽限期内未 started，自动回队重派 ${attempts} 次仍未恢复，转人工排查`;
     db.prepare('UPDATE tasks SET error = ? WHERE id = ?').run(err, row.id);
     // 会话伴随收尾（T-β）：绑定会话 → converted（同 handleFail——僵尸失败同为终态落点）
     const bound = db.prepare('SELECT chat_session_id FROM tasks WHERE id = ?').get(row.id) as { chat_session_id: number | null };
