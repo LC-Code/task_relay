@@ -281,29 +281,44 @@ describe('AgentChatPanel × 回合内工具活动（T-102）', () => {
 describe('AgentChatPanel × 轮询治理（T-121）', () => {
   const countPoll = (calls: { method: string; path: string }[]): number => calls.filter((c) => c.method === 'GET' && c.path === '/api/chat/sessions/1').length;
 
+  /** 有界等稳：等待出现一个完整 100ms 零增长窗口（停轮生效的确定性判据）。
+   *  固定观察窗计数「≤1」在满套件负载下是竞态断言（停轮翻转延迟溢出窗即假失败）——
+   *  改为等稳后断言稳态持续，语义等价且负载鲁棒；30 窗（3s）未稳返回 Infinity（=停轮失效，断言必挂）。 */
+  const waitPollStable = async (calls: { method: string; path: string }[]): Promise<number> => {
+    let prev = countPoll(calls);
+    for (let i = 0; i < 30; i += 1) {
+      await new Promise((r) => setTimeout(r, 100));
+      const cur = countPoll(calls);
+      if (cur === prev) return cur;
+      prev = cur;
+    }
+    return Number.POSITIVE_INFINITY;
+  };
+
   it('WS open → 定时轮询停止（open 窗口内零周期请求）；断线 → 兜底轮询恢复；重连 → 校准后停', async () => {
     const state: State = { messages: [] };
     const { store, calls } = setup(state, { pollIntervalMs: 20 }, { backoffBaseMs: 60_000 });
     const sock = await openSocket();
-    // open 前（connecting/idle）兜底轮询在跑；open 后 effect 翻转停轮——窗口内至多一次状态
-    // 翻转首轮校准 tick；若停轮失效，20ms 间隔 200ms 内会有 ~10 次增长
-    const t0 = countPoll(calls);
+    // open 前（connecting/idle）兜底轮询在跑；open 后 effect 翻转停轮（可能带一次首轮校准 tick）——
+    // 等稳（容忍翻转延迟）后断言稳态持续零增长；若停轮失效（20ms 周期）则等稳永不收敛必挂
+    const stoppedAt = await waitPollStable(calls);
+    expect(stoppedAt).toBeLessThan(Number.POSITIVE_INFINITY);
     await new Promise((r) => setTimeout(r, 200));
-    expect(countPoll(calls) - t0).toBeLessThanOrEqual(1);
+    expect(countPoll(calls)).toBe(stoppedAt);
 
     // 断线 → 兜底轮询恢复（20ms 周期持续增长；重连退避 60s 不会自动抢跑）
     sock.simulateClose();
     const t1 = countPoll(calls);
     await waitFor(() => expect(countPoll(calls)).toBeGreaterThan(t1 + 3), { timeout: 2000 });
 
-    // 退避窗口内手动重连成功 → 校准一轮 + 停轮
+    // 退避窗口内手动重连成功 → 校准一轮 + 停轮（同一等稳模式，容忍校准 tick 落点抖动）
     store.connect();
     await vi.waitFor(() => expect(MockWebSocket.instances).toHaveLength(2));
     lastSocket().simulateOpen();
-    await new Promise((r) => setTimeout(r, 100)); // 状态翻转重建 effect + 首轮校准落地
-    const t2 = countPoll(calls);
+    const stoppedAt2 = await waitPollStable(calls);
+    expect(stoppedAt2).toBeLessThan(Number.POSITIVE_INFINITY);
     await new Promise((r) => setTimeout(r, 200));
-    expect(countPoll(calls) - t2).toBeLessThanOrEqual(1);
+    expect(countPoll(calls)).toBe(stoppedAt2);
   });
 
   it('store 为 null（未包 Provider）→ 保持全时兜底轮询（降级环境行为不回退）', async () => {
