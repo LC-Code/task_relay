@@ -438,6 +438,35 @@
   toast 与抑制/read 上报/上限裁剪/未认证惰性）+ ChatToasts 5 例 + ChatsPage 卡片 9 例 +
   SideNav/BottomTabs 角标；全仓全绿，覆盖率 lines 94-96%；可视化验收 3 图（列表重排形态/
   toast+卡片角标+侧栏角标三齐现/打开会话未读清零），假 agent WS 端到端 chat_reply 触发。
+
+## 需求沟通聊天 Agent 待确认提问气泡（question）三端支持（2026-12-26；T-116 交付）
+- [x] shared 先行：`CHAT_MESSAGE_KINDS` +`question`；`ChatMessageSchema` +`options_json`
+  （question 行携选项数组 JSON、无选项/其余 kind 恒 null）；`ChatReplySchema` +可选
+  `question`/`options`（选项 ≥1 字符串 ≤8 项，无 tp 审计钉死该帧键集 strict 扩展可行）；
+  `markers.ts` +`stripAskMarkerLines`（围栏外 TASK_RELAY_ASK/OPTION 标记行剥离——标记已由
+  协议字段消费不入气泡正文，围栏内假阳原样保留）。
+- [x] agent：chat-runner 回合末 `parseMarkers` → ask 存在随 chat_reply 携 question/options
+  上行（result 保持完整文本、清洁在 Hub 侧；选项 <2 项视为无选项走「等待输入答复」形态）；
+  bump 0.3.19（release-check 自检通过）。
+- [x] hub：chat 角色块要求 3 解除 ASK 禁令（允许标记提问、普通叙述提问不用）；
+  `handleChatReply` 提问回合双行落库——叙述行（stripAskMarkerLines 清洁后非空才落）+
+  question 行（options_json），返回 message=question 行 / extra=[叙述行]，gateway 按序推
+  chat.event（双行两帧）；`chat_messages` +`options_json` 列（DDL 直含 + PRAGMA 幂等迁移）；
+  tool_activity 合成行补键；总结回合（summarize_request）携 question 字段忽略不受染。
+- [x] web：`AgentChatPanel` question 气泡（琥珀虚线框 --warn，与任务侧 MessageBubble 同形态
+  ——定稿「布局交互」线框两处通用、不管辖配色）：待答复 → 选项按钮（点选=该选项作普通消息
+  上行、经 session_id resume 接续下一回合）/ 无选项 →「（等待输入答复）」提示；已答复态
+  前端派生（question 之后存在用户消息 → ✓ 已答复：\<答复\> 截断 60 字、按钮收敛消失、
+  不另立状态列）；终止态（converted/closed）按钮禁点置灰；任务侧 `.msg.kind-question`
+  对齐同一虚线框形态（仅 CSS，DOM 零改动保 tp 审计）。
+- [x] 测试：shared（schema 键集/kind 枚举/stripAskMarkerLines 四态）、agent（四分支：带选项/
+  无选项/无标记/围栏假阳）、hub（双行落库/叙述清洁/防御性选项过滤/普通回合不变/总结回合
+  不受染/ws 双帧推送）、web（七态：待答复三按钮/点选答复/无选项提示/已答复截断/自由输入
+  答复/只读禁点/交织渲染）全绿，覆盖率维持 80/75/80/80 门槛；tp 审计不改测试全绿；
+  一次性 hub E2E（~/taskrelay-verify/t116-e2e.mjs）全断言过——聊天三回合（带选项提问 →
+  点选「深蓝」→ 无选项提问 → 自由输入「圆角不变」→ 接续确认）+ 任务侧 waiting_confirm
+  同形态 + --resume 接续链路；可视化验收 4 图与定稿「布局交互」线框对照核验（待答复三
+  选项按钮/已答复 ✓+等待输入答复/两问已答复接续/任务详情虚线框同形态）。
 ## 里程碑验收
 - M1（P0-P1）：Hub 启动；主表/对账全分支/守卫/IDOR(body 引用)/审计/DST 测试全绿
 - M2（P2）：真机 Agent 跑通 SDK 任务（ASK 答复恢复/abort 取消/sandbox 硬门/洁净检查/降级切换）
