@@ -30,7 +30,7 @@ function statsFixture(over: Partial<StatsOverview> = {}): StatsOverview {
       avg_cycle_s: 1080,
       median_cycle_s: 720,
       waiting_share: 0.42,
-      total_tokens: 14_100_000,
+      total_tokens: 14_500_000,
       peak_day: { date: '2026-12-05', tokens: 900_000 },
       waiting_count: 3,
       waiting_longest_s: 93_600,
@@ -91,14 +91,23 @@ function statsFixture(over: Partial<StatsOverview> = {}): StatsOverview {
       approximate_tasks: 70,
     },
     tokens: {
+      // T-125 合并口径：任务侧四列 14.1M + 对话侧 chat 400K = total 14.5M（与 summary.total_tokens 一致）
       by_model: [
-        { model: 'claude-sonnet-4-5', input: 8_000_000, output: 900_000, cache_read: 5_000_000, cache_creation: 200_000, total: 14_100_000 },
+        {
+          model: 'claude-sonnet-4-5',
+          input: 8_000_000,
+          output: 900_000,
+          cache_read: 5_000_000,
+          cache_creation: 200_000,
+          chat: 400_000,
+          total: 14_500_000,
+        },
       ],
       by_project: [
-        { project_id: 1, name: 'proj-one', total: 14_100_000 },
+        { project_id: 1, name: 'proj-one', total: 14_500_000 },
         { project_id: 2, name: 'proj-two', total: 3_000 },
       ],
-      total: { input: 8_000_000, output: 900_000, cache_read: 5_000_000, cache_creation: 200_000, total: 14_100_000 },
+      total: { input: 8_000_000, output: 900_000, cache_read: 5_000_000, cache_creation: 200_000, chat: 400_000, total: 14_500_000 },
       cost_usd_ref: 8.4,
     },
     ...over,
@@ -147,7 +156,7 @@ describe('StatsPage 摘要条与区块齐全（定稿 v10 冻结维度）', () =
     expect(screen.getByTestId('stats-avg-cycle')).toHaveTextContent('18m');
     expect(screen.getByTestId('stats-summary')).toHaveTextContent('中位 12m');
     expect(screen.getByTestId('stats-summary')).toHaveTextContent('待确认占 42%');
-    expect(screen.getByTestId('stats-total-tokens')).toHaveTextContent('14.1M');
+    expect(screen.getByTestId('stats-total-tokens')).toHaveTextContent('14.5M');
     expect(screen.getByTestId('stats-summary')).toHaveTextContent('峰值 12/5');
     expect(screen.getByTestId('stats-waiting-count')).toHaveTextContent('3 个');
     const link = screen.getByTestId('stats-waiting-link');
@@ -231,10 +240,14 @@ describe('StatsPage 摘要条与区块齐全（定稿 v10 冻结维度）', () =
 
     const tokens = screen.getByTestId('stats-tokens');
     expect(screen.getByTestId('token-row-claude-sonnet-4-5')).toBeInTheDocument();
-    expect(screen.getByTestId('token-grand-total')).toHaveTextContent('14.1M');
+    expect(screen.getByTestId('token-grand-total')).toHaveTextContent('14.5M');
+    // T-125 对话列：模型行对话侧小计 + 合计行对话总计（合并口径 total=任务+对话）
+    expect(screen.getByTestId('token-chat-claude-sonnet-4-5')).toHaveTextContent('400K');
+    expect(screen.getByTestId('token-total-claude-sonnet-4-5')).toHaveTextContent('14.5M');
+    expect(screen.getByTestId('token-grand-chat')).toHaveTextContent('400K');
     expect(tokens).toHaveTextContent('≈$8.40');
-    expect(tokens).toHaveTextContent('proj-one 14.1M');
-    expect(tokens).toHaveTextContent('对话侧上报=二期');
+    expect(tokens).toHaveTextContent('proj-one 14.5M');
+    expect(tokens).toHaveTextContent('合计=任务+对话');
   });
 });
 

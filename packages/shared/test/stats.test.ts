@@ -25,7 +25,7 @@ function fixture(over: Partial<StatsOverview> = {}): StatsOverview {
       avg_cycle_s: 1080,
       median_cycle_s: 720,
       waiting_share: 0.42,
-      total_tokens: 14100000,
+      total_tokens: 14500000,
       peak_day: { date: '2026-12-05', tokens: 900000 },
       waiting_count: 3,
       waiting_longest_s: 93600,
@@ -77,11 +77,12 @@ function fixture(over: Partial<StatsOverview> = {}): StatsOverview {
       approximate_tasks: 70,
     },
     tokens: {
+      // T-125 合并口径：任务侧四列 + 对话侧 chat 列；total = 四列合计 + chat
       by_model: [
-        { model: 'claude-sonnet-4-5', input: 8000000, output: 900000, cache_read: 5000000, cache_creation: 200000, total: 14100000 },
+        { model: 'claude-sonnet-4-5', input: 8000000, output: 900000, cache_read: 5000000, cache_creation: 200000, chat: 400000, total: 14500000 },
       ],
-      by_project: [{ project_id: 1, name: 'proj', total: 14100000 }],
-      total: { input: 8000000, output: 900000, cache_read: 5000000, cache_creation: 200000, total: 14100000 },
+      by_project: [{ project_id: 1, name: 'proj', total: 14500000 }],
+      total: { input: 8000000, output: 900000, cache_read: 5000000, cache_creation: 200000, chat: 400000, total: 14500000 },
       cost_usd_ref: 8.4,
     },
     ...over,

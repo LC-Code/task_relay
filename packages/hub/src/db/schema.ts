@@ -92,6 +92,9 @@ CREATE INDEX IF NOT EXISTS idx_chat_sessions_user ON chat_sessions(user_id, stat
 -- {"verdict","reason","suggestion?"}（inject_state>=confirm 行携带）；存量库经 PRAGMA 列迁移补列
 -- options_json=提问选项数组 JSON（T-116：仅 kind=question 行携带 ["甲","乙"]，无选项/其余 NULL；
 -- 与任务侧 messages.options_json 同列名同语义；存量库经 PRAGMA 列迁移补列）
+-- model_usage_json=回合 SDK modelUsage（T-125 对话 token 上报：chat_reply.model_usage 落库，
+-- 与任务侧 tasks.model_usage_json 同形——stats-service 按项目聚合对话 token 全景；
+-- 历史回合/失败回合 NULL 留空不造数；存量库经 PRAGMA 列迁移补列）
 CREATE TABLE IF NOT EXISTS chat_messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   chat_session_id INTEGER NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
@@ -105,6 +108,7 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   inject_state TEXT,
   verdict_json TEXT,
   options_json TEXT,
+  model_usage_json TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(chat_session_id, id);

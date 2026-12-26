@@ -889,6 +889,13 @@ function ownedPendingTurn(
   return { ok: true, session, turn };
 }
 
+/** T-125 对话 token 上报：frame.model_usage → 落库 JSON（与任务侧 handleComplete 同形防御——
+ *  非对象/数组 → null 留空不造数；stats-service 按项目聚合对话侧 token 的数据源） */
+function usageJsonOf(usage: unknown): string | null {
+  if (!usage || typeof usage !== 'object' || Array.isArray(usage)) return null;
+  return JSON.stringify(usage);
+}
+
 /** chat_reply：常规回合 → 落 agent 消息 + 会话 session_id 接续；总结回合 → 解析产物落 summary_json（解析失败置 failed）。
  *  T-δ 判定回合（turn.inject_state=judging）→ 解析意图判定：status=replied + inject_state=confirm
  *  + verdict_json（解析失败兜底 unclear——仍交人工确认）；不落 agent 行、不回写 session.session_id
@@ -896,22 +903,26 @@ function ownedPendingTurn(
  *  /判定更新的用户行；解析失败=failed 请求行。
  *  T-116 待确认提问：frame.question 非空（常规 message 回合）→ 叙述行（result 经
  *  stripAskMarkerLines 清洁标记行后非空才落）+ question 行（options_json 携选项）双落库，
- *  message=question 行、extra=[叙述行]（gateway 先推 extra 再推 message，时间线自然序） */
+ *  message=question 行、extra=[叙述行]（gateway 先推 extra 再推 message，时间线自然序）。
+ *  T-125 对话 token 上报：frame.model_usage 随各路径**主载荷行**落库（常规=agent 行、
+ *  提问=question 行、总结=summary 行/failed 请求行、判定=更新的用户行）——一回合一次执行
+ *  只记一行防双计；未携/非法 → NULL（旧 Agent 兼容，历史回合留空不造数） */
 export function handleChatReply(
   db: Database.Database,
-  frame: { chat_id: number; message_id: number; session_id: string; result: string; question?: string; options?: string[] },
+  frame: { chat_id: number; message_id: number; session_id: string; result: string; question?: string; options?: string[]; model_usage?: Record<string, unknown> },
   agentUserId: number,
   agentProjectId: number,
 ): ChatServiceResult<{ message: ChatMessageRow; extra?: ChatMessageRow[] }> {
   const owned = ownedPendingTurn(db, frame.chat_id, frame.message_id, agentUserId, agentProjectId);
   if (!owned.ok) return { ok: false, code: owned.code };
   const { session, turn } = owned;
+  // T-125：回合 token usage JSON（各路径主载荷行落库；未携/非法 → null）
+  const usageJson = usageJsonOf(frame.model_usage);
   if (turn.inject_state === 'judging') {
     const verdict = parseInjectVerdict(frame.result);
-    db.prepare("UPDATE chat_messages SET status = 'replied', inject_state = 'confirm', verdict_json = ? WHERE id = ?").run(
-      JSON.stringify(verdict),
-      turn.id,
-    );
+    db.prepare(
+      "UPDATE chat_messages SET status = 'replied', inject_state = 'confirm', verdict_json = ?, model_usage_json = ? WHERE id = ?",
+    ).run(JSON.stringify(verdict), usageJson, turn.id);
     db.prepare("UPDATE chat_sessions SET updated_at = datetime('now') WHERE id = ?").run(session.id);
     const message = db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(turn.id) as ChatMessageRow;
     return { ok: true, message };
@@ -922,8 +933,10 @@ export function handleChatReply(
     db.transaction(() => {
       if (summary) {
         const info = db
-          .prepare("INSERT INTO chat_messages (chat_session_id, role, kind, content, status) VALUES (?, 'system', 'summary', ?, 'replied')")
-          .run(session.id, frame.result);
+          .prepare(
+            "INSERT INTO chat_messages (chat_session_id, role, kind, content, status, model_usage_json) VALUES (?, 'system', 'summary', ?, 'replied', ?)",
+          )
+          .run(session.id, frame.result, usageJson);
         settledId = Number(info.lastInsertRowid);
         db.prepare("UPDATE chat_messages SET status = 'replied' WHERE id = ?").run(turn.id);
         // updated_at 统一 SQL datetime('now')（与表默认格式一致，避免 ISO/空格两种格式混存）
@@ -933,7 +946,11 @@ export function handleChatReply(
         );
       } else {
         // 解析失败：请求行置 failed（UI 显示错误可重试）；不写 summary_json（保留上次成功产物）
-        db.prepare("UPDATE chat_messages SET status = 'failed', error = 'parse_failed' WHERE id = ?").run(turn.id);
+        // T-125：失败回合同样消耗 token——usage 随请求行落库（统计不丢账）
+        db.prepare("UPDATE chat_messages SET status = 'failed', error = 'parse_failed', model_usage_json = ? WHERE id = ?").run(
+          usageJson,
+          turn.id,
+        );
         settledId = turn.id;
       }
     })();
@@ -960,9 +977,12 @@ export function handleChatReply(
           .run(session.id, narrative);
         narrativeRowId = Number(info.lastInsertRowid);
       }
+      // T-125：提问回合同为一次执行——usage 记 question 主载荷行（叙述行不双计）
       const qInfo = db
-        .prepare("INSERT INTO chat_messages (chat_session_id, role, kind, content, status, options_json) VALUES (?, 'agent', 'question', ?, 'replied', ?)")
-        .run(session.id, askText, options.length > 0 ? JSON.stringify(options) : null);
+        .prepare(
+          "INSERT INTO chat_messages (chat_session_id, role, kind, content, status, options_json, model_usage_json) VALUES (?, 'agent', 'question', ?, 'replied', ?, ?)",
+        )
+        .run(session.id, askText, options.length > 0 ? JSON.stringify(options) : null, usageJson);
       questionRowId = Number(qInfo.lastInsertRowid);
       db.prepare("UPDATE chat_messages SET status = 'replied' WHERE id = ?").run(turn.id);
       // session_id 接续：用户答复后下一轮 chat_assign 携 resume → Agent 接续提问上下文
@@ -976,8 +996,10 @@ export function handleChatReply(
   let agentRowId = 0;
   db.transaction(() => {
     const info = db
-      .prepare("INSERT INTO chat_messages (chat_session_id, role, kind, content, status) VALUES (?, 'agent', 'message', ?, 'replied')")
-      .run(session.id, frame.result);
+      .prepare(
+        "INSERT INTO chat_messages (chat_session_id, role, kind, content, status, model_usage_json) VALUES (?, 'agent', 'message', ?, 'replied', ?)",
+      )
+      .run(session.id, frame.result, usageJson);
     agentRowId = Number(info.lastInsertRowid);
     db.prepare("UPDATE chat_messages SET status = 'replied' WHERE id = ?").run(turn.id);
     // session_id 接续：下一轮 chat_assign 携带 → Agent resume 同一 CLI 会话（多轮上下文）

@@ -166,7 +166,10 @@ export const ChatAssignSchema = z
 /** Agent→Hub：聊天回复（session_id 回传，Hub 存会话供下一轮 resume）。
  *  question/options（T-116 待确认提问）：回合末解析到 TASK_RELAY_ASK 标记时携带——Hub 据此
  *  落库 kind=question 行（options 缺省/少于 2 项 → 无选项按钮，前端「（等待输入答复）」提示）；
- *  result 仍为完整回合文本（叙述部分含标记行原样，Hub 落叙述行前经 stripAskMarkerLines 清洁） */
+ *  result 仍为完整回合文本（叙述部分含标记行原样，Hub 落叙述行前经 stripAskMarkerLines 清洁）。
+ *  model_usage（T-125 对话 token 上报）：result 成功路径的 SDK modelUsage（形状同任务侧
+ *  CompleteSchema.model_usage）——Hub 落库 chat_messages.model_usage_json 供项目 token 全景聚合；
+ *  可选（旧 Agent 不携 → 落 NULL，历史回合留空不造数） */
 export const ChatReplySchema = z
   .object({
     type: z.literal('chat_reply'),
@@ -178,6 +181,7 @@ export const ChatReplySchema = z
     num_turns: z.number().int().nonnegative().optional(),
     question: z.string().min(1).max(TEXT_MAX).optional(),
     options: z.array(z.string().min(1).max(OPTION_MAX_LEN)).max(OPTIONS_MAX).optional(),
+    model_usage: z.record(z.string(), z.unknown()).optional(),
   })
   .strict();
 

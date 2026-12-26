@@ -556,6 +556,103 @@ describe('handleChatReply', () => {
       code: 'stale',
     });
   });
+
+  /* ---------- T-125 对话 token 上报：model_usage 落库 ---------- */
+
+  function usageOf(messageId: number): string | null {
+    const row = db.prepare('SELECT model_usage_json FROM chat_messages WHERE id = ?').get(messageId) as {
+      model_usage_json: string | null;
+    };
+    return row.model_usage_json;
+  }
+
+  it('常规回合并携 model_usage → agent 行 model_usage_json 落库（旧帧不携 → NULL 兼容）', () => {
+    const { u, p, agent } = stack();
+    const sid = mkSession(u.id, p.id);
+    const usage = { 'claude-x': { inputTokens: 100, outputTokens: 50 } };
+    const post1 = postChatMessageForUser(db, u.id, sid, '问题1', agent.id);
+    if (!post1.ok) throw new Error('post failed');
+    const res1 = handleChatReply(
+      db,
+      { chat_id: sid, message_id: post1.message.id, session_id: 'cli-1', result: '回答1', model_usage: usage },
+      u.id,
+      p.id,
+    );
+    expect(res1.ok).toBe(true);
+    if (res1.ok) expect(usageOf(res1.message.id)).toBe(JSON.stringify(usage));
+    // 协议兼容：不带 model_usage 的旧 chat_reply 帧全链路不报错 → 落 NULL
+    const post2 = postChatMessageForUser(db, u.id, sid, '问题2', agent.id);
+    if (!post2.ok) throw new Error('post failed');
+    const res2 = handleChatReply(db, { chat_id: sid, message_id: post2.message.id, session_id: 'cli-1', result: '回答2' }, u.id, p.id);
+    expect(res2.ok).toBe(true);
+    if (res2.ok) expect(usageOf(res2.message.id)).toBeNull();
+  });
+
+  it('非法 model_usage（数组/字符串）→ 防御落 NULL 不造数', () => {
+    const { u, p, agent } = stack();
+    const sid = mkSession(u.id, p.id);
+    const post = postChatMessageForUser(db, u.id, sid, 'q', agent.id);
+    if (!post.ok) throw new Error('post failed');
+    const res = handleChatReply(
+      db,
+      { chat_id: sid, message_id: post.message.id, session_id: 's', result: 'r', model_usage: [1, 2] as unknown as Record<string, unknown> },
+      u.id,
+      p.id,
+    );
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(usageOf(res.message.id)).toBeNull();
+  });
+
+  it('提问回合并携 model_usage → usage 记 question 主载荷行（叙述行不双计）', () => {
+    const { u, p, agent } = stack();
+    const sid = mkSession(u.id, p.id);
+    const usage = { 'claude-x': { inputTokens: 30 } };
+    const post = postChatMessageForUser(db, u.id, sid, 'q', agent.id);
+    if (!post.ok) throw new Error('post failed');
+    const res = handleChatReply(
+      db,
+      { chat_id: sid, message_id: post.message.id, session_id: 's', result: '叙述行\nTASK_RELAY_ASK: 选哪个？', question: '选哪个？', options: ['甲', '乙'], model_usage: usage },
+      u.id,
+      p.id,
+    );
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    // message=question 行携 usage；extra 叙述行 NULL（一回合一次执行只记一行）
+    expect(res.message.kind).toBe('question');
+    expect(usageOf(res.message.id)).toBe(JSON.stringify(usage));
+    for (const extra of res.extra ?? []) expect(usageOf(extra.id)).toBeNull();
+  });
+
+  it('总结回合并携 model_usage → summary 行落库；解析失败回合 usage 随请求行落库（不丢账）', () => {
+    const { u, p, agent } = stack();
+    const usage = { 'claude-x': { inputTokens: 20 } };
+    const sid = mkSession(u.id, p.id);
+    mkMessage(sid, 'user', 'message', '需求X');
+    const req = requestChatSummaryForUser(db, u.id, sid, agent.id);
+    if (!req.ok) throw new Error('summary request failed');
+    const res = handleChatReply(
+      db,
+      { chat_id: sid, message_id: req.message.id, session_id: 'cli-sum', result: '{"title": "T", "description": "D"}', model_usage: usage },
+      u.id,
+      p.id,
+    );
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.message.kind).toBe('summary');
+      expect(usageOf(res.message.id)).toBe(JSON.stringify(usage));
+    }
+    // 解析失败：token 已消耗 → 随 failed 请求行落库
+    const req2 = requestChatSummaryForUser(db, u.id, sid, agent.id);
+    if (!req2.ok) throw new Error('summary request failed');
+    const res2 = handleChatReply(
+      db,
+      { chat_id: sid, message_id: req2.message.id, session_id: 's', result: '不是 JSON', model_usage: usage },
+      u.id,
+      p.id,
+    );
+    expect(res2.ok).toBe(true);
+    if (res2.ok) expect(usageOf(res2.message.id)).toBe(JSON.stringify(usage));
+  });
 });
 
 describe('handleChatFail', () => {

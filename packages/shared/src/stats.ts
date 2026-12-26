@@ -44,9 +44,9 @@ export const StatsSummarySchema = z
     median_cycle_s: z.number().nonnegative().nullable(),
     /** 待确认停留占周期比例 0..1（state_log 聚合；历史任务无流转记录按 0 近似）；无样本 → null */
     waiting_share: z.number().min(0).max(1).nullable(),
-    /** 累计 tokens（窗口内任务 modelUsage 四列合计） */
+    /** 累计 tokens（窗口内任务 modelUsage 四列合计 + 对话回合 model_usage 合计——T-125 合并口径） */
     total_tokens: z.number().int().nonnegative(),
-    /** 峰值日（单日 token 量最大的一天；并列取更早日期） */
+    /** 峰值日（单日 token 量最大的一天，含对话侧；并列取更早日期） */
     peak_day: z.object({ date: z.string(), tokens: z.number().int().nonnegative() }).nullable(),
     /** 当前待确认积压（不受时间范围过滤——存量口径） */
     waiting_count: z.number().int().nonnegative(),
@@ -70,7 +70,8 @@ export const StatsStatusCountSchema = z
 export type StatsStatusCount = z.infer<typeof StatsStatusCountSchema>;
 
 /** 热力图单日行（每日任务量与 token；仅返回有活动（tasks>0 或 tokens>0）的日期，升序）。
- *  口径 = 创建日队列：当日创建的任务数及其终态/token 归到当日 */
+ *  口径 = 创建日队列：当日创建的任务数及其终态/token 归到当日；tokens 含对话侧
+ *  （T-125：对话回合按消息落库日归当日——可出现 tasks=0 而 tokens>0 的纯对话日） */
 export const StatsDailyRowSchema = z
   .object({
     date: z.string(),
@@ -137,7 +138,10 @@ export const StatsTimeCompositionSchema = z
   })
   .strict();
 
-/** token 按模型聚合行（任务侧 modelUsage 四列分列；total=input+output+cache_read+cache_creation） */
+/** token 按模型聚合行（T-125 二期：任务+对话合并口径）。
+ *  input/output/cache_read/cache_creation = 任务侧 modelUsage 四列分列（对话侧不细分四列）；
+ *  chat = 对话侧该模型合计（chat_messages.model_usage_json 聚合；历史回合无 usage → 0）；
+ *  total = 任务侧四列合计 + chat（合并值，与 summary.total_tokens / by_project.total 同口径） */
 export const StatsModelTokensSchema = z
   .object({
     model: z.string(),
@@ -145,6 +149,7 @@ export const StatsModelTokensSchema = z
     output: z.number().int().nonnegative(),
     cache_read: z.number().int().nonnegative(),
     cache_creation: z.number().int().nonnegative(),
+    chat: z.number().int().nonnegative(),
     total: z.number().int().nonnegative(),
   })
   .strict();
@@ -158,8 +163,8 @@ export const StatsProjectTokensSchema = z
   })
   .strict();
 
-/** token 明细（一期=任务侧；对话线程上报=二期）：by_model 按 total 降序；
- *  cost_usd_ref = 任务 cost_usd 合计（SDK 上报实际成本，仅作参考口径，非 token×价表估算） */
+/** token 明细（T-125 二期：任务侧+对话侧合并口径）：by_model 按 total 降序；
+ *  cost_usd_ref = 任务 cost_usd 合计（SDK 上报实际成本，仅作参考口径，非 token×价表估算；对话侧无 cost 上报不入此列） */
 export const StatsTokensSchema = z
   .object({
     by_model: z.array(StatsModelTokensSchema),

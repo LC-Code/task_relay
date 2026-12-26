@@ -23,7 +23,9 @@ import {
  *   平均周期 = created_at→finished_at（含待确认停留段——用户体感的交付时间）；
  * - 时间构成 = state_log 流转记录逐段聚合；无流转记录的存量任务用 created/started/finished
  *   近似（approximate_tasks 计数标注）；
- * - token 主口径 = 任务侧 modelUsage 四列聚合（入/出/缓存读/缓存写）；cost_usd 仅参考。
+ * - token 主口径（T-125 二期合并）= 任务侧 modelUsage 四列聚合（入/出/缓存读/缓存写）
+ *   + 对话侧 chat_messages.model_usage_json 聚合（JOIN chat_sessions 取 project_id/属主，
+ *   按消息落库日归日——可出现 tasks=0 而 tokens>0 的纯对话日）；cost_usd 仅参考（任务侧独有）。
  * 数据量为自托管工具量级（千级任务行），聚合在 JS 侧完成（model_usage/state_log 需 JSON
  * 解析，SQL 聚合反而碎片化）；DB 时间戳双格式（ISO 与 SQLite datetime）在解析层归一。
  */
@@ -407,7 +409,7 @@ export function buildStatsOverview(db: Database.Database, input: StatsQueryInput
     tokens: number;
   }
   const dailyMap = new Map<string, DailyAcc>();
-  const byModel = new Map<string, ModelAcc>();
+  const taskByModel = new Map<string, ModelAcc>();
   const byProjectTokens = new Map<number, number>();
   let totalTokens = 0;
   let costRef = 0;
@@ -427,7 +429,7 @@ export function buildStatsOverview(db: Database.Database, input: StatsQueryInput
       dailyMap.set(day, acc);
     }
     if (tk > 0) {
-      accumulateModelUsage(r.model_usage_json, byModel);
+      accumulateModelUsage(r.model_usage_json, taskByModel);
       byProjectTokens.set(r.project_id, (byProjectTokens.get(r.project_id) ?? 0) + tk);
     }
     if (r.cost_usd !== null && Number.isFinite(r.cost_usd)) {
@@ -435,6 +437,54 @@ export function buildStatsOverview(db: Database.Database, input: StatsQueryInput
       hasCost = true;
     }
   }
+
+  // ---- 对话侧 token 聚合（T-125 二期）：chat_messages.model_usage_json × chat_sessions ----
+  // 口径与任务侧对齐：scope/项目过滤在 SQL（会话属主/项目），时间窗在 JS（created_at 双格式归一）；
+  // 按消息落库日归日（纯对话日 tasks=0 而 tokens>0 合法）；tk=0（NULL 已在 SQL 滤除/损坏/全零）
+  // 不入 daily 不占项目槽——与任务侧「有活动才出行」一致，历史回合 NULL 留空不造数
+  interface ChatUsageRow {
+    model_usage_json: string;
+    created_at: string;
+    project_id: number;
+  }
+  const chatWhere: string[] = ["m.model_usage_json IS NOT NULL"];
+  const chatParams: unknown[] = [];
+  if (input.scope === 'mine') {
+    chatWhere.push('cs.user_id = ?');
+    chatParams.push(input.userId);
+  }
+  if (input.projectId !== null) {
+    chatWhere.push('cs.project_id = ?');
+    chatParams.push(input.projectId);
+  }
+  const chatRows = db
+    .prepare(
+      `SELECT m.model_usage_json, m.created_at, cs.project_id
+       FROM chat_messages m
+       JOIN chat_sessions cs ON cs.id = m.chat_session_id
+       WHERE ${chatWhere.join(' AND ')}`,
+    )
+    .all(...chatParams) as ChatUsageRow[];
+  const chatByModel = new Map<string, ModelAcc>();
+  let chatTokensTotal = 0;
+  let earliestChatDay: string | null = null;
+  for (const r of chatRows) {
+    const ts = parseDbTs(r.created_at);
+    if (cutoffMs !== null && (Number.isNaN(ts) || ts < cutoffMs)) continue;
+    const tk = taskTokens(r.model_usage_json);
+    if (tk <= 0) continue;
+    chatTokensTotal += tk;
+    const day = dayKeyOf(r.created_at);
+    if (day) {
+      if (earliestChatDay === null || day < earliestChatDay) earliestChatDay = day;
+      const acc = dailyMap.get(day) ?? { tasks: 0, done: 0, failed: 0, cancelled: 0, tokens: 0 };
+      acc.tokens += tk;
+      dailyMap.set(day, acc);
+    }
+    accumulateModelUsage(r.model_usage_json, chatByModel);
+    byProjectTokens.set(r.project_id, (byProjectTokens.get(r.project_id) ?? 0) + tk);
+  }
+  totalTokens += chatTokensTotal;
   const daily = [...dailyMap.entries()]
     .sort((a, b) => (a[0] < b[0] ? -1 : 1))
     .map(([date, acc]) => ({ date, ...acc }));
@@ -443,9 +493,24 @@ export function buildStatsOverview(db: Database.Database, input: StatsQueryInput
     if (row.tokens > 0 && (peakDay === null || row.tokens > peakDay.tokens)) peakDay = { date: row.date, tokens: row.tokens };
   }
 
+  // 任务侧+对话侧 per-model 合并（T-125）：四列分列=任务侧（对话侧不细分四列）；
+  // chat=对话侧该模型合计；total=两侧之和（合并口径，与 summary.total_tokens 一致）
+  const modelNames = new Set<string>([...taskByModel.keys(), ...chatByModel.keys()]);
   const tokensTotal = emptyAcc();
-  const byModelSorted = [...byModel.entries()]
-    .map(([model, acc]) => ({ model, ...acc, total: accTotal(acc) }))
+  const byModelSorted = [...modelNames]
+    .map((model) => {
+      const taskAcc = taskByModel.get(model) ?? emptyAcc();
+      const chatTotal = accTotal(chatByModel.get(model) ?? emptyAcc());
+      return {
+        model,
+        input: taskAcc.input,
+        output: taskAcc.output,
+        cache_read: taskAcc.cache_read,
+        cache_creation: taskAcc.cache_creation,
+        chat: chatTotal,
+        total: accTotal(taskAcc) + chatTotal,
+      };
+    })
     .sort((a, b) => b.total - a.total || (a.model < b.model ? -1 : 1));
   for (const entry of byModelSorted) {
     tokensTotal.input += entry.input;
@@ -480,6 +545,9 @@ export function buildStatsOverview(db: Database.Database, input: StatsQueryInput
       const d = dayKeyOf(r.created_at);
       if (d && (minDay === null || d < minDay)) minDay = d;
     }
+    // T-125：网格起点兼顾最早对话消息日——对话 token 可能早于最早任务创建日
+    // （先聊天后建任务常态），否则早期对话日落在网格外、token 色阶丢数
+    if (earliestChatDay !== null && (minDay === null || earliestChatDay < minDay)) minDay = earliestChatDay;
     rangeStart = minDay ?? utcDay(now);
   }
 
@@ -527,7 +595,8 @@ export function buildStatsOverview(db: Database.Database, input: StatsQueryInput
     tokens: {
       by_model: byModelSorted,
       by_project: byProject,
-      total: { ...tokensTotal, total: accTotal(tokensTotal) },
+      // T-125 合并口径：chat=对话侧合计（不入四列分列）；total=任务四列+对话
+      total: { ...tokensTotal, chat: chatTokensTotal, total: accTotal(tokensTotal) + chatTokensTotal },
       cost_usd_ref: hasCost ? Math.round(costRef * 100) / 100 : null,
     },
   };

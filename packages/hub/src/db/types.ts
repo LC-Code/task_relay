@@ -155,6 +155,9 @@ export interface ChatMessageRow {
   verdict_json: string | null;
   /** 提问选项数组 JSON ["甲","乙"]（T-116：仅 kind=question 行携带；无选项/其余 null） */
   options_json: string | null;
+  /** 回合 SDK modelUsage JSON（T-125 对话 token 上报：与任务侧 tasks.model_usage_json 同形；
+   *  历史回合/未携 usage 的回合格局 null） */
+  model_usage_json: string | null;
   created_at: string;
 }
 

@@ -80,9 +80,11 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-// 用例间任务表清零（计数/直方图/每日行断言均为全量口径，需隔离）
+// 用例间任务/聊天表清零（计数/直方图/每日行断言均为全量口径，需隔离）
 beforeEach(() => {
   db.prepare('DELETE FROM tasks').run();
+  db.prepare('DELETE FROM chat_messages').run();
+  db.prepare('DELETE FROM chat_sessions').run();
 });
 
 describe('parseDbTs 双格式解析', () => {
@@ -247,7 +249,7 @@ describe('每日行与 token 聚合', () => {
     expect(r.summary.total_tokens).toBe(495);
     expect(r.summary.peak_day).toEqual({ date: '2026-12-24', tokens: 330 });
     expect(r.tokens.by_model).toEqual([
-      { model: 'claude-x', input: 300, output: 150, cache_read: 30, cache_creation: 15, total: 495 },
+      { model: 'claude-x', input: 300, output: 150, cache_read: 30, cache_creation: 15, chat: 0, total: 495 },
     ]);
     expect(r.tokens.total.total).toBe(495);
     expect(r.tokens.by_project).toEqual([
@@ -264,6 +266,86 @@ describe('每日行与 token 聚合', () => {
     expect(r.daily).toEqual([{ date: '2026-12-24', tasks: 2, done: 2, failed: 0, cancelled: 0, tokens: 0 }]);
     expect(r.summary.total_tokens).toBe(0);
     expect(r.tokens.cost_usd_ref).toBeNull();
+  });
+});
+
+/* ---------- T-125 对话侧 token 聚合（任务+对话合并口径） ---------- */
+
+describe('对话侧 token 聚合（T-125）', () => {
+  const usageX = JSON.stringify({ 'claude-x': { inputTokens: 100, outputTokens: 50, cacheReadInputTokens: 10, cacheCreationInputTokens: 5 } });
+  const usageY = JSON.stringify({ 'claude-y': { inputTokens: 200 } });
+
+  function mkChatSession(id: number, userId: number, projectId: number): void {
+    db.prepare('INSERT INTO chat_sessions (id, user_id, project_id) VALUES (?, ?, ?)').run(id, userId, projectId);
+  }
+  function mkChatMsg(sessionId: number, usageJson: string | null, createdAt: string): void {
+    db.prepare(
+      "INSERT INTO chat_messages (chat_session_id, role, kind, content, status, model_usage_json, created_at) VALUES (?, 'agent', 'message', 'x', 'replied', ?, ?)",
+    ).run(sessionId, usageJson, createdAt);
+  }
+
+  it('项目级合并：任务侧+对话侧进同一项目合计/累计摘要/per-model chat 列；纯对话日出 daily 行（tasks=0）', () => {
+    insertTask({ id: 181, status: 'done', created_at: '2026-12-24T00:00:00.000Z', model_usage_json: usageX });
+    mkChatSession(1, 1, 1);
+    mkChatMsg(1, usageX, '2026-12-24T06:00:00.000Z'); // 与任务同日：claude-x 对话侧 165
+    mkChatMsg(1, usageY, '2026-12-26T08:00:00.000Z'); // 纯对话日：claude-y 200（无任务）
+    const r = overview();
+    // 累计摘要 = 任务 165 + 对话 165+200 = 530（合并口径）
+    expect(r.summary.total_tokens).toBe(530);
+    // 热力图日行：对话 token 归消息落库日；纯对话日 tasks=0 而 tokens>0
+    expect(r.daily).toEqual([
+      { date: '2026-12-24', tasks: 1, done: 1, failed: 0, cancelled: 0, tokens: 330 },
+      { date: '2026-12-26', tasks: 0, done: 0, failed: 0, cancelled: 0, tokens: 200 },
+    ]);
+    expect(r.summary.peak_day).toEqual({ date: '2026-12-24', tokens: 330 });
+    // per-model：四列=任务侧；chat=对话侧合计；total=两侧之和（降序）
+    expect(r.tokens.by_model).toEqual([
+      { model: 'claude-x', input: 100, output: 50, cache_read: 10, cache_creation: 5, chat: 165, total: 330 },
+      { model: 'claude-y', input: 0, output: 0, cache_read: 0, cache_creation: 0, chat: 200, total: 200 },
+    ]);
+    expect(r.tokens.total).toEqual({ input: 100, output: 50, cache_read: 10, cache_creation: 5, chat: 365, total: 530 });
+    // 按项目合计 = 任务+对话（proj-one 530）
+    expect(r.tokens.by_project).toEqual([{ project_id: 1, name: 'proj-one', total: 530 }]);
+    expect(StatsOverviewResponseSchema.parse(r)).toEqual(r);
+  });
+
+  it('scope=mine 按会话属主过滤；projectId 下钻按会话项目过滤', () => {
+    mkChatSession(2, 2, 2);
+    mkChatMsg(2, usageX, '2026-12-24T00:00:00.000Z');
+    expect(overview().summary.total_tokens).toBe(0); // mine(userId=1)：他人会话不计
+    expect(overview({ scope: 'global' }).summary.total_tokens).toBe(165);
+    expect(overview({ scope: 'global', projectId: 1 }).summary.total_tokens).toBe(0); // 下钻 proj-one：会话属 proj-two 不计
+    expect(overview({ scope: 'global', projectId: 2 }).summary.total_tokens).toBe(165);
+  });
+
+  it('时间窗过滤：窗口外对话消息不入聚合（7d 排除、all 纳入）', () => {
+    mkChatSession(3, 1, 1);
+    mkChatMsg(3, usageX, '2026-12-01T00:00:00.000Z'); // NOW-25d，7d 窗外
+    expect(overview({ range: '7d' }).summary.total_tokens).toBe(0);
+    expect(overview({ range: '7d' }).tokens.by_model).toEqual([]);
+    expect(overview({ range: 'all' }).summary.total_tokens).toBe(165);
+  });
+
+  it('历史回合 NULL/损坏 JSON 留空不造数（不产生 daily 行、不入 per-model）', () => {
+    mkChatSession(4, 1, 1);
+    mkChatMsg(4, null, '2026-12-24T00:00:00.000Z');
+    mkChatMsg(4, '{broken', '2026-12-25T00:00:00.000Z');
+    const r = overview();
+    expect(r.summary.total_tokens).toBe(0);
+    expect(r.daily).toEqual([]);
+    expect(r.tokens.by_model).toEqual([]);
+    expect(r.tokens.by_project).toEqual([]);
+  });
+
+  it('range=all 网格起点兼顾最早对话消息日（对话早于最早任务时不丢色阶数据）', () => {
+    insertTask({ id: 182, status: 'done', created_at: '2026-12-20T00:00:00.000Z' });
+    mkChatSession(5, 1, 1);
+    mkChatMsg(5, usageX, '2026-12-10T00:00:00.000Z');
+    expect(overview({ range: 'all' }).range_start).toBe('2026-12-10');
+    // 无对话行时语义不变（最早任务创建日）
+    db.prepare('DELETE FROM chat_messages').run();
+    db.prepare('DELETE FROM chat_sessions').run();
+    expect(overview({ range: 'all' }).range_start).toBe('2026-12-20');
   });
 });
 

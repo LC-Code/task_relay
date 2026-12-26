@@ -323,6 +323,13 @@ export async function runChat(conn: ChatConn, frame: ChatAssignFrame, deps: Chat
             result: trimmed,
             cost_usd: typeof m.total_cost_usd === 'number' ? m.total_cost_usd : undefined,
             num_turns: typeof m.num_turns === 'number' ? m.num_turns : undefined,
+            // T-125 对话 token 上报：result.modelUsage 随帧上行（与任务侧 runner.ts 同源）。
+            // 防御性校验：仅非数组对象才携——Hub ChatReplySchema 为 strict record，异常形状
+            // 若直传会致整帧被拒（回合卡死），此处挡在发送侧；缺失/非法 → 不携（Hub 落 NULL）
+            model_usage:
+              m.modelUsage && typeof m.modelUsage === 'object' && !Array.isArray(m.modelUsage)
+                ? (m.modelUsage as Record<string, unknown>)
+                : undefined,
             ...(markers.ask !== null ? { question: markers.ask, ...(markers.options.length > 0 ? { options: markers.options } : {}) } : {}),
           });
           return;

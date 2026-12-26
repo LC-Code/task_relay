@@ -79,6 +79,8 @@ export function openDatabase(path: string): HubDb {
     ['verdict_json', 'verdict_json TEXT'],
     // T-116 待确认提问：question 行选项数组 JSON（其余 NULL）
     ['options_json', 'options_json TEXT'],
+    // T-125 对话 token 上报：回合 SDK modelUsage JSON（统计看板对话侧聚合源；历史回合 NULL）
+    ['model_usage_json', 'model_usage_json TEXT'],
   ];
   for (const [name, ddl] of chatMsgAdds) {
     if (!chatMsgCols.some((c) => c.name === name)) db.prepare(`ALTER TABLE chat_messages ADD COLUMN ${ddl}`).run();

@@ -217,7 +217,7 @@ export function FailureBars({ failureReasons }: FailureBarsProps): ReactElement 
   );
 }
 
-/* ---------- token 明细（一期=任务侧） ---------- */
+/* ---------- token 明细（T-125 二期：任务+对话合并口径；对话列=对话侧小计） ---------- */
 
 interface TokenTableProps {
   tokens: StatsTokens;
@@ -229,7 +229,7 @@ export function TokenTable({ tokens }: TokenTableProps): ReactElement {
     <div className="stats-tokens" data-testid="stats-tokens">
       <div className="stats-card-head">
         <h3>Token 明细</h3>
-        <span className="hint stats-card-sub">一期 · 任务侧</span>
+        <span className="hint stats-card-sub">任务 + 对话</span>
       </div>
       {hasModels ? (
         <table className="token-table">
@@ -241,6 +241,7 @@ export function TokenTable({ tokens }: TokenTableProps): ReactElement {
               <th>缓存读</th>
               <th>缓存写</th>
               <th>合计</th>
+              <th>对话</th>
             </tr>
           </thead>
           <tbody>
@@ -252,6 +253,7 @@ export function TokenTable({ tokens }: TokenTableProps): ReactElement {
                 <td>{formatTokens(m.cache_read)}</td>
                 <td>{formatTokens(m.cache_creation)}</td>
                 <td data-testid={`token-total-${m.model}`}>{formatTokens(m.total)}</td>
+                <td data-testid={`token-chat-${m.model}`}>{formatTokens(m.chat)}</td>
               </tr>
             ))}
             <tr className="token-sum-row">
@@ -261,6 +263,7 @@ export function TokenTable({ tokens }: TokenTableProps): ReactElement {
               <td>{formatTokens(tokens.total.cache_read)}</td>
               <td>{formatTokens(tokens.total.cache_creation)}</td>
               <td data-testid="token-grand-total">{formatTokens(tokens.total.total)}</td>
+              <td data-testid="token-grand-chat">{formatTokens(tokens.total.chat)}</td>
             </tr>
           </tbody>
         </table>
@@ -275,7 +278,8 @@ export function TokenTable({ tokens }: TokenTableProps): ReactElement {
         </p>
       ) : null}
       <p className="hint token-foot">
-        {tokens.cost_usd_ref !== null ? `≈$${tokens.cost_usd_ref.toFixed(2)}（cost_usd 参考口径）` : '成本数据缺失'} · 对话侧上报=二期
+        {tokens.cost_usd_ref !== null ? `≈$${tokens.cost_usd_ref.toFixed(2)}（cost_usd 参考口径·任务侧）` : '成本数据缺失'} ·
+        合计=任务+对话，对话列=对话线程小计
       </p>
     </div>
   );

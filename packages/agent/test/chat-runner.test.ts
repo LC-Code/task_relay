@@ -118,6 +118,40 @@ describe('runChat 成功路径', () => {
   });
 });
 
+describe('runChat 对话 token 上报（T-125：result.modelUsage 随 chat_reply 上行）', () => {
+  it('成功路径携 modelUsage → chat_reply 帧携 model_usage（与任务侧 runner.ts 同源）', async () => {
+    const { frames, conn } = collector();
+    const usage = { 'claude-x': { inputTokens: 100, outputTokens: 50, cacheReadInputTokens: 10, cacheCreationInputTokens: 5 } };
+    await runChat(conn, baseFrame, { query: () => gen([initMsg, textMsg('答'), resultMsg({ modelUsage: usage })]) });
+    expect(frames[0]).toMatchObject({ type: 'chat_reply', model_usage: usage });
+  });
+
+  it('result 无 modelUsage（旧形态）→ 帧不携该字段（undefined，Hub 落 NULL 兼容）', async () => {
+    const { frames, conn } = collector();
+    await runChat(conn, baseFrame, { query: () => gen([initMsg, textMsg('答'), resultMsg({ total_cost_usd: 0.01 })]) });
+    expect(frames[0].model_usage).toBeUndefined();
+    expect(frames[0].cost_usd).toBe(0.01);
+  });
+
+  it('modelUsage 异常形状（数组/字符串）→ 防御性不携（防 Hub strict schema 整帧拒收）', async () => {
+    const { frames, conn } = collector();
+    await runChat(conn, baseFrame, { query: () => gen([initMsg, textMsg('答'), resultMsg({ modelUsage: ['bad'] })]) });
+    expect(frames[0].model_usage).toBeUndefined();
+    expect(frames[0].type).toBe('chat_reply'); // 帧其余字段不受染
+    const { frames: frames2, conn: conn2 } = collector();
+    await runChat(conn2, baseFrame, { query: () => gen([initMsg, textMsg('答'), resultMsg({ modelUsage: 'bad' })]) });
+    expect(frames2[0].model_usage).toBeUndefined();
+  });
+
+  it('失败路径（result 错误子类型）→ chat_fail 不携 model_usage（失败回合金钱/ token 语义不上报）', async () => {
+    const { frames, conn } = collector();
+    await runChat(conn, baseFrame, {
+      query: () => gen([{ type: 'result', subtype: 'error_max_turns', modelUsage: { 'claude-x': { inputTokens: 5 } } }]),
+    });
+    expect(frames[0]).toEqual({ type: 'chat_fail', chat_id: 7, message_id: 42, reason: 'executor_error', detail: 'result_error_max_turns' });
+  });
+});
+
 describe('runChat 待确认提问（T-116：回合末 TASK_RELAY_ASK/OPTION 解析上行）', () => {
   it('ask+options 标记 → chat_reply 携 question/options（result 保持完整文本，清洁在 Hub 侧）', async () => {
     const { frames, conn } = collector();
