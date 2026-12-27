@@ -5311,7 +5311,17 @@ a.notification-main:hover {
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: 12px 14px;
+    /* T-139：顶部内边距下移到页面包装层（见下条）——sticky 横条的钉点是滚动容器
+       内边距边，main 保留 12px 顶内边距会把横条钉在滚动口顶端下方 12px，滚动时
+       该带透出列表内容（移动端标题栏透缝）；归零后钉点回到 0，横条不透明底色
+       完整盖到滚动容器顶端 */
+    padding: 0 14px 12px;
+  }
+
+  /* 无横条页面（我的/管理/详情等）的顶部间距改由包装层提供；带横条页面靠
+     .board-header 的负 margin 突破本内边距贴顶 */
+  .mobile-main > .page {
+    padding-top: 12px;
   }
 
   /* 底部五槽 Tab：等距栅格；激活药丸高亮 + 主题色加粗；中央＋栏内主色圆钮（不凸出） */
@@ -5400,7 +5410,8 @@ a.notification-main:hover {
   /* 页头窄屏（T-69）：标题永不折行（会话页曾因右侧双控件挤压竖排成「会/话」两行）；
      一行放不下时操作区整行换到标题下方。
      T-123：横条突破 mobile-main 内边距（12px 14px）撑满全宽；移动端整页滚动由
-     mobile-main 承担，横条 sticky 常驻顶端、内容从其下穿过 */
+     mobile-main 承担，横条 sticky 常驻顶端、内容从其下穿过。
+     T-139：mobile-main 顶内边距归零后钉点=滚动口顶端 0，滚动时横条不再留透缝 */
   .board-header {
     flex-wrap: wrap;
     row-gap: 8px;
