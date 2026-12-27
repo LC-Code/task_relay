@@ -1,5 +1,18 @@
 import { describe, it, expect } from 'vitest';
-import { buildRunningDeclaration } from '../src/hello-state.js';
+import { buildHelloCaps, buildRunningDeclaration } from '../src/hello-state.js';
+
+/**
+ * hello.caps 能力声明构造（T-136）：managed 仅 Manager 托管形态（TASKRELAY_MANAGER=1）声明。
+ */
+describe('buildHelloCaps', () => {
+  it('standalone daemon → base caps without managed (web defaults to 独立运行)', () => {
+    expect(buildHelloCaps(false)).toEqual(['upgrade', 'inject', 'cache_clear']);
+  });
+
+  it('TASKRELAY_MANAGER=1 worker → caps include managed', () => {
+    expect(buildHelloCaps(true)).toEqual(['upgrade', 'inject', 'cache_clear', 'managed']);
+  });
+});
 
 /**
  * hello.running_tasks 申报构造（T-55 假僵尸修复）：

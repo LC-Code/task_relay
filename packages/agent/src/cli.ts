@@ -4,7 +4,6 @@ import { rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
-import { AGENT_CAPS } from '@taskrelay/shared';
 import { assertWorkdirAllowed, loadConfig } from './config.js';
 import { AgentConnection, createWsTransport } from './ws-client.js';
 import { runTask, PERMISSION_MAP, type AssignFrame, type RunnerDeps } from './runner.js';
@@ -33,8 +32,9 @@ import { materializeClaudeSettings } from './claude-settings.js';
 import { loadEnvFile } from './env-file.js';
 import { ActiveStateStore, type ActiveTaskIntegration, type ActiveTaskState } from './active-state.js';
 import { readAgentVersion } from './version.js';
-import { buildRunningDeclaration } from './hello-state.js';
+import { buildHelloCaps, buildRunningDeclaration } from './hello-state.js';
 import { resolveForceScope } from './force-scope.js';
+import { runAgentStatusCommand, writeAgentStateFile } from './agent-status.js';
 
 /** worktree 集成信息内存驼峰形态（T-114；落盘为 snake_case ActiveTaskIntegration） */
 interface TaskIntegration {
@@ -49,6 +49,12 @@ interface TaskIntegration {
 }
 
 async function main(): Promise<void> {
+  // T-136 status 子命令：纯本地判定运行形态（读 ~/.taskrelay 落盘状态，不查 Hub、不要 token）；
+  // 其余参数语义不变（argv[2] = config 路径，缺省 daemon）
+  if (process.argv[2] === 'status') {
+    process.exitCode = runAgentStatusCommand();
+    return;
+  }
   const cfgPath = process.argv[2] ?? `${process.env.HOME ?? ''}/.taskrelay/config.json`;
   const res = loadConfig(cfgPath);
   if (!res.ok) {
@@ -63,6 +69,17 @@ async function main(): Promise<void> {
   for (const [k, v] of Object.entries(loadEnvFile(confDir))) {
     if (process.env[k] === undefined) process.env[k] = v;
   }
+
+  // T-136 运行状态落盘（与 manager-state.json 同模式）：`taskrelay-agent status` 据此判定
+  // 独立 daemon 活性（pid）；Manager worker 同样落盘（落 workers/<label>/，供逐 worker 排查）。
+  // best-effort：写失败仅影响 status 展示，不阻断启动
+  writeAgentStateFile(join(confDir, 'agent-state.json'), {
+    pid: process.pid,
+    hub_url: cfg.hub_url,
+    project_id: cfg.project_id,
+    version: readAgentVersion(),
+    updated_at: Date.now(),
+  });
 
   // T-113 附件持久缓存（任务/聊天两通道共用）：命中直拷免回源；容量 LRU 逐出（缺省 200MB，config 可调）
   const attachCache = new AttachmentCache({
@@ -543,8 +560,9 @@ async function main(): Promise<void> {
         // T-55 假僵尸修复：申报 = 缓冲 ∪ 在跑执行器 ∪ question 等待（见 hello-state.ts）
         running_tasks: buildRunningDeclaration(conn.bufferedRunningTaskIds(), runningExecutions, questionTasks),
         completed_pending: conn.bufferedTerminalIds(),
-        // §5 能力声明：可推送升级（hub 以 caps 判定推送/手动，不靠版本算术）
-        caps: [...AGENT_CAPS],
+        // §5 能力声明：可推送升级（hub 以 caps 判定推送/手动，不靠版本算术）；
+        // T-136 managed = Manager 托管形态（TASKRELAY_MANAGER=1 由 Manager spawn worker 注入）
+        caps: buildHelloCaps(process.env.TASKRELAY_MANAGER === '1'),
       }),
       onConnected: () => {
         /* flush + agent_ready 由连接层完成 */

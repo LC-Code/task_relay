@@ -52,6 +52,9 @@ Hub 发版高频（2026-12-21 单日 12+ 次），agent 升级链路空白：
 - hello 帧新增**可选**字段 `caps: string[]`（如 `["upgrade"]`）：新 agent 声明，旧 agent 没有。
 - hub 以 caps 判定「可推送 / 仅手动」——机器判定靠能力声明，不靠版本算术（版本只用于排序与展示）。
 - `.strict()` schema 两端同步（shared 先行，不变量 #3）；可选字段对旧 agent 向后兼容。
+- 已知能力（shared `AGENT_CAPS`）：`upgrade`（推送升级/取消回滚）、`inject`（执行中指令注入，T-δ）、
+  `cache_clear`（附件缓存清除，T-113）、`managed`（Manager 托管形态，T-136——纯展示语义：hub 只
+  持久化/透出，Agents 页据此渲染「Manager 托管/独立运行」徽章并做机器归组，不驱动任何行为分支）。
 
 ## 6. 推送升级（帧与流程）
 

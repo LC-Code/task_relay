@@ -825,3 +825,54 @@ describe('AgentsPage 清除缓存（T-113）', () => {
     expect(within(row).queryByTestId('agent-clear-cache-10')).toBeNull();
   });
 });
+
+describe('AgentsPage 机器归组与运行形态徽章（T-136）', () => {
+  const MANAGED_CAPS = ['upgrade', 'inject', 'cache_clear', 'managed'];
+  function machineRoutes(agents: Array<Parameters<typeof agent>[0]>): FakeHandler {
+    return routeTable({
+      'GET /api/projects': { body: { projects: [project({ id: 1, name: 'proj-a' })] } },
+      'GET /api/agents': { body: { agents: agents.map((a) => agent(a)) } },
+    });
+  }
+
+  it('同 hostname 多 agent 归入同一机器组头行（机器名 + Agent 数），异机分组', async () => {
+    renderAgents(
+      machineRoutes([
+        { id: 10, name: 'w-a', location: 'host-a', caps: MANAGED_CAPS },
+        { id: 11, name: 'w-b', location: 'host-b' },
+        { id: 12, name: 'w-c', location: 'host-a' },
+      ]),
+    );
+    await screen.findByTestId('agent-row-10');
+    expect(screen.getByTestId('agent-group-host-a')).toHaveTextContent('host-a（2 个 Agent）');
+    expect(screen.getByTestId('agent-group-host-b')).toHaveTextContent('host-b（1 个 Agent）');
+    // 组内行都在对应组头之后（DOM 顺序：组头行先于组内 agent 行）
+    const rows = screen.getByTestId('agents-list').querySelectorAll('tbody tr');
+    const order = Array.from(rows).map((tr) => tr.getAttribute('data-testid'));
+    expect(order.indexOf('agent-group-host-a')).toBeLessThan(order.indexOf('agent-row-10'));
+    expect(order.indexOf('agent-group-host-a')).toBeLessThan(order.indexOf('agent-row-12'));
+  });
+
+  it('caps 含 managed → 「Manager 托管」徽章；无标记（旧 agent/独立 daemon）→ 缺省「独立运行」', async () => {
+    renderAgents(
+      machineRoutes([
+        { id: 10, caps: MANAGED_CAPS },
+        { id: 11, caps: ['upgrade', 'inject', 'cache_clear'] },
+        { id: 12 },
+      ]),
+    );
+    await screen.findByTestId('agent-row-10');
+    expect(within(screen.getByTestId('agent-row-10')).getByTestId('agent-form-badge-10')).toHaveTextContent('Manager 托管');
+    expect(within(screen.getByTestId('agent-row-11')).getByTestId('agent-form-badge-11')).toHaveTextContent('独立运行');
+    // caps 字段整体缺失（更早版本 hub 未透出）同样缺省「独立运行」，不显示「未知」
+    expect(within(screen.getByTestId('agent-row-12')).getByTestId('agent-form-badge-12')).toHaveTextContent('独立运行');
+  });
+
+  it('未连接/无 location → 「未知机器」组（徽章仍按 caps 缺省判定）', async () => {
+    renderAgents(machineRoutes([{ id: 10, location: null }, { id: 11, location: '  ' }]));
+    await screen.findByTestId('agent-row-10');
+    const group = screen.getByTestId('agent-group-unknown');
+    expect(group).toHaveTextContent('未知机器（2 个 Agent）');
+    expect(within(screen.getByTestId('agent-row-10')).getByTestId('agent-form-badge-10')).toHaveTextContent('独立运行');
+  });
+});

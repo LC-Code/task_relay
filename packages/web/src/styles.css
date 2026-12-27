@@ -2999,6 +2999,20 @@ button.tree-group-label:hover {
   color: var(--danger);
   font-weight: 600;
 }
+/* T-136 机器归组头行（hostname 分组分隔带：机器名 + Agent 数）与运行形态徽章 */
+.agent-group-row td {
+  background: var(--bg-soft, rgba(148, 163, 184, 0.08));
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 13px;
+}
+.agent-form-managed {
+  border-color: var(--violet);
+  color: var(--violet);
+}
+.agent-form-standalone {
+  color: var(--muted);
+}
 /* 取消并回滚复选框行（§9 取消确认框） */
 .checkbox-row {
   display: flex;
@@ -4782,6 +4796,14 @@ section[aria-label='审计日志'] {
     border-radius: var(--radius);
     margin-bottom: 10px;
     padding: 8px 12px;
+  }
+  /* T-136 机器归组头行：卡片化例外——透明轻量分隔带（机器名 + Agent 数），不占 agent 卡视觉 */
+  table tr.agent-group-row {
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    margin-bottom: 6px;
+    padding: 2px 2px 0;
   }
   table td {
     border: none;

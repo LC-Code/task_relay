@@ -461,6 +461,17 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
   project_id 时对账闭环（60s install-config）内存回填自愈（不写回文件防热加载竞态；reload 保留
   回填值）。daemon 经 `--daemon`（位置参数路径为兼容旧 systemd 单元形式）；高级覆盖（workdirs/concurrency）
   不进 CLI（defaults / 手改 JSON）；不引入本地 socket。
+- **托管形态识别与机器归组**（T-136）：worker 由 Manager spawn 时注入 `TASKRELAY_MANAGER=1`，
+  hello caps 随之声明 `managed`（shared `AGENT_CAPS` 常量表追加；走既有 caps 通道——可选字符串数组，
+  任意新旧 hub 的 `.strict()` schema 均接受，零协议偏斜；hub 仅持久化/透出 `caps_json`，不以该 cap
+  做行为分支，零改动）。Web Agents 页按 hostname（`location` 列）归组渲染，组内行徽章「Manager 托管 /
+  独立运行」（无标记缺省「独立运行」——Manager 是 T-131 后形态，不设「未知」态；未连接/未上报归
+  「未知机器」组）。机器侧 `taskrelay-agent status` 子命令（`argv[2]==='status'` 分发，裸参数 daemon
+  语义不变；`agent-status.ts`）纯本地判定运行形态——读 `manager.json`/`manager-state.json`（复用
+  manager-cli 的加载/pid 活性判定/渲染，与 `taskrelay-manager` 无参输出同源）+ 独立 daemon 启动时落盘
+  `agent-state.json`（pid/hub_url/project_id/version/updated_at，与 manager-state.json 同模式，跨平台
+  不依赖 systemd/launchd；Manager worker 同样落盘于 `workers/<label>/`）；pid 死亡 → 「已停止（残留
+  状态文件）」；两形态同机并存都呈现；不查 Hub、不要 token（YAGNI）。
 
 ## 2. Web 接入
 - 登录→JWT（localStorage v1 取舍）；REST Bearer；WS 一次性 ticket（POST /api/ws/ticket→

@@ -223,8 +223,11 @@ export const CHAT_PROGRESS_MAX_PER_TASK = 30;
  *  inject=执行中指令注入（T-δ task_inject 帧识别与 stdin 写入；hub 对无此 cap 的 agent 拒绝
  *  注入确认 inject_unsupported——旧 agent 帧被安全忽略，注入会永卡 queued，须前置拒绝）。
  *  cache_clear=附件缓存清除（T-113 cache_clear/cache_cleared 帧；hub 对无此 cap 的 agent 拒绝
- *  cache_clear_unsupported——旧 agent 无缓存模块，帧被安全忽略但 ack 永不会回，须前置拒绝）。 */
-export const AGENT_CAPS = ['upgrade', 'inject', 'cache_clear'] as const;
+ *  cache_clear_unsupported——旧 agent 无缓存模块，帧被安全忽略但 ack 永不会回，须前置拒绝）。
+ *  managed=Manager 托管形态（T-136：agent 进程由机器级 taskrelay-manager spawn——worker 环境注入
+ *  TASKRELAY_MANAGER=1 时声明；hub 只持久化透出，Agents 页据此渲染「Manager 托管/独立运行」徽章。
+ *  纯展示语义：hub 不以该 cap 做任何行为分支；旧 agent 无此标记 → web 缺省显示「独立运行」）。 */
+export const AGENT_CAPS = ['upgrade', 'inject', 'cache_clear', 'managed'] as const;
 export type AgentCap = (typeof AGENT_CAPS)[number];
 
 /** 推送升级失败阶段（upgrade_failed.stage，§6 帧表）：download/sha256 校验/换包/依赖/任务回滚/监督器重启 */

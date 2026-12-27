@@ -1,3 +1,14 @@
+import { AGENT_CAPS, type AgentCap } from '@taskrelay/shared';
+
+/**
+ * hello.caps 能力声明构造（T-136）：基础集 = AGENT_CAPS 常量表；managed（Manager 托管形态）
+ * 仅当进程由机器级 taskrelay-manager spawn（环境注入 TASKRELAY_MANAGER=1）时声明——
+ * 独立 daemon 不携带（web 侧无标记缺省显示「独立运行」，旧 agent 行为不变）。
+ */
+export function buildHelloCaps(managed: boolean): AgentCap[] {
+  return managed ? [...AGENT_CAPS] : AGENT_CAPS.filter((c) => c !== 'managed');
+}
+
 /**
  * hello.running_tasks 申报构造（T-55 假僵尸修复）。
  *

@@ -193,7 +193,8 @@ export function isPidAlive(pid: number): boolean {
   }
 }
 
-function parseStateFile(rawText: string): ManagerStateFile | null {
+/** manager-state.json 解析（T-136 起导出：`taskrelay-agent status` 复用同一形态判定） */
+export function parseStateFile(rawText: string): ManagerStateFile | null {
   try {
     const raw = JSON.parse(rawText) as unknown;
     if (typeof raw !== 'object' || raw === null) return null;
@@ -257,7 +258,8 @@ export interface ManagerCliDeps {
 
 type LoadResult = { ok: true; cfg: ManagerConfig } | { ok: false; message: string };
 
-function loadManagerConfig(path: string): LoadResult {
+/** manager.json 加载 + 校验（T-136 起导出：`taskrelay-agent status` 复用；文件不存在语义由调用方前置判定） */
+export function loadManagerConfig(path: string): LoadResult {
   if (!existsSync(path)) {
     return { ok: false, message: `配置文件不存在: ${path}（先运行 manager-install.sh 安装 Manager）` };
   }
@@ -272,7 +274,8 @@ function loadManagerConfig(path: string): LoadResult {
   return { ok: true, cfg: res.config };
 }
 
-function readStateFile(configPath: string): ManagerStateFile | null {
+/** manager-state.json 读取（与 config 同目录；不存在/不可解析 → null。T-136 起导出供 status 命令复用） */
+export function readStateFile(configPath: string): ManagerStateFile | null {
   try {
     return parseStateFile(readFileSync(join(dirname(configPath), 'manager-state.json'), 'utf8'));
   } catch {
