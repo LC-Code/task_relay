@@ -3,7 +3,10 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { NewTaskDialog, type FollowupSourceInfo } from '../../src/components/NewTaskDialog';
 import { AgentChatPanel } from '../../src/components/AgentChatPanel';
+import { SocketProvider } from '../../src/ws/context';
+import type { UserSocketStore } from '../../src/ws/socket';
 import { fakeApi } from '../helpers/fakeApi';
+import { fakeOpenStore } from '../helpers/fakeWsStore';
 import { project, task } from '../helpers/fixtures';
 import type { ChatMessage, ChatSession } from '../../src/api/types';
 
@@ -147,6 +150,7 @@ async function openChatAndSend(user: ReturnType<typeof userEvent.setup>, content
   await user.click(screen.getByTestId('chat-send'));
 }
 
+
 describe('NewTaskDialog × 接续聊天继承（T-80）', () => {
   it('源会话 converted → 继承复活：绿徽章含历史条数；首条消息走 /revive；面板转可发；提交携带源会话 id', async () => {
     const user = userEvent.setup();
@@ -167,6 +171,39 @@ describe('NewTaskDialog × 接续聊天继承（T-80）', () => {
     await user.type(screen.getByTestId('task-title'), '接续任务标题');
     await user.click(screen.getByTestId('task-create-submit'));
     await waitFor(() => expect(state.taskBody).toMatchObject({ followup_of: 'T-9', chat_session_id: 7 }));
+  });
+
+  it('T-133：复活成功 → 首条消息气泡即显（WS open 轮询关闭、面板本地追加不等 Agent 应答）；同 id chat.event 帧到达 → 幂等去重不重泡', async () => {
+    const user = userEvent.setup();
+    const { state } = harness();
+    const store = fakeOpenStore(); // 恒 open：面板零轮询（T-121 治理），气泡只能靠本地追加/实时帧
+    render(
+      <SocketProvider store={store as unknown as UserSocketStore}>
+        <NewTaskDialog
+          projects={[project({ id: 1, name: 'proj-a' })]}
+          followupSource={followupSource()}
+          chatPollIntervalMs={POLL_MS}
+          onClose={() => undefined}
+          onCreated={() => undefined}
+        />
+      </SocketProvider>,
+    );
+    await openChatAndSend(user, '接续：加导出');
+    await waitFor(() => expect(state.revived).toBe(true));
+    // 气泡即显：复活落库首条（id 20）入消息流——轮询关闭下仅靠本地追加，不等 Agent 首帧应答
+    await waitFor(() => expect(screen.getByText('接续：加导出')).toBeInTheDocument());
+    expect(screen.getAllByText('接续：加导出')).toHaveLength(1);
+    // hub 推帧（同 id）到达 → 帧合并=已存在替换（T-133 双保险同 id 幂等），不重复气泡
+    store.emit({ type: 'chat.event', session_id: 7, message: msg({ id: 20, role: 'user', content: '接续：加导出', status: 'replied' }) });
+    await waitFor(() => expect(screen.getByText('接续：加导出')).toBeInTheDocument());
+    expect(screen.getAllByText('接续：加导出')).toHaveLength(1);
+    // 异 id 帧（Agent 回复）照常追加：帧合并通道不被本地追加破坏。先落库再推帧（hub 真实序：
+    // 持久化先于推送）——否则帧后 REST 校准以无该行的服务端态覆盖本地追加（假服务端缺失语义）
+    state.messages = [...state.messages, msg({ id: 25, role: 'agent', content: 'Agent 回复', status: 'replied' })];
+    store.emit({ type: 'chat.event', session_id: 7, message: msg({ id: 25, role: 'agent', content: 'Agent 回复', status: 'replied' }) });
+    await waitFor(() => expect(screen.getByText('Agent 回复')).toBeInTheDocument());
+    expect(screen.getAllByText('接续：加导出')).toHaveLength(1);
+    expect(screen.getAllByText('Agent 回复')).toHaveLength(1);
   });
 
   it('复活成功后续发第二条消息 → 走普通消息端点（不再误入复活端点，T-94 回归）', async () => {
@@ -255,14 +292,14 @@ describe('AgentChatPanel × 复活草稿态（T-80）', () => {
     const { rerender } = render(
       <AgentChatPanel session={conv} pollIntervalMs={POLL_MS} onFirstSend={(c) => {
         sent.push(c);
-        return Promise.resolve();
+        return Promise.resolve(undefined);
       }} />,
     );
     expect(screen.getByTestId('chat-input')).toBeDisabled(); // 无旗标：converted 只读
     rerender(
       <AgentChatPanel session={conv} pollIntervalMs={POLL_MS} reviveOnFirstSend onFirstSend={(c) => {
         sent.push(c);
-        return Promise.resolve();
+        return Promise.resolve(undefined);
       }} />,
     );
     await waitFor(() => expect(screen.getByTestId('chat-input')).not.toBeDisabled());

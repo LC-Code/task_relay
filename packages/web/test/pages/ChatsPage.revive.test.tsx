@@ -3,8 +3,11 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ChatsPage } from '../../src/pages/ChatsPage';
 import { AuthProvider } from '../../src/state/auth';
+import { SocketProvider } from '../../src/ws/context';
+import type { UserSocketStore } from '../../src/ws/socket';
 import { ApiClient, TOKEN_KEY } from '../../src/api/client';
 import { fakeApi } from '../helpers/fakeApi';
+import { fakeOpenStore } from '../helpers/fakeWsStore';
 import { project } from '../helpers/fixtures';
 import type { ChatMessage, ChatSession, ChatSessionListItem } from '../../src/api/types';
 
@@ -58,7 +61,7 @@ interface State {
   nextMsgId: number;
 }
 
-function harness(state: State): { calls: ReturnType<typeof fakeApi>['calls'] } {
+function harness(state: State): { calls: ReturnType<typeof fakeApi>['calls']; store: ReturnType<typeof fakeOpenStore> } {
   const { calls } = fakeApi((call) => {
     if (call.method === 'GET' && call.path === '/api/auth/me') {
       return { body: { id: 1, email: 'a@tp.test', name: 'a', role: 'user', status: 'active', created_at: '2026-12-01 00:00:00' } };
@@ -97,12 +100,17 @@ function harness(state: State): { calls: ReturnType<typeof fakeApi>['calls'] } {
     return { status: 404, body: { error: 'not_found' } };
   });
   localStorage.setItem(TOKEN_KEY, 'tok-test');
+  // T-133：假 WS store 恒 open（面板零轮询，生产实时通道形态）——复活首条本地追加后
+  // pending 收敛靠 chat.event 帧（测试手动 emit，模拟 Agent 回复落库后推帧）
+  const store = fakeOpenStore();
   render(
     <AuthProvider client={new ApiClient()}>
-      <ChatsPage />
+      <SocketProvider store={store as unknown as UserSocketStore}>
+        <ChatsPage />
+      </SocketProvider>
     </AuthProvider>,
   );
-  return { calls };
+  return { calls, store };
 }
 
 describe('ChatsPage × converted 直接发消息即复活（T-94）', () => {
@@ -122,7 +130,7 @@ describe('ChatsPage × converted 直接发消息即复活（T-94）', () => {
       postContents: [],
       nextMsgId: 100,
     };
-    harness(state);
+    const { store } = harness(state);
     await waitFor(() => expect(screen.getByTestId('chats-item-4')).toBeInTheDocument());
     await user.click(screen.getByTestId('chats-item-4'));
     await waitFor(() => expect(screen.getByTestId('chat-panel')).toBeInTheDocument());
@@ -134,6 +142,9 @@ describe('ChatsPage × converted 直接发消息即复活（T-94）', () => {
     await user.click(screen.getByTestId('chat-send'));
     await waitFor(() => expect(state.reviveCount).toBe(1));
     expect(state.reviveBody).toMatchObject({ content: '复活后续聊' });
+    // Agent 回复落库后推帧（hub 真实序）：复活首条 pending → replied，解除续发阻塞守卫
+    const first = state.messages[state.messages.length - 1];
+    store.emit({ type: 'chat.event', session_id: 4, message: { ...first, status: 'replied' } });
     // 平滑转 active：列表徽章「进行中」+ 操作行转 active 形态（转为任务可用）
     await waitFor(() => expect(screen.getByTestId('chats-status-4')).toHaveTextContent('进行中'));
     await waitFor(() => expect(screen.getByTestId('chats-to-task')).toBeInTheDocument());

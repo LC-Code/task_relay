@@ -19,7 +19,7 @@ import { usePendingImagesLightbox } from '../hooks/usePendingImagesLightbox';
 import { useAuth } from '../state/auth';
 import { navigate } from '../router';
 import type { ChatUnreadState } from '../state/chatUnread';
-import type { ChatSession, ChatSessionListItem, ChatSessionResponse, Project } from '../api/types';
+import type { ChatMessage, ChatSession, ChatSessionListItem, ChatSessionResponse, Project } from '../api/types';
 
 export interface ChatsPageProps {
   /** 侧栏中部项目过滤（T-39）：非 null → 仅显示该项目会话（客户端投影） */
@@ -229,11 +229,14 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
    *  （converted→active+落首条+派发 Agent 原子完成）→ 回写 active 会话：详情栏徽章与操作行
    *  平滑转 active 形态、列表轮询同步徽章；续聊走普通消息通道（面板自动退出复活态）。
    *  复活≠绑定：想绑定任务仍走「接续任务」入口；closed 不传本回调（只读不复活） */
-  const handleReviveSend = async (content: string, imageIds?: number[]): Promise<void> => {
+  const handleReviveSend = async (content: string, imageIds?: number[]): Promise<ChatMessage | undefined> => {
     if (selected === null) return;
     const res = await client.reviveChatSession(selected.id, content, imageIds);
     setSelected(res.session);
     refreshList();
+    // T-133 双保险（web 层）：回传落库首条消息行 → 面板复活分支本地追加，气泡即显
+    // （会话中心页与接续对话框同源缺口；同 id 与 chat.event 帧/轮询幂等去重）
+    return res.message;
   };
 
   /** 重取选中会话完整行（T-92）：建任务对话框关闭后同步服务端已存摘要——对话框内生成的

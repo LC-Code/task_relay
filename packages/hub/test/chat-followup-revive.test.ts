@@ -27,8 +27,11 @@ let dbDir: string;
 
 const origAgentSend = wsHub.agentSend;
 const origAgentConnected = wsHub.agentConnected;
+const origPushUser = wsHub.pushUser;
 /** 记录 chat_assign 派发帧（复活路径断言 resume/首条 prompt 用） */
 let sentFrames: Array<Record<string, unknown>> = [];
+/** 记录属主实时推送帧（T-133 复活收敛断言 chat.event 帧用） */
+let userPushes: Array<{ userId: number; event: Record<string, unknown> }> = [];
 
 beforeAll(async () => {
   dbDir = mkdtempSync(join(tmpdir(), 'tr-revive-'));
@@ -40,11 +43,15 @@ beforeAll(async () => {
   wsHub.agentSend = (_agentId: number, frame: Record<string, unknown>) => {
     sentFrames.push(frame);
   };
+  wsHub.pushUser = (userId: number, event: Record<string, unknown>) => {
+    userPushes.push({ userId, event });
+  };
 });
 
 afterAll(async () => {
   wsHub.agentSend = origAgentSend;
   wsHub.agentConnected = origAgentConnected;
+  wsHub.pushUser = origPushUser;
   await app.close();
   hub.close();
   rmSync(dbDir, { recursive: true, force: true });
@@ -125,6 +132,7 @@ function taskById(id: number): Record<string, unknown> {
 
 beforeEach(() => {
   sentFrames = [];
+  userPushes = [];
 });
 
 describe('reviveChatSessionWithFirstMessageForUser（T-80 复活+首条原子）', () => {
@@ -325,6 +333,39 @@ describe('REST POST /api/chat/sessions/:id/revive', () => {
     expect(body.session.status).toBe('active');
     expect(body.message.status).toBe('pending');
     expect(sentFrames.some((f) => f.type === 'chat_assign' && f.chat_id === sid)).toBe(true);
+  });
+
+  it('复活成功 → 属主收 chat.event 帧（T-133 实时收敛：接续对话框气泡即显、不等 Agent 应答）', async () => {
+    const sid = mkSession({ status: 'converted' });
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/chat/sessions/${sid}/revive`,
+      headers: auth(tokA),
+      payload: { content: '接续沟通首条' },
+    });
+    expect(res.statusCode).toBe(201);
+    const body = res.json();
+    // 属主实时帧：chat.event + 会话 id + 落库首条消息行（与 201 响应同帧内容）
+    const pushed = userPushes.find((p) => p.userId === idA && p.event.type === 'chat.event' && p.event.session_id === sid);
+    expect(pushed).toBeDefined();
+    expect(pushed?.event.message).toMatchObject({
+      id: body.message.id,
+      role: 'user',
+      kind: 'message',
+      status: 'pending',
+      content: '接续沟通首条',
+    });
+    // 失败路径不推帧（守卫拒绝零副作用）
+    userPushes = [];
+    const closedSid = mkSession({ status: 'closed' });
+    const denied = await app.inject({
+      method: 'POST',
+      url: `/api/chat/sessions/${closedSid}/revive`,
+      headers: auth(tokA),
+      payload: { content: 'x' },
+    });
+    expect(denied.statusCode).toBe(409);
+    expect(userPushes).toEqual([]);
   });
 
   it('closed → 409 session_not_active；他人会话 → 404；空文本无图 → 400；Agent 离线 → 409 no_agent_online（不复活）', async () => {

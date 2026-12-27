@@ -3,7 +3,7 @@ import { Icon } from './Icon';
 import { isTerminal, PRIORITIES, type Priority } from '@taskrelay/shared';
 import { ApiClient, ApiError, getDefaultClient } from '../api/client';
 import { CHAT_ERROR_LABELS, chatErrorText, PRIORITY_LABELS } from '../constants';
-import type { ChatSession, Project } from '../api/types';
+import type { ChatMessage, ChatSession, Project } from '../api/types';
 import { Modal } from './Modal';
 import { Select } from './Select';
 import { AgentChatPanel } from './AgentChatPanel';
@@ -338,13 +338,16 @@ export function NewTaskDialog({
    *  本次所建（网络层失败但服务端已受理的场景）→ 绑定复用不重复建；无新增 = 真失败
    *  → 抛回原错误由面板提示（输入已回填可重试）。接续编号现值随首条消息下发
    *  （followup_of）：接续入口预填与手动填编号两种场景统一生效 */
-  const handleFirstSend = async (content: string, imageIds?: number[]): Promise<void> => {
+  const handleFirstSend = async (content: string, imageIds?: number[]): Promise<ChatMessage | undefined> => {
     if (chatPlan?.mode === 'inherit') {
       if (chatPlan.revivable) {
         const res = await api.reviveChatSession(chatPlan.sessionId, content, imageIds);
         setInheritSession(res.session);
         setChatSession(res.session);
         setExistingActives(null);
+        // T-133 双保险（web 层）：回传落库首条消息行 → 面板复活分支本地追加，气泡即显
+        // （WS open 轮询关闭时不等 Agent 首帧应答；同 id 与 chat.event 帧/轮询幂等去重）
+        return res.message;
       }
       return;
     }

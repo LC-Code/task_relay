@@ -226,6 +226,9 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
     });
     if (!res.ok) return reply.code(errorStatus(res.code)).send({ error: res.code });
     wsHub.agentSend(agentId, res.dispatch.frame);
+    // T-133 复活实时收敛：复活成功后向会话属主推 chat.event 帧（复用 T-126 读帧/agent 回传既有推送管道，
+    // 协议帧不变）——接续对话框首条消息气泡即显、不等 Agent 首帧应答（web 复活分支本地追加为双保险，同 id 幂等）
+    wsHub.pushUser(req.user!.id, { type: 'chat.event', session_id: id, message: chatService.toChatMessageDTO(res.message) });
     return reply.code(201).send({ session: chatService.toChatSessionDTO(db, res.session), message: chatService.toChatMessageDTO(res.message) });
   });
 

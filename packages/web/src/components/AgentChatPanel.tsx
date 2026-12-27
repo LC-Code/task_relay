@@ -71,8 +71,10 @@ export interface AgentChatPanelProps {
   /** 轮询间隔毫秒（缺省 2000；测试注入小值加速） */
   pollIntervalMs?: number;
   /** 草稿态首条消息发送（父层调原子建会话接口并绑定会话）：成功 resolve 后本组件随父层
-   *  key 重挂载为绑定态；抛 ApiError → 面板显示错误码文案（输入回填可重试，不丢内容） */
-  onFirstSend?: (content: string, imageIds?: number[]) => Promise<void>;
+   *  key 重挂载为绑定态；抛 ApiError → 面板显示错误码文案（输入回填可重试，不丢内容）。
+   *  返回值（T-133）：复活分支父层回传落库首条消息行 → 面板本地追加使气泡即显（同 id 与
+   *  chat.event 帧/轮询幂等）；草稿态父层重挂载接管、返回 undefined 无需本地追加 */
+  onFirstSend?: (content: string, imageIds?: number[]) => Promise<ChatMessage | undefined>;
   /** 草稿态项目未选 → 输入禁用（提示先选项目；发出首条消息前项目可切换） */
   draftProjectId?: number | null;
   /** 草稿态轻提示：同项目已有进行中会话 → 顶部一行「去会话中心继续」链接（不阻断新建） */
@@ -481,7 +483,13 @@ export function AgentChatPanel({
       setSending(true);
       setSendError(null);
       try {
-        await onFirstSendRef.current(content, imageIds);
+        const firstMessage = await onFirstSendRef.current(content, imageIds);
+        // T-133 双保险（web 层）：复活成功父层回传落库首条消息行 → 本地追加（按 id 去重沿用
+        // 普通发送路径）——WS open 轮询关闭时气泡即显、不等 Agent 首帧应答；与 hub chat.event
+        // 帧/轮询校准对同 id 幂等（帧合并=已存在替换），不重复气泡
+        if (firstMessage !== undefined) {
+          setMessages((prev) => (prev.some((m) => m.id === firstMessage.id) ? prev : [...prev, firstMessage]));
+        }
         // T-124 发送成功 → 清该会话草稿（复活态有 id 可清；草稿态 sessionId=null 无需清）
         if (sessionId !== null) clearChatDraft(sessionId);
         // 草稿态成功后父层以 key 重挂载本组件（本实例状态随卸载销毁），无需本地善后；
