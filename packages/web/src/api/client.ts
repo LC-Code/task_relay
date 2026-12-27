@@ -418,11 +418,13 @@ export class ApiClient {
   async createChatSessionWithMessage(
     projectId: number,
     content: string,
-    opts: { followupOf?: string; imageIds?: number[] } = {},
+    opts: { followupOf?: string; imageIds?: number[]; agentId?: number } = {},
   ): Promise<{ session: ChatSession; message: ChatMessage }> {
     const res = await this.request<{ session: ChatSession; message: ChatMessage }>('POST', '/api/chat/sessions', {
       project_id: projectId,
       ...(opts.followupOf ? { followup_of: opts.followupOf } : {}),
+      // 指定派发 Agent（T-135）：须本项目在线 Agent（hub 归属校验违者 404）；离线回退任一在线并更新绑定
+      ...(opts.agentId !== undefined ? { agent_id: opts.agentId } : {}),
       first_message: {
         content,
         ...(opts.imageIds && opts.imageIds.length > 0 ? { image_ids: opts.imageIds } : {}),

@@ -268,6 +268,8 @@ export interface CreateTaskInput {
   image_ids?: number[];
   /** 需求沟通聊天会话 id：建任务时沟通记录烘入执行上下文，会话转为任务伴随频道保持 active（T-β） */
   chat_session_id?: number;
+  /** 指定执行 Agent（T-135）：须本项目在线 Agent；其离线任务排队等待不回落；缺省 = 系统自选 */
+  agent_id?: number;
 }
 
 /* ---------- 需求沟通聊天（REST 镜像 shared dto.ts Chat*Schema） ---------- */
@@ -368,6 +370,10 @@ export interface ChatSessionListItem {
   message_count: number;
   /** 未读 Agent 回复数（T-115：last_read_message_id 之后 agent 回复行数；旧 hub 缺省容错） */
   unread_count?: number;
+  /** 绑定派发 Agent 内部 id（T-135：chat_sessions.agent_id；存量/旧 hub 缺省容错 null） */
+  agent_id?: number | null;
+  /** 绑定 Agent 名称（T-135 卡片次行「项目 · Agent」；null/缺省 = 存量未绑定不显示 agent 段） */
+  agent_name?: string | null;
   /** 搜索命中信息（T-81：仅 q 检索时非 null）——topic=主题命中（snippet null）；
    *  content=内容命中（snippet=命中片段）；未检索恒 null（旧 hub 缺省容错） */
   match?: { kind: 'topic' | 'content'; snippet: string | null } | null;

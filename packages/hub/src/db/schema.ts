@@ -91,6 +91,9 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
   -- 打开会话 POST :id/read 推进到当前 MAX(id)，用户发消息时顺带推进（只前进不后退）；
   -- 未读数 = 之后 role=agent 且 kind=message 的行数；存量库经 PRAGMA 列迁移补列
   last_read_message_id INTEGER,
+  -- 绑定派发 Agent（T-135）：创建时可指定（须本项目，归属校验服务层）；缺省/存量 NULL；
+  -- 派发优先绑定 Agent——其离线时回退任一在线 Agent 并在回合事务内更新本列；存量库经 PRAGMA 列迁移补列
+  agent_id INTEGER,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );

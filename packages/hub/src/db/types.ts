@@ -139,6 +139,8 @@ export interface ChatSessionRow {
   summary_json: string | null;
   /** 接续源任务内部 id（null=普通新建聊天；创建时归属+同项目校验，首轮 prompt 烘入源任务上下文） */
   source_task_id: number | null;
+  /** 绑定派发 Agent 内部 id（T-135：创建指定/离线回退更新；存量 NULL=未绑定） */
+  agent_id: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -252,6 +254,8 @@ export interface CreateTaskInput {
   parent_source: number | null;
   /** 需求沟通聊天会话 id（服务层校验归属后写入；无聊天为 null） */
   chat_session_id?: number | null;
+  /** 指定执行 Agent 内部 id（T-135：服务层校验归属+同项目后写入；无指定为 null——派发不限 Agent） */
+  agent_id?: number | null;
 }
 
 export interface CreateAgentInput {

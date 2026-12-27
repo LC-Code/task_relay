@@ -211,13 +211,15 @@ export function createChatSessionForUser(
   userId: number,
   projectId: number,
   followupOf?: string | null,
+  agentId?: number | null,
 ): ChatServiceResult<{ session: ChatSessionRow }> {
   const guards = chatSessionCreateGuards(db, userId, projectId, followupOf);
   if (!guards.ok) return guards;
-  const info = db.prepare('INSERT INTO chat_sessions (user_id, project_id, source_task_id) VALUES (?, ?, ?)').run(
+  const info = db.prepare('INSERT INTO chat_sessions (user_id, project_id, source_task_id, agent_id) VALUES (?, ?, ?, ?)').run(
     userId,
     projectId,
     guards.sourceTaskId,
+    agentId ?? null,
   );
   const row = db.prepare('SELECT * FROM chat_sessions WHERE id = ?').get(Number(info.lastInsertRowid)) as ChatSessionRow;
   return { ok: true, session: row };
@@ -245,11 +247,10 @@ export function createChatSessionWithFirstMessageForUser(
   const project = getProject(db, projectId, userId);
   const attachmentsJson = refs.attachments.length > 0 ? JSON.stringify(refs.attachments) : null;
   const { session, message } = db.transaction(() => {
-    const sInfo = db.prepare('INSERT INTO chat_sessions (user_id, project_id, source_task_id) VALUES (?, ?, ?)').run(
-      userId,
-      projectId,
-      guards.sourceTaskId,
-    );
+    // 绑定落库（T-135）：创建即派发——agent_id = 实际派发 Agent（指定在线 = 指定；指定离线 = 回退值）
+    const sInfo = db
+      .prepare('INSERT INTO chat_sessions (user_id, project_id, source_task_id, agent_id) VALUES (?, ?, ?, ?)')
+      .run(userId, projectId, guards.sourceTaskId, agentId);
     const sessionRow = db.prepare('SELECT * FROM chat_sessions WHERE id = ?').get(Number(sInfo.lastInsertRowid)) as ChatSessionRow;
     const mInfo = db
       .prepare(
@@ -311,7 +312,10 @@ export function reviveChatSessionWithFirstMessageForUser(
   if (cap >= CHAT_MESSAGE_CAP) return { ok: false, code: 'message_cap' };
   const attachmentsJson = refs.attachments.length > 0 ? JSON.stringify(refs.attachments) : null;
   const { session: sessionRow, message: messageRow } = db.transaction(() => {
-    db.prepare("UPDATE chat_sessions SET status = 'active', updated_at = datetime('now') WHERE id = ? AND status = 'converted'").run(row.id);
+    // 绑定随派发更新（T-135）：复活派发 Agent 即新绑定（指定离线回退场景绑定同步落库）
+    db.prepare(
+      "UPDATE chat_sessions SET status = 'active', agent_id = ?, updated_at = datetime('now') WHERE id = ? AND status = 'converted'",
+    ).run(agentId, row.id);
     const s = db.prepare('SELECT * FROM chat_sessions WHERE id = ?').get(row.id) as ChatSessionRow;
     const mInfo = db
       .prepare(
@@ -401,14 +405,33 @@ interface SessionListRow {
   unread_count: number;
   bound_public_id: string | null;
   bound_status: string | null;
+  /** 绑定派发 Agent（T-135；存量/未绑定 NULL） */
+  agent_id: number | null;
+  /** 绑定 Agent 名称（T-135 卡片次行展示；NULL = 未绑定/Agent 已删） */
+  agent_name: string | null;
   created_at: string;
   updated_at: string;
 }
 
-/** preview 单行化 + 截断（多行消息压成一行，超 CHAT_SESSION_PREVIEW_MAX 省略号收尾） */
+/** Markdown 符号净化（T-135 卡片预览纯文本化）：剥离加粗/斜体/行内代码/链接/图片/标题/引用/
+ *  无序列表项等行内语法标记只留可见文本——卡片预览不再露出 `**任务:` 一类星号；
+ *  preview/topic/搜索片段单行化前统一经本函数 */
+function stripMarkdownSyntax(text: string): string {
+  return text
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1') // 图片 → alt 文本
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1') // 链接 → 链接文本
+    .replace(/`([^`\n]*)`/g, '$1') // 行内代码 → 内容
+    .replace(/^[ \t]*#{1,6}[ \t]*/gm, '') // 标题标记
+    .replace(/^[ \t]*>[ \t]*/gm, '') // 引用标记
+    .replace(/^[ \t]*[-*+][ \t]+/gm, '') // 无序列表项符
+    .replace(/\*\*|__|\*|~~/g, ''); // 加粗/斜体/删除线标记
+}
+
+/** preview 单行化 + 截断（多行消息压成一行，超 CHAT_SESSION_PREVIEW_MAX 省略号收尾；
+ *  先经 markdown 净化再单行化——T-135 预览纯文本） */
 function previewOf(content: string | null): string | null {
   if (content === null) return null;
-  const oneLine = content.replace(/\s+/g, ' ').trim();
+  const oneLine = stripMarkdownSyntax(content).replace(/\s+/g, ' ').trim();
   if (oneLine.length <= CHAT_SESSION_PREVIEW_MAX) return oneLine || null;
   return `${oneLine.slice(0, CHAT_SESSION_PREVIEW_MAX - 1)}…`;
 }
@@ -432,7 +455,8 @@ function likeEscape(text: string): string {
 /** 内容命中片段（T-81）：单行化后取命中处窗口（关键词前 ~16 字起、总长 SNIPPET_MAX 截断），
  *  截去部分省略号收尾；意外不命中（理论不可达，防御）回落 preview 单行化 */
 function matchSnippet(content: string, qLower: string): string {
-  const oneLine = content.replace(/\s+/g, ' ').trim();
+  // 命中窗口自净化后文本取（T-135 片段同预览纯文本化；检索匹配仍在原始正文 LIKE）
+  const oneLine = stripMarkdownSyntax(content).replace(/\s+/g, ' ').trim();
   const idx = oneLine.toLowerCase().indexOf(qLower);
   if (idx < 0) {
     const fallback = previewOf(oneLine);
@@ -513,8 +537,11 @@ export function listChatSessionsForUser(
         (SELECT m2.content FROM chat_messages m2 WHERE m2.chat_session_id = s.id AND m2.role = 'user' AND m2.kind = 'message' ORDER BY m2.id ASC LIMIT 1) AS first_user_message,
         (SELECT COUNT(*) FROM chat_messages m3 WHERE m3.chat_session_id = s.id AND m3.kind = 'message' AND m3.role = 'agent' AND m3.id > COALESCE(s.last_read_message_id, 0)) AS unread_count,
         (SELECT t.public_id FROM tasks t WHERE t.chat_session_id = s.id ORDER BY t.id DESC LIMIT 1) AS bound_public_id,
-        (SELECT t2.status FROM tasks t2 WHERE t2.chat_session_id = s.id ORDER BY t2.id DESC LIMIT 1) AS bound_status
+        (SELECT t2.status FROM tasks t2 WHERE t2.chat_session_id = s.id ORDER BY t2.id DESC LIMIT 1) AS bound_status,
+        s.agent_id,
+        a.name AS agent_name
        FROM chat_sessions s
+       LEFT JOIN agents a ON a.id = s.agent_id
        WHERE ${conds.join(' AND ')}
        ORDER BY CASE s.status WHEN 'active' THEN 0 ELSE 1 END, s.updated_at DESC, s.id DESC
        LIMIT ${CHAT_SESSION_LIST_LIMIT}`,
@@ -533,6 +560,8 @@ export function listChatSessionsForUser(
     preview: previewOf(r.preview),
     message_count: r.message_count,
     unread_count: r.unread_count,
+    agent_id: r.agent_id ?? null,
+    agent_name: r.agent_name ?? null,
     match: q !== null ? matchOf(db, r.id, r.summary_json, q) : null,
     created_at: r.created_at,
     updated_at: r.updated_at,
@@ -589,6 +618,15 @@ export function findOnlineChatAgent(db: Database.Database, projectId: number, us
     .prepare("SELECT id FROM agents WHERE project_id = ? AND user_id = ? AND status = 'online' ORDER BY id LIMIT 1")
     .get(projectId, userId) as { id: number } | undefined;
   return row?.id ?? null;
+}
+
+/** 项目内在线 Agent id 列表（T-135 回退派发候选序，id 升序）：绑定/指定 Agent 离线时按序取
+ *  首个连接存活者；连接存活由路由层经 wsHub.agentConnected 逐个复核 */
+export function listOnlineChatAgentIds(db: Database.Database, projectId: number, userId: number): number[] {
+  const rows = db
+    .prepare("SELECT id FROM agents WHERE project_id = ? AND user_id = ? AND status = 'online' ORDER BY id")
+    .all(projectId, userId) as Array<{ id: number }>;
+  return rows.map((r) => r.id);
 }
 
 /* ---------- 懒过期（Hub 无定时器：读取/新发时把超时 pending 回合置 failed） ---------- */
@@ -744,6 +782,8 @@ export function postChatMessageForUser(
   const row = db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(Number(info.lastInsertRowid)) as ChatMessageRow;
   // 用户发消息即视为已读此前全部消息（T-115：回复前必已见上下文，游标只前进不后退）
   advanceReadCursor(db, session.id, row.id);
+  // 绑定随派发更新（T-135）：本回合派发 Agent 即新绑定（指定/绑定 Agent 离线回退后绑定同步落库）
+  db.prepare('UPDATE chat_sessions SET agent_id = ? WHERE id = ?').run(agentId, session.id);
   if (injectFlow) {
     const prompt = buildInjectVerdictPrompt(boundTask!, content, refs.attachments);
     return {
@@ -784,6 +824,8 @@ export function requestChatSummaryForUser(
     .prepare("INSERT INTO chat_messages (chat_session_id, role, kind, content, status) VALUES (?, 'system', 'summarize_request', '', 'pending')")
     .run(session.id);
   const row = db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(Number(info.lastInsertRowid)) as ChatMessageRow;
+  // 绑定随派发更新（T-135）：总结元回合同样派发——派发 Agent 即新绑定（回退场景同步落库）
+  db.prepare('UPDATE chat_sessions SET agent_id = ? WHERE id = ?').run(agentId, session.id);
   // 总结为独立新会话执行（不 resume 聊天会话）：转写块自带全部上下文，CLI 会话丢失不失真
   return {
     ok: true,

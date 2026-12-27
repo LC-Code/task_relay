@@ -131,13 +131,14 @@ describe('ChatsPage 移动端（列表 ↔ 全屏对话）', () => {
     expect(screen.queryByTestId('chats-detail')).toBeNull();
   });
 
-  it('T-69 移动端精简：主题行（preview）替代项目名行；meta = 消息数 + 相对时间', async () => {
+  it('T-135 移动端同构三行：主题行（preview）+ 次行项目名 + meta 右端消息数/相对时间', async () => {
     harness();
     const list = await screen.findByTestId('chats-list');
     const card = within(list).getByTestId('chats-item-11');
-    // 主行 = 会话内容（preview），不再是重复的项目名
+    // 首行 = 会话内容（preview）；项目名在次行名称段（T-135「项目 · Agent」不再占主题行）
     expect(within(card).getByTestId('chats-item-topic-11')).toHaveTextContent('preview-a');
-    expect(card.textContent).not.toContain('proj-a');
+    expect(within(card).getByTestId('chats-item-topic-11').textContent).not.toContain('proj-a');
+    expect(within(card).getByTestId('chats-item-names-11')).toHaveTextContent('proj-a');
     // meta：消息数 + 相对时间（非精确到秒的本地化时间）
     expect(card.textContent).toContain('3 条消息');
     expect(card.textContent).not.toContain(formatDateTime('2026-12-24 09:00:00'));

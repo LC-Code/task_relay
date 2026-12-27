@@ -72,6 +72,9 @@ export const CreateTaskRequestSchema = z
     /** 需求沟通聊天会话 id（POST /api/chat/sessions 返回）：创建时烘入沟通记录为任务起始上下文；
      *  会话转为任务伴随频道（保持 active，任务存续期可继续沟通；不再关闭） */
     chat_session_id: z.number().int().min(0).optional(),
+    /** 指定执行 Agent（T-135）：须属本项目（hub 归属校验违者 404）；派发只派给该 Agent——
+     *  其离线时任务排队等待上线、不回落其他 Agent；缺省 = 系统自选（任一在线 Agent 可领） */
+    agent_id: z.number().int().min(0).optional(),
   })
   .strict();
 
@@ -224,6 +227,9 @@ export const CreateChatSessionRequestSchema = z
       })
       .strict()
       .optional(),
+    /** 指定派发 Agent（T-135）：须属本项目（hub 归属校验违者 404）；其在线+连接存活时绑定派发，
+     *  离线时回退任一在线 Agent 并更新绑定（chat_sessions.agent_id）；缺省 = 系统自选 */
+    agent_id: z.number().int().min(0).optional(),
   })
   .strict();
 
@@ -374,6 +380,10 @@ export const ChatSessionListItemSchema = z
     message_count: z.number().int().nonnegative(),
     /** 未读 Agent 回复数（T-115）：last_read_message_id 之后 role=agent kind=message 行数（旧 hub 缺省容错） */
     unread_count: z.number().int().nonnegative().default(0),
+    /** 绑定派发 Agent 内部 id（T-135：chat_sessions.agent_id 落库绑定；存量会话 NULL；旧 hub 缺省容错） */
+    agent_id: z.number().int().nullable().default(null),
+    /** 绑定 Agent 名称（T-135 卡片次行「项目 · Agent」展示；NULL = 存量未绑定/Agent 已删） */
+    agent_name: z.string().nullable().default(null),
     match: z
       .object({ kind: z.enum(['topic', 'content']), snippet: z.string().nullable() })
       .nullable()

@@ -10,6 +10,7 @@ import { AgentChatPanel } from './AgentChatPanel';
 import { SessionPickerModal } from './SessionPickerModal';
 import { detectChatSummarySettlement, type ChatSummarySettled } from './chatSummary';
 import { useIsMobile } from '../hooks/useIsMobile';
+import { useOnlineAgents } from '../hooks/useOnlineAgents';
 import { navigate } from '../router';
 
 export interface NewTaskDialogProps {
@@ -125,6 +126,9 @@ export function NewTaskDialog({
   );
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState(followupSource ? buildFollowupDescription(followupSource) : '');
+  // T-135 指定执行 Agent：多在线显示选择器（'' = 系统自选）；单在线自动绑定隐藏选择器；零在线隐藏
+  const { agents: onlineAgents, loaded: agentsLoaded } = useOnlineAgents(api, projectId);
+  const [agentId, setAgentId] = useState('');
   const [priority, setPriority] = useState('');
   const [autoCommit, setAutoCommit] = useState(false);
   const [followupOf, setFollowupOf] = useState(followupSource?.publicId ?? '');
@@ -171,6 +175,17 @@ export function NewTaskDialog({
     el.setSelectionRange(el.value.length, el.value.length);
     el.scrollTop = el.scrollHeight;
   }, []);
+
+  // T-135 指定 Agent 绑定派生：单在线自动绑定（选择器隐藏）；多在线时所选 id 不在在线列表
+  // （离线/换项目）回系统自选——选择器选项与在线态同步，不出现「选了已离线 Agent」的悬空值
+  useEffect(() => {
+    if (!agentsLoaded) return;
+    if (onlineAgents.length === 1) {
+      setAgentId(String(onlineAgents[0].id));
+    } else if (agentId !== '' && !onlineAgents.some((a) => a.id === Number(agentId))) {
+      setAgentId('');
+    }
+  }, [agentsLoaded, onlineAgents, agentId]);
 
   // 卸载时回收全部 object URL（removeImage 单独回收）
   useEffect(
@@ -358,6 +373,8 @@ export function NewTaskDialog({
       const res = await api.createChatSessionWithMessage(pid, content, {
         followupOf: followupOf.trim() || undefined,
         imageIds,
+        // T-135 草稿态建会话同携指定 Agent（会话绑定语义与新建会话表单一致）
+        agentId: agentId !== '' ? Number(agentId) : undefined,
       });
       setChatSession(res.session);
       setExistingActives(null);
@@ -501,6 +518,8 @@ export function NewTaskDialog({
         // undefined）。T-80 继承态：effectiveChatId=源会话 id——Hub 对接续场景放行 converted 并
         // 原子复活绑定（未发过消息即提交同样生效；沟通记录全量烘入 assign prompt）
         chat_session_id: effectiveChatId ?? undefined,
+        // T-135 指定 Agent（compact 剔除 undefined）：缺省 = 系统自选
+        agent_id: agentId !== '' ? Number(agentId) : undefined,
       });
       onCreated(task.public_id);
     } catch (err) {
@@ -599,6 +618,28 @@ export function NewTaskDialog({
         <span className="field-hint">
           {panelSession ? '已发起 Agent 沟通，项目锁定（沟通内容在项目仓库内进行）' : '任务归属的项目：任务将在该项目的仓库目录内执行，看板按项目分组展示'}
         </span>
+
+        {/* T-135 指定执行 Agent：多在线显示选择器（含系统自选）；单在线自动绑定隐藏选择器；
+            零在线/未就绪隐藏（= 系统自选语义）。指定后任务只派给该 Agent——离线排队不回落 */}
+        {agentsLoaded && onlineAgents.length > 1 ? (
+          <>
+            <label htmlFor="nt-agent">在线 Agent</label>
+            <Select
+              selectId="nt-agent"
+              testId="task-agent-select"
+              value={agentId}
+              placeholder="系统自选…"
+              disabled={busy}
+              options={[{ value: '', label: '系统自选（任一在线 Agent 可领）' }, ...onlineAgents.map((a) => ({ value: String(a.id), label: a.name }))]}
+              onChange={setAgentId}
+            />
+            <span className="field-hint">任务只派给指定 Agent：其离线时任务排队等待上线（不回落其他 Agent）；系统自选 = 任一在线 Agent 可领</span>
+          </>
+        ) : agentsLoaded && onlineAgents.length === 1 ? (
+          <span className="field-hint" data-testid="task-agent-auto-hint">
+            该项目仅一个在线 Agent，已自动绑定：{onlineAgents[0].name}（其离线时任务排队等待上线）
+          </span>
+        ) : null}
 
         <label htmlFor="nt-title">标题</label>
         <input id="nt-title" data-testid="task-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={500} />

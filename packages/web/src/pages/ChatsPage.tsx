@@ -15,6 +15,7 @@ import { CHAT_STATUS_LABELS, chatErrorText } from '../constants';
 import { formatRelativeTime } from '../format';
 import { useChatImages } from '../hooks/useChatImages';
 import { useIsMobile } from '../hooks/useIsMobile';
+import { useOnlineAgents } from '../hooks/useOnlineAgents';
 import { usePendingImagesLightbox } from '../hooks/usePendingImagesLightbox';
 import { useAuth } from '../state/auth';
 import { navigate } from '../router';
@@ -300,6 +301,17 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
   const [newTopic, setNewTopic] = useState('');
   const [creating, setCreating] = useState(false);
   const [newError, setNewError] = useState<string | null>(null);
+  // T-135 指定派发 Agent：多在线显示选择器（'' = 系统自选）；单在线自动绑定隐藏选择器；零在线隐藏
+  const { agents: onlineAgents, loaded: agentsLoaded } = useOnlineAgents(client, newProjectId);
+  const [newAgentId, setNewAgentId] = useState('');
+  useEffect(() => {
+    if (!agentsLoaded) return;
+    if (onlineAgents.length === 1) {
+      setNewAgentId(String(onlineAgents[0].id));
+    } else if (newAgentId !== '' && !onlineAgents.some((a) => a.id === Number(newAgentId))) {
+      setNewAgentId('');
+    }
+  }, [agentsLoaded, onlineAgents, newAgentId]);
   /** 图文首条消息（T-84）：选图/Ctrl+V 粘贴上传管线复用 useChatImages（与聊天面板同源防漂移）；
    *  错误码转人话汇入 newError 单一错误条；提交/粘贴期间不可再收图 */
   const newImages = useChatImages({
@@ -315,6 +327,7 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
   const openNewForm = (): void => {
     setNewProjectId(selectedProjectId !== null ? String(selectedProjectId) : projects.length > 0 ? String(projects[0].id) : '');
     setNewTopic('');
+    setNewAgentId('');
     setNewError(null);
     newImages.clearAll();
     newLightbox.close();
@@ -333,6 +346,7 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
     const known = newSessionProjectId !== null && projects.some((p) => p.id === newSessionProjectId);
     setNewProjectId(known ? String(newSessionProjectId) : selectedProjectId !== null ? String(selectedProjectId) : String(projects[0].id));
     setNewTopic('');
+    setNewAgentId('');
     setNewError(null);
     newImages.clearAll();
     setNewOpen(true);
@@ -363,7 +377,11 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
     setCreating(true);
     setNewError(null);
     try {
-      const res = await client.createChatSessionWithMessage(Number(newProjectId), topic, imageIds.length > 0 ? { imageIds } : undefined);
+      const res = await client.createChatSessionWithMessage(Number(newProjectId), topic, {
+        ...(imageIds.length > 0 ? { imageIds } : {}),
+        // T-135 指定派发 Agent（离线回退任一在线并更新绑定）；缺省 = 系统自选
+        ...(newAgentId !== '' ? { agentId: Number(newAgentId) } : {}),
+      });
       newImages.clearAll();
       setNewOpen(false);
       refreshList();
@@ -489,8 +507,9 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
     );
   };
 
-  /** 会话列表项（T-115 信息层级重排）：首行=主题+未读角标；次行=项目 chip+状态徽章+任务号；
-   *  预览 ≤2 行；meta=消息数+相对时间（PC 弃带秒精确时间）。移动端同构（项目名并入 meta 行）。
+  /** 会话列表项（T-135 紧凑三行，PC/移动同构）：首行=主题+未读角标（右上）；
+   *  次行=「项目 Name · Agent Name」+状态徽章+任务号+meta 右对齐（消息数·相对时间）；
+   *  三行=预览一行灰色纯文本（hub 已净化 markdown）。存量会话 agent 为 NULL 不显示 agent 段。
    *  搜索时追加命中片段行（T-81 形态不变） */
   const sessionItems = visible.map((s) => (
     <li key={s.id}>
@@ -501,51 +520,29 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
         aria-pressed={s.id === selectedId}
         onClick={() => openSession(s.id)}
       >
-        {isMobile ? (
-          <>
-            <span className="chats-item-top">
-              <span className="chats-item-topic" data-testid={`chats-item-topic-${s.id}`}>
-                {topicLineOf(s)}
-              </span>
-              <span className="chats-item-side">
-                {unreadBadge(s)}
-                <span className={`chat-status-badge ${s.status}`} data-testid={`chats-status-${s.id}`}>
-                  {CHAT_STATUS_LABELS[s.status] ?? s.status}
-                </span>
-              </span>
-            </span>
-            <span className="chats-item-sub">
-              {taskLink(s)}
-              {/* 无消息时主题行已示「（暂无消息）」，meta 不再重复「0 条消息」（T-69 精简形态不变） */}
-              <span className="chats-item-meta hint">
-                {s.message_count > 0 ? `${s.message_count} 条消息 · ` : ''}
-                {formatRelativeTime(s.updated_at)}
-              </span>
-            </span>
-            {matchLine(s)}
-          </>
-        ) : (
-          <>
-            <span className="chats-item-top">
-              <span className="chats-item-topic" data-testid={`chats-item-topic-${s.id}`}>
-                {topicLineOf(s)}
-              </span>
-              {unreadBadge(s)}
-            </span>
-            <span className="chats-item-sub">
-              <span className="chats-item-project">{projectName(s.project_id)}</span>
-              <span className={`chat-status-badge ${s.status}`} data-testid={`chats-status-${s.id}`}>
-                {CHAT_STATUS_LABELS[s.status] ?? s.status}
-              </span>
-              {taskLink(s)}
-            </span>
-            {s.preview !== null ? <span className="chats-item-preview">{s.preview}</span> : null}
-            <span className="chats-item-meta hint">
-              {s.message_count} 条消息 · {formatRelativeTime(s.updated_at)}
-            </span>
-            {matchLine(s)}
-          </>
-        )}
+        <span className="chats-item-top">
+          <span className="chats-item-topic" data-testid={`chats-item-topic-${s.id}`}>
+            {topicLineOf(s)}
+          </span>
+          {unreadBadge(s)}
+        </span>
+        <span className="chats-item-sub">
+          <span className="chats-item-names" data-testid={`chats-item-names-${s.id}`}>
+            {projectName(s.project_id)}
+            {s.agent_name ? ` · ${s.agent_name}` : ''}
+          </span>
+          <span className={`chat-status-badge ${s.status}`} data-testid={`chats-status-${s.id}`}>
+            {CHAT_STATUS_LABELS[s.status] ?? s.status}
+          </span>
+          {taskLink(s)}
+          {/* 无消息时主题行已示「（暂无消息）」，meta 不再重复「0 条消息」（T-69 精简形态不变） */}
+          <span className="chats-item-meta hint" data-testid={`chats-item-meta-${s.id}`}>
+            {s.message_count > 0 ? `${s.message_count} 条消息 · ` : ''}
+            {formatRelativeTime(s.updated_at)}
+          </span>
+        </span>
+        {s.preview !== null ? <span className="chats-item-preview">{s.preview}</span> : null}
+        {matchLine(s)}
       </button>
     </li>
   ));
@@ -854,6 +851,28 @@ export function ChatsPage({ selectedProjectId = null, onSelectProject, sessionId
               onChange={onNewProjectChange}
             />
             <span className="field-hint">沟通在该项目的仓库内进行，Agent 就地澄清需求</span>
+
+            {/* T-135 指定派发 Agent：多在线显示选择器（含系统自选）；单在线自动绑定隐藏选择器；
+                零在线/未就绪隐藏（= 系统自选语义）。指定离线时 hub 回退任一在线并更新绑定 */}
+            {agentsLoaded && onlineAgents.length > 1 ? (
+              <>
+                <label htmlFor="chats-new-agent">在线 Agent</label>
+                <Select
+                  selectId="chats-new-agent"
+                  testId="chats-new-agent-select"
+                  value={newAgentId}
+                  placeholder="系统自选…"
+                  disabled={creating}
+                  options={[{ value: '', label: '系统自选（任一在线 Agent 应答）' }, ...onlineAgents.map((a) => ({ value: String(a.id), label: a.name }))]}
+                  onChange={setNewAgentId}
+                />
+                <span className="field-hint">会话优先派给指定 Agent；其离线时回退任一在线 Agent 并更新绑定</span>
+              </>
+            ) : agentsLoaded && onlineAgents.length === 1 ? (
+              <span className="field-hint" data-testid="chats-new-agent-auto-hint">
+                该项目仅一个在线 Agent，已自动绑定：{onlineAgents[0].name}
+              </span>
+            ) : null}
 
             <label htmlFor="chats-new-topic">会话主题（= 第一条消息）</label>
             <textarea

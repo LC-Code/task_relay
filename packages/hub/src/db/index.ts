@@ -69,6 +69,8 @@ export function openDatabase(path: string): HubDb {
   const chatAdds: Array<[string, string]> = [
     ['source_task_id', 'source_task_id INTEGER'],
     ['last_read_message_id', 'last_read_message_id INTEGER'],
+    // T-135 绑定派发 Agent：创建指定/离线回退更新绑定；卡片次行「项目 · Agent」展示源
+    ['agent_id', 'agent_id INTEGER'],
   ];
   for (const [name, ddl] of chatAdds) {
     if (!chatCols.some((c) => c.name === name)) db.prepare(`ALTER TABLE chat_sessions ADD COLUMN ${ddl}`).run();

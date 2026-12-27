@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { CHAT_SEARCH_Q_MAX, ChatInjectConfirmRequestSchema, ChatMessagePostSchema, CreateChatSessionRequestSchema } from '@taskrelay/shared';
 import { authenticateBearer } from '../auth/middleware.js';
-import { getProject } from '../db/repositories.js';
+import { getAgentById, getProject } from '../db/repositories.js';
 import * as chatService from '../services/chat-service.js';
 import { wsHub } from '../ws/gateway.js';
 
@@ -21,11 +21,27 @@ function notFound(reply: FastifyReply): void {
   void reply.code(404).send({ error: 'not_found' });
 }
 
-/** 派发前置：项目内在线且连接存活的 Agent；无 → null（调用方 409 no_agent_online） */
-function resolveChatAgent(req: FastifyRequest, projectId: number): number | null {
-  const agentId = chatService.findOnlineChatAgent(req.server.db, projectId, req.user!.id);
-  if (agentId === null || !wsHub.agentConnected(agentId)) return null;
-  return agentId;
+/** 派发前置（T-135 指定/绑定优先 + 离线回退）：preferred（创建指定/会话绑定）Agent 在线且连接
+ *  存活 → 用它；否则按 id 序回退项目内首个在线+连接存活的 Agent；皆无 → null（调用方 409
+ *  no_agent_online）。回退后的绑定更新（chat_sessions.agent_id = 实际派发 Agent）在服务层
+ *  回合事务内落库；连接存活复核经 wsHub.agentConnected（DB online 但断连的不算可用） */
+function resolveDispatchAgent(req: FastifyRequest, projectId: number, preferredAgentId: number | null): number | null {
+  if (preferredAgentId !== null) {
+    const agent = getAgentById(req.server.db, preferredAgentId);
+    if (agent && agent.user_id === req.user!.id && agent.project_id === projectId && wsHub.agentConnected(preferredAgentId)) {
+      return preferredAgentId;
+    }
+  }
+  for (const id of chatService.listOnlineChatAgentIds(req.server.db, projectId, req.user!.id)) {
+    if (wsHub.agentConnected(id)) return id;
+  }
+  return null;
+}
+
+/** 指定 Agent 归属校验（T-135 IDOR）：不存在/他人/跨项目 → false（调用方 404 not_found，不落库不派发） */
+function agentBelongsToProject(req: FastifyRequest, projectId: number, agentId: number): boolean {
+  const agent = getAgentById(req.server.db, agentId);
+  return !!agent && agent.user_id === req.user!.id && agent.project_id === projectId;
 }
 
 /** 服务层错误码 → HTTP 状态（not_found/project_not_found/source_not_found/upload_not_found → 404；
@@ -86,12 +102,18 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
     const parsed = CreateChatSessionRequestSchema.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
     const { project_id, followup_of, first_message } = parsed.data;
+    // 指定 Agent 归属校验（T-135）：非本项目/他人/不存在 → 404 not_found（不落库不派发）
+    const specifiedAgentId = parsed.data.agent_id ?? null;
+    if (specifiedAgentId !== null && !agentBelongsToProject(req, project_id, specifiedAgentId)) {
+      return notFound(reply);
+    }
     if (first_message) {
       // 空文本且无图 → 400（与消息端点同语义；纯图消息合法）
       if (first_message.content.trim() === '' && (first_message.image_ids?.length ?? 0) === 0) {
         return reply.code(400).send({ error: 'invalid_request' });
       }
-      const agentId = resolveChatAgent(req, project_id);
+      // 派发优先指定 Agent（在线+连接存活）；离线回退任一在线 Agent——绑定=实际派发 Agent 落库
+      const agentId = resolveDispatchAgent(req, project_id, specifiedAgentId);
       if (agentId === null) return reply.code(409).send({ error: 'no_agent_online' });
       const res = chatService.createChatSessionWithFirstMessageForUser(req.server.db, req.user!.id, project_id, first_message.content, agentId, {
         followupOf: followup_of,
@@ -101,7 +123,8 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
       wsHub.agentSend(agentId, res.dispatch.frame);
       return reply.code(201).send({ session: chatService.toChatSessionDTO(req.server.db, res.session), message: chatService.toChatMessageDTO(res.message) });
     }
-    const res = chatService.createChatSessionForUser(req.server.db, req.user!.id, project_id, followup_of);
+    // 不带首条消息旧路径：不派发——指定 Agent 仅落绑定（后续回合派发时仍优先绑定 Agent）
+    const res = chatService.createChatSessionForUser(req.server.db, req.user!.id, project_id, followup_of, specifiedAgentId);
     if (!res.ok) return reply.code(errorStatus(res.code)).send({ error: res.code });
     return reply.code(201).send({ session: chatService.toChatSessionDTO(req.server.db, res.session) });
   });
@@ -165,7 +188,8 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
     const db = req.server.db;
     const session = chatService.getChatSessionRow(db, id, req.user!.id);
     if (!session) return notFound(reply);
-    const agentId = resolveChatAgent(req, session.project_id);
+    // 派发优先绑定 Agent（T-135）；离线回退任一在线——绑定更新由服务层回合事务落库
+    const agentId = resolveDispatchAgent(req, session.project_id, session.agent_id ?? null);
     if (agentId === null) return reply.code(409).send({ error: 'no_agent_online' });
     const res = chatService.postChatMessageForUser(db, req.user!.id, id, parsed.data.content, agentId, parsed.data.image_ids);
     if (!res.ok) return reply.code(errorStatus(res.code)).send({ error: res.code });
@@ -219,7 +243,8 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
     const db = req.server.db;
     const session = chatService.getChatSessionRow(db, id, req.user!.id);
     if (!session) return notFound(reply);
-    const agentId = resolveChatAgent(req, session.project_id);
+    // 派发优先绑定 Agent（T-135）；离线回退任一在线——绑定更新由服务层复活事务落库
+    const agentId = resolveDispatchAgent(req, session.project_id, session.agent_id ?? null);
     if (agentId === null) return reply.code(409).send({ error: 'no_agent_online' });
     const res = chatService.reviveChatSessionWithFirstMessageForUser(db, req.user!.id, id, parsed.data.content, agentId, {
       imageIds: parsed.data.image_ids,
@@ -239,7 +264,8 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
     const db = req.server.db;
     const session = chatService.getChatSessionRow(db, id, req.user!.id);
     if (!session) return notFound(reply);
-    const agentId = resolveChatAgent(req, session.project_id);
+    // 派发优先绑定 Agent（T-135）；离线回退任一在线——绑定更新由服务层事务落库
+    const agentId = resolveDispatchAgent(req, session.project_id, session.agent_id ?? null);
     if (agentId === null) return reply.code(409).send({ error: 'no_agent_online' });
     const res = chatService.requestChatSummaryForUser(db, req.user!.id, id, agentId);
     if (!res.ok) return reply.code(errorStatus(res.code)).send({ error: res.code });

@@ -66,6 +66,9 @@ export interface CreateTaskForUserInput {
   /** 需求沟通聊天会话 id（POST /api/chat/sessions）：「转化」绑定——沟通记录烘入 assign prompt，
    *  会话转为任务伴随频道保持 active（任务存续期可继续沟通；不再关闭，T-β） */
   chat_session_id?: number | null;
+  /** 指定执行 Agent 内部 id（T-135）：须属本用户本项目（归属校验违者 not_found）；落库 tasks.agent_id
+   *  后派发只派给该 Agent——其离线时任务排队等待上线、不回落其他 Agent；缺省 = 系统自选 */
+  agent_id?: number | null;
 }
 
 /** assign 帧图片附件元数据（Agent 经 GET /api/agent/artifacts/:id 下载） */
@@ -111,6 +114,13 @@ export function createTaskForUser(
     if (ref) {
       const src = getTaskByPublicId(db, ref);
       if (!src || src.user_id !== userId) return { ok: false, code: 'source_not_found' };
+    }
+  }
+  // 指定 Agent 归属校验（T-135）：不存在/他人/跨项目 → not_found（IDOR 404 语义，不落库不派发）
+  if (input.agent_id !== undefined && input.agent_id !== null) {
+    const agent = getAgentById(db, input.agent_id);
+    if (!agent || agent.user_id !== userId || agent.project_id !== input.project_id) {
+      return { ok: false, code: 'not_found' };
     }
   }
   // 聊天会话转化校验（T-β 伴随频道模型；全部前置通过才建任务，与 image_ids 同批防半途失败）：
@@ -182,6 +192,7 @@ export function createTaskForUser(
       followup_of: null,
       parent_source: null,
       chat_session_id: input.chat_session_id ?? null,
+      agent_id: input.agent_id ?? null,
     });
     // 聊天会话生命周期（T-β）：绑定即「转化」——会话保持 active 成为任务伴随频道（不再关闭；
     // 沟通记录已烘入本任务 assign prompt）；其他任务对本会话的残留引用清除（转化独占绑定，
@@ -380,12 +391,15 @@ export function dispatchNext(db: Database.Database, agentId: number, exclude: Re
     .prepare("SELECT COUNT(*) AS n FROM tasks WHERE agent_id = ? AND status IN ('assigned','running')")
     .get(agentId) as { n: number };
   if (active.n >= agent.max_concurrency) return null;
+  // T-135 指定 Agent 排队语义：创建时指定 agent_id 的任务只派给该 Agent——其离线时任务保持
+  // pending 排队等待上线（不回落其他 Agent）；未指定（NULL）任务任何同项目在线 Agent 可领
   const candidates = db
     .prepare(
       `SELECT * FROM tasks WHERE project_id = ? AND status = 'pending' AND archived_at IS NULL
+       AND (agent_id IS NULL OR agent_id = ?)
        ORDER BY ${PRIORITY_ORDER_SQL}, id ASC LIMIT 20`,
     )
-    .all(agent.project_id) as TaskRow[];
+    .all(agent.project_id, agentId) as TaskRow[];
   const next = candidates.find((t) => !exclude.has(t.public_id));
   if (!next) return null;
   // T-131 workdir 三级链先于 assignTask 解析：皆缺 → 派发被拒（任务保持 pending 不产僵尸 assigned），

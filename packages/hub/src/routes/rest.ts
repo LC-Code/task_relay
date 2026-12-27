@@ -538,7 +538,8 @@ export async function restRoutes(app: FastifyInstance): Promise<void> {
     }
     const res = taskService.createTaskForUser(req.server.db, req.user!.id, { ...parsed.data, chat_svg: chatSvg });
     if (!res.ok) {
-      const notFoundCodes = ['source_not_found', 'project_not_found', 'upload_not_found', 'chat_session_not_found'];
+      // not_found = 指定 Agent 归属校验失败（T-135 IDOR：非本项目/他人/不存在 → 404 不落库）
+      const notFoundCodes = ['not_found', 'source_not_found', 'project_not_found', 'upload_not_found', 'chat_session_not_found'];
       // T-β 转化校验冲突（会话非 active / 被其他任务占用 / 回合进行中）→ 409（400 语义留给形状类）
       const conflictCodes = ['session_not_active', 'chat_session_occupied', 'turn_in_progress'];
       const status = notFoundCodes.includes(res.code) ? 404 : conflictCodes.includes(res.code) ? 409 : 400;
