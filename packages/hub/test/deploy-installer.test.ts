@@ -3,7 +3,8 @@
  * 安装主流程依赖真实 npm/systemd/launchd，不在单测范围（bash -n / 人工冒烟覆盖）。
  */
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -170,5 +171,83 @@ describe('agent-install.mjs --upgrade（幂等升级模式，docs/agent-upgrade.
     expect(parseSha256Line('garbage')).toBe('');
     expect(parseSha256Line('')).toBe('');
     expect(parseSha256Line(undefined)).toBe('');
+  });
+});
+
+/**
+ * manager-install.sh 功能冒烟（T-134 分发链路）：hub 下发 tarball（packages/agent/dist 布局）
+ * 经 --src file:// 喂入 → dist 提取到 manager-dist + manager.json 渲染 + taskrelay-manager shim 落 ~/.local/bin。
+ * 真实 bash 执行（HOME 隔离临时目录；--no-service 不碰 systemd）。
+ */
+describe('manager-install.sh（机器级 Manager 安装链路）', () => {
+  const SH = join(import.meta.dirname, '../../../deploy/manager-install.sh');
+
+  it('--src hub 布局 tarball → dist 提取 + manager.json + CLI shim（--no-service）', () => {
+    const home = mkdtempSync(join(tmpdir(), 'tr-mgr-home-'));
+    const stage = mkdtempSync(join(tmpdir(), 'tr-mgr-stage-'));
+    // tarball 输出必须在被归档目录外（tar 读到自己增长会 "file changed as we read it" 退出 1）
+    const outDir = mkdtempSync(join(tmpdir(), 'tr-mgr-tgz-'));
+    try {
+      mkdirSync(join(stage, 'packages/agent/dist'), { recursive: true });
+      writeFileSync(join(stage, 'packages/agent/dist/manager.js'), '// manager cli\n');
+      writeFileSync(join(stage, 'packages/agent/dist/cli.js'), '// worker cli\n');
+      const tgz = join(outDir, 'agent-src.tgz');
+      execFileSync('tar', ['-czf', tgz, '-C', stage, '.']);
+      const out = execFileSync(
+        'bash',
+        [
+          SH,
+          '--hub', 'ws://h:8082',
+          '--keys', 'lab1=tr_fixture_fixture_fixture_1',
+          '--workdirs', 'lab1=/home/u/proj',
+          '--src', `file://${tgz}`,
+          '--no-service',
+        ],
+        { env: { ...process.env, HOME: home }, encoding: 'utf8' },
+      );
+      expect(out).toContain('Manager installed');
+      const conf = readFileSync(join(home, '.taskrelay/manager.json'), 'utf8');
+      expect(conf).toContain('"label": "lab1"');
+      expect(conf).toContain('tr_fixture_fixture_fixture_1');
+      expect(conf).toContain('"hub_url": "ws://h:8082"');
+      expect(existsSync(join(home, '.taskrelay/manager-dist/manager.js'))).toBe(true);
+      expect(existsSync(join(home, '.taskrelay/manager-dist/cli.js'))).toBe(true);
+      const shim = join(home, '.local/bin/taskrelay-manager');
+      expect(existsSync(shim)).toBe(true);
+      expect(readFileSync(shim, 'utf8')).toContain('manager.js');
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(stage, { recursive: true, force: true });
+      rmSync(outDir, { recursive: true, force: true });
+    }
+  });
+
+  it('tarball 布局不匹配（无 dist）→ 明确报错退出（set -euo pipefail 不静默）', () => {
+    const home = mkdtempSync(join(tmpdir(), 'tr-mgr-home-'));
+    const stage = mkdtempSync(join(tmpdir(), 'tr-mgr-stage-'));
+    const outDir = mkdtempSync(join(tmpdir(), 'tr-mgr-tgz-'));
+    try {
+      writeFileSync(join(stage, 'README'), 'no dist here\n');
+      const tgz = join(outDir, 'agent-src.tgz');
+      execFileSync('tar', ['-czf', tgz, '-C', stage, '.']);
+      expect(() =>
+        execFileSync(
+          'bash',
+          [
+            SH,
+            '--hub', 'ws://h:8082',
+            '--keys', 'lab1=tr_fixture_fixture_fixture_1',
+            '--workdirs', 'lab1=/home/u/proj',
+            '--src', `file://${tgz}`,
+            '--no-service',
+          ],
+          { env: { ...process.env, HOME: home }, encoding: 'utf8', stdio: 'pipe' },
+        ),
+      ).toThrow();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(stage, { recursive: true, force: true });
+      rmSync(outDir, { recursive: true, force: true });
+    }
   });
 });

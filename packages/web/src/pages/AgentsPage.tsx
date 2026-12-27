@@ -92,11 +92,11 @@ function UpgradeBadge({ agent }: { agent: Agent }): ReactElement | null {
   return null;
 }
 
-/** 接入指导 Linux 列安装命令（跨平台 node 安装器；占位符需手填，按 agent 自动组装请用行内「接入」弹窗） */
+/** 接入指导 Linux 列安装命令（跨平台 node 安装器；占位符需手填，按 agent 自动组装请用行内「接入」弹窗）。端口 = all-in-one 缺省 8082 */
 const GUIDE_COMMAND = [
-  'curl -fsSL -H "Authorization: Bearer <Agent Key>" http://<hub-host>:8081/install.mjs -o /tmp/agent-install.mjs',
-  'sudo node /tmp/agent-install.mjs --src http://<hub-host>:8081 \\',
-  '    --hub ws://<hub-host>:8081 --token <Agent Key> --project-id 1 --workdir /home/u/proj',
+  'curl -fsSL -H "Authorization: Bearer <Agent Key>" http://<hub-host>:8082/install.mjs -o /tmp/agent-install.mjs',
+  'sudo node /tmp/agent-install.mjs --src http://<hub-host>:8082 \\',
+  '    --hub ws://<hub-host>:8082 --token <Agent Key> --project-id 1 --workdir /home/u/proj',
 ].join('\n');
 
 /** macOS 列命令：用户级安装，无需 sudo（sudo 会把配置落进 root 家目录） */
@@ -104,9 +104,18 @@ const MAC_GUIDE_COMMAND = GUIDE_COMMAND.replace('sudo node', 'node');
 
 /** Windows 列命令：curl.exe + node（任务计划程序自启；推荐 WSL2 走 Linux 流程） */
 const WIN_GUIDE_COMMAND = [
-  'curl.exe -fsSL -H "Authorization: Bearer <Agent Key>" http://<hub-host>:8081/install.mjs -o %TEMP%\\agent-install.mjs',
-  'node %TEMP%\\agent-install.mjs --src http://<hub-host>:8081 \\',
-  '    --hub ws://<hub-host>:8081 --token <Agent Key> --project-id 1 --workdir C:\\proj',
+  'curl.exe -fsSL -H "Authorization: Bearer <Agent Key>" http://<hub-host>:8082/install.mjs -o %TEMP%\\agent-install.mjs',
+  'node %TEMP%\\agent-install.mjs --src http://<hub-host>:8082 \\',
+  '    --hub ws://<hub-host>:8082 --token <Agent Key> --project-id 1 --workdir C:\\proj',
+].join('\n');
+
+/** 机器级 Manager 安装命令（T-131/T-134；Linux only；tarball 端点需鉴权 → 先带 Bearer 落本地再 file:// 喂安装器） */
+const MANAGER_GUIDE_COMMAND = [
+  'curl -fsSL -H "Authorization: Bearer <Agent Key>" http://<hub-host>:8082/install/manager-install.sh -o /tmp/manager-install.sh',
+  'curl -fsSL -H "Authorization: Bearer <Agent Key>" http://<hub-host>:8082/install/agent-src.tgz -o /tmp/agent-src.tgz',
+  'bash /tmp/manager-install.sh --hub ws://<hub-host>:8082 \\',
+  '    --keys "label1=tr_xxx" --workdirs "label1=/home/u/proj" \\',
+  '    --src file:///tmp/agent-src.tgz',
 ].join('\n');
 
 /**
@@ -141,6 +150,7 @@ export function AgentsPage(): ReactElement {
   const [lastRevealed, setLastRevealed] = useState<{ id: number; token: string } | null>(null);
   const { state: guideCopyState, run: runGuideCopy } = useCopyFeedback();
   const { state: macCopyState, run: runMacCopy } = useCopyFeedback();
+  const { state: managerCopyState, run: runManagerCopy } = useCopyFeedback();
   const [guideOs, setGuideOs] = useState<'linux' | 'mac' | 'windows'>('linux');
   const selectedProject = projects.find((p) => String(p.id) === projectId);
 
@@ -517,7 +527,7 @@ export function AgentsPage(): ReactElement {
                   <p className="copy-fail-hint">自动复制失败（非 HTTPS/localhost 上下文）：请手动选择命令复制。</p>
                 ) : null}
                 仓库 checkout 模式同理：sudo bash deploy/agent-install.sh --hub … --token … --project-id … --workdir …。测试期本机部署可用
-                ws://&lt;host&gt;:8081（仅 loopback 允许）；生产必须 wss + 备案域名。
+                ws://&lt;host&gt;:8082（仅 loopback 允许）；生产必须 wss + 备案域名。
                 sudo 仅用于安装时刻建专用非 root 用户与系统级自启（agent 进程不以 root 运行）；不愿用 sudo 走用户级分支（手动起/自有
                 supervisor），或容器部署（见安全注意事项推荐）。
               </li>
@@ -564,6 +574,40 @@ export function AgentsPage(): ReactElement {
               <code data-testid="agent-guide-prompt-template">{PROMPT_TEMPLATE}</code>
             </pre>
           </div>
+        </details>
+        <details className="guide-advanced" data-testid="guide-manager">
+          <summary>机器级 Manager 安装形态（一机多 Agent · key 组集中治理 · 仅 Linux）</summary>
+          <p className="hint">
+            一机装一次：Manager 集中持有本机 key 组（每机器×项目注册一把独立 Agent
+            Key），按 key 拉起 worker（复用单 Agent daemon，零改动）并统一治理。一机多 Agent / 多项目复用同机时推荐；机制详解见
+            docs/client-connection.md §1.13。
+          </p>
+          <pre>
+            <code>{MANAGER_GUIDE_COMMAND}</code>
+          </pre>
+          <div className="form-actions">
+            <button type="button" data-testid="guide-copy-manager" onClick={() => void runManagerCopy(MANAGER_GUIDE_COMMAND)}>
+              {managerCopyState === 'ok' ? '已复制' : managerCopyState === 'fail' ? '复制失败' : '复制命令'}
+            </button>
+          </div>
+          {managerCopyState === 'fail' ? (
+            <p className="copy-fail-hint">自动复制失败（非 HTTPS/localhost 上下文）：请手动选择命令复制。</p>
+          ) : null}
+          <p className="hint">
+            key 管理 CLI（无需手改配置）：<code>taskrelay-manager</code> 查看状态（key 清单掩码 + worker
+            状态）；<code>--add-key &lt;label&gt; &lt;token&gt;</code> 添加/轮换（label 重复 = 覆盖，写后校验
+            401 回滚，热加载自动拉起 worker）；<code>--remove-key &lt;label&gt;</code> 删除（拒绝删最后一把）。
+          </p>
+          <p className="hint">
+            升级与对账：Hub 下发新版本 tarball（sha256 校验），worker 换包经专用退出码自退 → Manager
+            重启全部 worker（机器级 dist 共享）；Manager 每 60s 按 key 对账中枢，Web「重置」后旧 key
+            401 → 对应 worker 暂停待 <code>--add-key</code> 注入新 key。worktree
+            并行：项目配置合入分支后，worker 锁占用切 worktree 并行执行，合并队列串行 rebase → 测试门 → 推送。
+          </p>
+          <p className="hint">
+            逐 agent 自动组装（含本机 key 注入与对账验证指令）：列表行「接入」→ 弹窗切「机器级
+            Manager」形态 →「复制接入提示词」粘进目标机 Claude Code 会话。
+          </p>
         </details>
         <dl className="param-desc">
           <dt>--hub</dt>

@@ -104,11 +104,24 @@ ssh user@47.94.48.220 'sh ~/taskrelay/run-taskrelay.sh'
 
 ## 5. Agent 接入（服务器 hub）
 
-Web UI 创建 Agent 获取 `tr_` token 后，在目标机执行安装器（hub 下发链路同源）：
+Web UI 创建 Agent 获取 `tr_` token 后，在目标机执行安装器（hub 下发链路同源）。
+**推荐**：Web「Agents」页列表行「接入」→ 复制接入提示词 → 粘进目标机 Claude Code 会话自装
+（弹窗支持单 Agent / 机器级 Manager 双形态，参数自动填充）；手动形态：
 
 ```bash
-node agent-install.mjs --hub ws://47.94.48.220:8082 --token tr_xxx \
-  --project-id N --workdir DIR --src http://47.94.48.220:8082
+# 单 Agent（跨平台；hub 分发安装器，agent token 鉴权）。生产公网入口 = Caddy 443（TLS）；
+# 8082 仅绑容器 loopback，外部目标机不可用（本机 all-in-one 示例才用 http://127.0.0.1:8082）
+curl -fsSL -H "Authorization: Bearer tr_xxx" https://47.94.48.220/install.mjs -o /tmp/agent-install.mjs
+node /tmp/agent-install.mjs --hub wss://47.94.48.220 --token tr_xxx \
+  --project-id N --workdir DIR --src https://47.94.48.220
+
+# 机器级 Manager（一机一装集中管 key 组，Linux only；T-134 起 hub 分发）
+curl -fsSL -H "Authorization: Bearer tr_xxx" https://47.94.48.220/install/manager-install.sh -o /tmp/manager-install.sh
+curl -fsSL -H "Authorization: Bearer tr_xxx" https://47.94.48.220/install/agent-src.tgz -o /tmp/agent-src.tgz
+bash /tmp/manager-install.sh --hub wss://47.94.48.220 \
+  --keys "label1=tr_xxx" --workdirs "label1=/home/u/proj" --src file:///tmp/agent-src.tgz
+# key 生命周期：taskrelay-manager [--add-key <label> <token> | --remove-key <label>]（安装器装 ~/.local/bin shim；
+# 详见 docs/client-connection.md §1.13）
 ```
 
 既有连本地 hub 的 agent 不受影响（各连各的 hub）；迁移到服务器 hub 需在服务器侧重新建 Agent 并重新 onboarding。

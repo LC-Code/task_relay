@@ -23,7 +23,7 @@ Hub 发版高频（2026-12-21 单日 12+ 次），agent 升级链路空白：
 | 机制 | 位置 | 复用点 |
 |------|------|--------|
 | hello 帧 version 字段 + hub 落库 | `protocol.ts` HelloSchema / `gateway.ts` / agents.version | 接入时版本核对（每次连接/重连天然发生，零轮询） |
-| tarball 分发通道 | hub installRoutes：`GET /install.mjs` + `agent-src.tgz`（agent token 鉴权） | 升级包分发，无需新通道 |
+| tarball 分发通道 | hub installRoutes：`GET /install.mjs` + `/install/manager-install.sh` + `agent-src.tgz`（agent token 鉴权） | 升级包分发，无需新通道 |
 | install-config 流程 | `PUT /api/agents/:id/install-config` + `GET /api/agent/install-config` | 手动升级指令生成 |
 | 取消链路 | `task-service.cancelTask`（running→cancelled 为主表合法迁移，cancelled 终止态）+ WS cancel 帧 | 强制升级/看板取消回滚的任务取消，复用既有语义 |
 | 执行前基线快照 | `agent/src/git.ts`（临时索引树，不触碰工作树/真实 index/HEAD）+ `captureChanges(workdir, baselineTree)` | §7 回滚核心模块的地基 |

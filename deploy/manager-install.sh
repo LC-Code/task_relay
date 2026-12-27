@@ -15,6 +15,7 @@
 # 产物：
 #   ~/.taskrelay/manager.json          —— 机器级配置（hub_url + defaults + keys）
 #   ~/.taskrelay/manager-dist/         —— agent 包（worker 同包 dist/cli.js）
+#   ~/.local/bin/taskrelay-manager     —— CLI shim（转发 manager-dist/manager.js；T-132 三命令入口）
 #   systemd user unit taskrelay-manager（--no-service 跳过）
 #
 # key 生命周期（T-132 CLI，无需手改 JSON）：
@@ -68,9 +69,11 @@ elif [[ -n "$SRC" ]]; then
   curl -fsSL "$SRC" -o "$TMP/agent-src.tgz"
   mkdir -p "$DIST_DIR"
   tar -xzf "$TMP/agent-src.tgz" -C "$TMP"
-  # tarball 内为 package/ 前缀（npm pack 形态）→ 剥一层取 dist
+  # dist 布局探测：npm pack 形态（package/dist）→ hub 分发 tarball 形态（packages/agent/dist）→ 裸 dist
   INNER="$TMP/package"
+  [[ -d "$INNER/dist" ]] || INNER="$TMP/packages/agent"
   [[ -d "$INNER/dist" ]] || INNER="$TMP"
+  [[ -d "$INNER/dist" ]] || { echo "ERROR: tarball 内未找到 dist（package/、packages/agent/ 或裸布局均不匹配）" >&2; exit 1; }
   cp -r "$INNER/dist/." "$DIST_DIR/"
   rm -rf "$TMP"
 else
@@ -112,12 +115,26 @@ cat > "$CONF_DIR/manager.json" <<EOF
 EOF
 chmod 600 "$CONF_DIR/manager.json"
 
+NODE_BIN="$(command -v node || true)"
+[[ -n "$NODE_BIN" ]] || { echo "ERROR: node 不在 PATH（Manager/worker 需 node ≥20）" >&2; exit 1; }
+
+# ---- CLI shim：taskrelay-manager 进 ~/.local/bin（bin 别名仅 npm install 形态有；安装形态需 shim 转发机器级 dist） ----
+mkdir -p "$HOME/.local/bin"
+cat > "$HOME/.local/bin/taskrelay-manager" <<EOF
+#!/usr/bin/env bash
+# TaskRelay 机器级 Manager CLI shim（manager-install.sh 渲染）：转发机器级 dist manager.js
+exec "$NODE_BIN" "$DIST_DIR/manager.js" "\$@"
+EOF
+chmod +x "$HOME/.local/bin/taskrelay-manager"
+case ":$PATH:" in
+  *":$HOME/.local/bin:"*) ;;
+  *) echo "hint: ~/.local/bin 不在 PATH——加入 shell profile 后可直接用 taskrelay-manager（或临时 node $DIST_DIR/manager.js）。" ;;
+esac
+
 # ---- systemd user unit（Manager 监督 worker；worker 升级换包自退 75 → Manager 全量重启） ----
 if [[ "$NO_SERVICE" -eq 0 ]]; then
   UNIT_DIR="$HOME/.config/systemd/user"
   mkdir -p "$UNIT_DIR"
-  NODE_BIN="$(command -v node || true)"
-  [[ -n "$NODE_BIN" ]] || { echo "ERROR: node 不在 PATH（Manager/worker 需 node ≥20）" >&2; exit 1; }
   cat > "$UNIT_DIR/taskrelay-manager.service" <<EOF
 # TaskRelay 机器级 Manager systemd 单元（manager-install.sh 渲染）
 [Unit]

@@ -441,7 +441,10 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
   拉取缓存；clone 失败 fail 帧 `repo_unavailable` 浮出。Web 手动兜底：Agents 编辑弹窗「重新 clone」→
   `POST /api/agents/:id/reclone` → hub 下发 **`repo_sync` 帧**（workdir 三级链解析值 + 清单；新下行帧先例
   同 cache_clear，旧 agent unknown-frame 安全忽略）。
-- **机器级 Manager**（agent `manager.ts`，`deploy/manager-install.sh` 安装）：一机装一次，
+- **机器级 Manager**（agent `manager.ts`，`deploy/manager-install.sh` 安装；T-134 起经
+  `GET /install/manager-install.sh` 分发——与 install.mjs 同 agent token 鉴权，allinone 镜像
+  `/opt/installer` 收录，目标机会话可 curl 自装；tarball 端点需鉴权而安装器内 curl 不带鉴权头，
+  故提示词先带 Bearer 预下载 `agent-src.tgz` 再以 `--src file://…` 喂安装器）：一机装一次，
   `~/.taskrelay/manager.json` = {hub_url, defaults, keys:[{label, agent_token, allowed_workdirs?}]}
   ——集中持本机 key 组（每机器×项目注册一把独立 key，同项目两机 = 两条注册 = 两把 key）。
   按 key 生成 worker config（`workers/<label>/config.json`）并 spawn 同包 `dist/cli.js`（worker = 既有

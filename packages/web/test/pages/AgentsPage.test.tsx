@@ -394,10 +394,46 @@ describe('AgentsPage', () => {
     expect(prompt).toContain('systemctl');
   });
 
-  it('主界面指导展示提示词模板（占位符版）', async () => {
+  it('主界面指导展示提示词模板（占位符版，端口对齐 8082）', async () => {
     renderAgents(agentsRoutes());
     const guide = await screen.findByTestId('agent-onboarding');
     expect(within(guide).getByTestId('agent-guide-prompt-template')).toHaveTextContent('<Agent Key>');
+    expect(within(guide).getByTestId('agent-guide-prompt-template')).toHaveTextContent(':8082');
+  });
+
+  it('接入弹窗双形态切换：Manager 形态命令与提示词随形态重组，切回恢复单 Agent', async () => {
+    const user = userEvent.setup();
+    renderAgents(agentsRoutes());
+    await screen.findByTestId('agent-row-10');
+    await user.click(screen.getByTestId('agent-connect-10'));
+    const modal = await screen.findByTestId('agent-connect-modal');
+    // 缺省单 Agent 形态
+    expect(within(modal).getByTestId('agent-connect-command')).toHaveTextContent('install.mjs');
+    expect(within(modal).getByTestId('agent-connect-prompt-text')).toHaveTextContent('install.mjs');
+    // 切 Manager 形态：命令 = manager-install.sh + tarball 预下载 + key 注入；提示词 = Manager 自接入
+    await user.click(within(modal).getByTestId('agent-connect-form-manager'));
+    const cmd = within(modal).getByTestId('agent-connect-command');
+    expect(cmd).toHaveTextContent('/install/manager-install.sh');
+    expect(cmd).toHaveTextContent('/install/agent-src.tgz');
+    expect(cmd).toHaveTextContent('--keys "agent-10=');
+    expect(cmd).not.toHaveTextContent('install.mjs');
+    const prompt = within(modal).getByTestId('agent-connect-prompt-text');
+    expect(prompt).toHaveTextContent('机器级 Manager');
+    expect(prompt).toHaveTextContent('taskrelay-manager --add-key agent-10');
+    // 切回单 Agent：恢复 install.mjs 命令
+    await user.click(within(modal).getByTestId('agent-connect-form-single'));
+    expect(within(modal).getByTestId('agent-connect-command')).toHaveTextContent('--project-id 1');
+    expect(within(modal).getByTestId('agent-connect-prompt-text')).not.toHaveTextContent('manager-install.sh');
+  });
+
+  it('接入指导含机器级 Manager 指导块：安装命令 + taskrelay-manager CLI + 升级对账说明', async () => {
+    renderAgents(agentsRoutes());
+    const guide = await screen.findByTestId('agent-onboarding');
+    const mgr = within(guide).getByTestId('guide-manager');
+    expect(mgr).toHaveTextContent('manager-install.sh');
+    expect(mgr).toHaveTextContent('taskrelay-manager');
+    expect(mgr).toHaveTextContent('--add-key');
+    expect(mgr).toHaveTextContent('对账');
   });
 
   it('编辑弹窗预填并保存（PATCH 后关闭）', async () => {

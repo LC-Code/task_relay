@@ -1,8 +1,10 @@
 # 执行器探索纪律与新会话上下文机制（T-8）
 
-> 状态：①② 已实现并随 Hub 生效；③④ 为可选部署（零代码改动）。起草日期：2026-12-21。
+> 状态：①② 已实现并随 Hub 生效；③④ 为可选部署（零代码改动）。起草日期：2026-12-21；2026-12-27 更新（T-134：assign prompt 结构行对齐现状）。
 > 关联：`docs/architecture.md` §4.2/§5、`packages/hub/src/services/task-service.ts`、
 > `packages/hub/src/services/execution-history.ts`、仓库根 `CLAUDE.md`。
+> Agent 安装/接入/治理现状（机器级 Manager、升级通道、worktree 并行、key 生命周期）见
+> `docs/client-connection.md` §1.13（Manager 治理闭环）与 `docs/agent-upgrade.md`（升级通道）——本文只覆盖探索纪律与新会话上下文。
 
 ## 1. 背景与根因
 
@@ -32,7 +34,10 @@ TaskRelay 的任务由目标机 Agent 用 Claude Code 无头执行。**每个新
   2. 定向搜索（Glob/Grep）定位任务相关文件，严禁通读全项目目录；
   3. 只读任务直接相关文件及其调用链；用 `git log --oneline -20` / `git show` 了解近期变更；
   4. 定位不到入口就停手，用 `TASK_RELAY_ASK`（可附 `TASK_RELAY_OPTION`）向发起方提问，不靠通读全库猜测。
-- prompt 最终顺序：`[源任务摘要(接续时)] → [项目近期执行记录(有历史时)] → 【本次要做】正文 → [探索纪律] → [可视化验收]`。
+- prompt 最终顺序（2026-12-27 对齐 `buildAssignPrompt` 现状）：
+  `[任务标题行] → [上下文块：需求沟通记录 / 源任务摘要+最近线程消息(接续时) / 项目近期执行记录(有历史时)] →
+  【本次要做】正文 → [验收样例块(配置了效果图时)] → [聊天进度纪律块(仅绑定会话的任务)] →
+  探索纪律 DISCIPLINE_BLOCK → 可视化验收 VISUAL_ACCEPTANCE_BLOCK → 总结纪律 SUMMARY_DISCIPLINE_BLOCK → 语言纪律 LANGUAGE_DISCIPLINE_BLOCK`。
 
 ### ② Hub 级执行记录（已生效）
 

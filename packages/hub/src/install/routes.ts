@@ -28,6 +28,9 @@ export async function installRoutes(app: FastifyInstance): Promise<void> {
   };
 
   app.get('/install.mjs', { preHandler: preAgent }, serve('agent-install.mjs', 'text/javascript'));
+  // 机器级 Manager 安装器分发（T-131/T-134；Linux systemd user unit 形态）：
+  // 目标机会话凭 Agent Key curl 自装，与 install.mjs 同鉴权语义
+  app.get('/install/manager-install.sh', { preHandler: preAgent }, serve('manager-install.sh', 'text/x-shellscript'));
   app.get('/install/agent-src.tgz', { preHandler: preAgent }, serve('agent-src.tgz', 'application/gzip'));
   // 校验和分发（docs/agent-upgrade.md §10）：安装器 --upgrade 下载 tarball 后 sha256 校验
   app.get('/install/agent-src.sha256', { preHandler: preAgent }, serve('agent-src.tgz.sha256', 'text/plain'));

@@ -75,6 +75,8 @@ COPY --from=builder /tmp/agent-trim/packages/agent/package.json /tmp/stage/packa
 COPY --from=builder /tmp/agent-trim/packages/shared/package.json /tmp/stage/packages/shared/
 COPY deploy/systemd /tmp/stage/deploy/systemd/
 COPY deploy/agent-install.mjs /opt/installer/agent-install.mjs
+# 机器级 Manager 安装器（T-134：GET /install/manager-install.sh 分发，agent token 鉴权）
+COPY deploy/manager-install.sh /opt/installer/manager-install.sh
 COPY --from=builder /app/packages/agent/dist /tmp/stage/packages/agent/dist/
 COPY --from=builder /app/packages/shared/dist /tmp/stage/packages/shared/dist/
 # VERSION 文件（= agent 包版本 [+BUILD_SHA]）：tarball 内置（目标机可读）+ /opt/installer/VERSION（hub 升级基线，
