@@ -52,27 +52,47 @@ describe('BoardPage 泳道映射', () => {
     expect(laneDone).toHaveTextContent('暂无任务');
   });
 
-  it('项目分组头与便签项目/Agent 行带首字母圆点头像（T-95/T-108）', async () => {
+  it('分组 wrapper 保留 DOM 契约且视觉零样式：无分组头、卡面无项目行、Agent 名在元信息行（T-141）', async () => {
     renderBoard(boardRoutes([task({ public_id: 'T-2', status: 'assigned', project_id: 1, agent_id: 10 })]));
     await waitFor(() => expect(screen.getByTestId('task-T-2')).toBeInTheDocument());
-    const groupLabel = screen.getByTestId('board-group-p1').querySelector('.group-label') as HTMLElement;
-    const groupAvatar = groupLabel.querySelector('.entity-avatar') as HTMLElement;
-    expect(groupAvatar).toHaveTextContent('P'); // proj-a → P
-    expect(groupAvatar).toHaveStyle({ background: 'rgb(34, 197, 94)' });
+    // T-141 去分类背景板：分组 wrapper 仅作逻辑归属（display:contents），无分组头节点
+    expect(screen.getByTestId('board-group-p1').querySelector('.group-label')).toBeNull();
     const card = screen.getByTestId('task-T-2');
-    expect(within(card).getByTestId('card-agent-avatar')).toHaveTextContent('A'); // agent-one → A
-    // T-108：便签项目行同款头像，颜色取自项目 color 字段（与分组头一致，不再哈希派生）
-    const cardProjectAvatar = within(card).getByTestId('card-project-avatar');
-    expect(cardProjectAvatar).toHaveTextContent('P');
-    expect(cardProjectAvatar).toHaveStyle({ background: 'rgb(34, 197, 94)' });
-    expect(cardProjectAvatar).toHaveClass('task-line-avatar'); // 与 Agent 行同款布局类
+    // 卡片瘦身：项目行/项目头像移除，Agent 名收入元信息单行
+    expect(within(card).queryByTestId('card-project')).toBeNull();
+    expect(within(card).queryByTestId('card-project-avatar')).toBeNull();
+    expect(within(card).getByTestId('card-agent')).toHaveTextContent('agent-one');
   });
 
-  it('便签项目行头像：未归类（悬空项目引用）不渲染头像（T-108）', async () => {
+  it('未归类（悬空项目引用）任务落 orphan 分组 wrapper，卡面无项目行（T-141）', async () => {
     renderBoard(boardRoutes([task({ public_id: 'T-3', status: 'pending', project_id: 99 })]));
     const card = await screen.findByTestId('task-T-3');
-    expect(within(card).getByTestId('card-project')).toHaveTextContent('未归类');
-    expect(within(card).queryByTestId('card-project-avatar')).toBeNull();
+    expect(screen.getByTestId('board-group-orphan')).toContainElement(card);
+    expect(within(card).queryByTestId('card-project')).toBeNull();
+  });
+
+  it('长泳道折叠：超 10 条默认仅展示最近 10 条，展开入口查看全部并可收起（T-141）', async () => {
+    const user = userEvent.setup();
+    const tasks = Array.from({ length: 12 }, (_, i) =>
+      task({ id: 200 + i, public_id: `T-${300 + i}`, status: 'done', project_id: 1 }),
+    );
+    renderBoard(boardRoutes(tasks));
+    await waitFor(() => expect(screen.getByTestId('task-T-311')).toBeInTheDocument());
+    const lane = screen.getByTestId('lane-delivered');
+    // 默认折叠：id 降序最近 10 条（T-311…T-302），最老两条收起；副行提示折叠口径
+    expect(within(lane).queryByTestId('task-T-300')).toBeNull();
+    expect(within(lane).queryByTestId('task-T-301')).toBeNull();
+    expect(within(lane).getByText('默认显示 10 条')).toBeInTheDocument();
+    const more = within(lane).getByTestId('board-more-delivered');
+    expect(more).toHaveTextContent('+2 展开');
+    await user.click(more);
+    // 展开后全量 12 条 + 收起入口
+    expect(within(lane).getAllByTestId(/^task-T-/)).toHaveLength(12);
+    expect(within(lane).getByTestId('task-T-300')).toBeInTheDocument();
+    const less = within(lane).getByTestId('board-less-delivered');
+    expect(less).toHaveTextContent('收起');
+    await user.click(less);
+    expect(within(lane).queryByTestId('task-T-300')).toBeNull();
   });
 
   it('状态 → 泳道：pending=待认领；assigned/running=执行中；waiting_confirm=待确认；done=交付；failed/cancelled/interrupted=终止', async () => {
@@ -104,7 +124,7 @@ describe('BoardPage 泳道映射', () => {
     expect(screen.getAllByText('待认领').length).toBe(1);
   });
 
-  it('分类背景板：项目分组携带项目色 --group-color，未归类分组携带兜底灰', async () => {
+  it('分组 wrapper 不再注入项目色变量（T-141 去分类背景板视觉）', async () => {
     renderBoard(
       boardRoutes([
         task({ public_id: 'T-1', status: 'pending', project_id: 1 }),
@@ -112,12 +132,12 @@ describe('BoardPage 泳道映射', () => {
       ]),
     );
     await waitFor(() => expect(screen.getByTestId('task-T-2')).toBeInTheDocument());
-    // 分类板以项目色变量驱动底色/顶边强调色（CSS 侧 color-mix 混色）
-    expect(screen.getByTestId('board-group-p1').style.getPropertyValue('--group-color')).toBe('#22c55e');
-    expect(screen.getByTestId('board-group-orphan').style.getPropertyValue('--group-color')).toBe('#64748b');
+    // 分类背景板视觉移除：wrapper 仅逻辑归属，不再携带 --group-color 配色变量
+    expect(screen.getByTestId('board-group-p1').style.getPropertyValue('--group-color')).toBe('');
+    expect(screen.getByTestId('board-group-orphan').style.getPropertyValue('--group-color')).toBe('');
   });
 
-  it('卡片字段：public_id/title/项目行/Agent 行/时间口径/自动提交标记；优先级不上卡面（颜色区分）', async () => {
+  it('卡片字段：public_id/title/元信息单行（Agent·时间）/自动提交标记；优先级不上卡面（左缘色条承载）', async () => {
     const tasks = [
       task({
         public_id: 'T-9',
@@ -135,8 +155,7 @@ describe('BoardPage 泳道映射', () => {
     const card = await screen.findByTestId('task-T-9');
     expect(card).toHaveTextContent('T-9');
     expect(card).toHaveTextContent('带标记任务');
-    // T-46：项目/Agent 各占一行（项目名解析自项目列表；悬空 Agent 回退「未指派」语义见下例）
-    expect(within(card).getByTestId('card-project')).toHaveTextContent('proj-a');
+    // T-141 瘦身：项目行移除，Agent 名在元信息单行（悬空 Agent 回退「未指派」语义见下例）
     expect(within(card).getByTestId('card-agent')).toHaveTextContent('agent-one');
     // 优先级徽章不再上卡面（note-p-urgent 纸色仍承载优先级语义）
     expect(card.querySelector('.priority')).toBeNull();
@@ -157,7 +176,6 @@ describe('BoardPage 泳道映射', () => {
     expect(pendingTime).toHaveTextContent('未认领');
     expect(pendingTime).toHaveAttribute('data-tip', '创建至今未被认领的时长');
     expect(pendingTime.querySelector('.ic-clock')).toBeInTheDocument();
-    expect(within(card).getByTestId('card-project')).toHaveTextContent('proj-b');
     expect(within(card).getByTestId('card-agent')).toHaveTextContent('未指派');
   });
 

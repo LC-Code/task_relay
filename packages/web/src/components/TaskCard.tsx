@@ -1,16 +1,11 @@
-import { Fragment, type CSSProperties, type ReactElement } from 'react';
+import { Fragment, type ReactElement } from 'react';
 import { Icon } from './Icon';
-import { EntityAvatar } from './EntityAvatar';
 import { canCancel, isTerminal } from '@taskrelay/shared';
 import { taskTimeInfo } from '../format';
 import type { Task } from '../api/types';
 
 export interface TaskCardProps {
   task: Task;
-  /** 所属项目名（BoardPage 从项目列表派生注入）：null → 「未归类」 */
-  projectName?: string | null;
-  /** 所属项目色（项目 color 字段，与看板分组头同源）：未归类（projectName=null）不渲染头像 */
-  projectColor?: string | null;
   agentName?: string | null;
   now?: number;
   /** 接续链·根→当前（含当前）的 public 编号序列（BoardPage 从在板列表派生注入）；悬空引用时仅含当前 */
@@ -26,28 +21,19 @@ export interface TaskCardProps {
   onRequeue?: (task: Task) => void;
 }
 
-/** 便利贴确定旋转角（id 哈希 → 微小倾角，墙贴质感） */
-const ROTATIONS = [-2.5, -1.5, -0.5, 0.5, 1.5, 2.5];
-function rotOf(id: string): number {
-  let h = 0;
-  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
-  return ROTATIONS[h % ROTATIONS.length] ?? 0;
-}
-
 /**
- * 看板便利贴：每任务一张贴于阶段泳道（颜色=优先级，微倾角，悬停扶正；优先级不再上卡面）。
- * 结构：整卡链接层（导航详情）= 编号头 + 标题 + 项目行 + Agent 行 + 接续链行 + 标记/时间行；
- * 底部动作行（编辑=待认领 / 归档=终止态未归档 / 重新排队=cancelled 未归档）与 Hub 端点守卫一致，
- * 默认隐藏、悬停便签浮现。
+ * 看板任务标签（T-141 玻璃辉光改版）：暗色玻璃底 + 渐变玻璃层 + 左缘优先级色条的圆角标签。
+ * 卡片瘦身：无项目行（与分类归属信息冗余已移除）、元信息压缩单行（Agent · 时间 · 自动提交标记）、
+ * 标题至多两行截断；优先级语义由左缘色条承载（note-p-* 类驱动 --prio 变量）。
+ * 结构：整卡链接层（导航详情）= 编号头 + 标题 + 接续链行（条件）+ 元信息单行；
+ * 底部动作行（编辑/取消/重新排队/归档）与 Hub 端点守卫一致，默认隐藏、悬停标签浮现。
  * 接续链（T-46）：「接续链 T-根 → … → T-本 → T-下级」单行描述上下级谱系（当前加粗下划线，
  * 分支下级以「、」并列）；无任何谱系时不渲染该行。
  * 时间口径（T-46）：待认领=未认领时长、终态=创建→完成耗时、进行中=已进行时长；
- * 显示于便签左下角（钟表图标 + 时间，悬浮 CSS 气泡提示口径含义，T-46 补充）。
+ * 显示于元信息行（钟表图标 + 时间，悬浮 CSS 气泡提示口径含义）。
  */
 export function TaskCard({
   task,
-  projectName,
-  projectColor,
   agentName,
   now,
   chainPath,
@@ -68,28 +54,12 @@ export function TaskCard({
   const showChain = chainNodes.length > 1 || kids.length > 0 || chained;
   const chainText = `${chainNodes.join(' → ')}${kids.length > 0 ? ` → ${kids.map((k) => k.public_id).join('、')}` : ''}`;
   return (
-    <div
-      className={`task-note note-p-${task.priority}`}
-      style={{ '--rot': `${rotOf(task.public_id)}deg` } as CSSProperties}
-      data-testid={`task-${task.public_id}`}
-    >
+    <div className={`task-note note-p-${task.priority}`} data-testid={`task-${task.public_id}`}>
       <a className="task-note-body" href={`#/task/${task.public_id}`}>
         <div className="task-card-head">
           <span className="task-pid">{task.public_id}</span>
         </div>
         <div className="task-title">{task.title}</div>
-        <div className="task-line" data-testid="card-project" title={`所属项目：${projectName ?? '未归类'}`}>
-          <span className="task-line-key">项目</span>
-          {projectName ? (
-            <EntityAvatar name={projectName} color={projectColor} testId="card-project-avatar" className="task-line-avatar" />
-          ) : null}
-          <span className="task-line-val">{projectName ?? '未归类'}</span>
-        </div>
-        <div className="task-line" data-testid="card-agent" title={`所属 Agent：${agentName ?? '未指派'}`}>
-          <span className="task-line-key">Agent</span>
-          {agentName ? <EntityAvatar name={agentName} testId="card-agent-avatar" className="task-line-avatar" /> : null}
-          <span className="task-line-val">{agentName ?? '未指派'}</span>
-        </div>
         {showChain ? (
           <div className="task-chainline" data-testid="followup-chain" title={`接续链：${chainText}（当前 ${task.public_id}）`}>
             接续链{' '}
@@ -108,6 +78,12 @@ export function TaskCard({
           </div>
         ) : null}
         <div className="task-meta">
+          <span className="task-meta-agent" data-testid="card-agent" title={`所属 Agent：${agentName ?? '未指派'}`}>
+            {agentName ?? '未指派'}
+          </span>
+          <span className="task-meta-sep" aria-hidden="true">
+            ·
+          </span>
           <span className="task-time" data-testid="card-time" data-tip={time.title}>
             <Icon name="clock" size={11} />
             {time.label ? `${time.label} ${time.value}` : time.value}
@@ -139,12 +115,7 @@ export function TaskCard({
             </button>
           ) : null}
           {canRequeueAction ? (
-            <button
-              type="button"
-              data-testid={`requeue-${task.public_id}`}
-              title="重新排队（回待认领泳道重新派发）"
-              onClick={() => onRequeue?.(task)}
-            >
+            <button type="button" data-testid={`requeue-${task.public_id}`} title="重新排队（回待认领泳道重新派发）" onClick={() => onRequeue?.(task)}>
               <Icon name="rotate-ccw" size={12} />
               重新排队
             </button>

@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react';
 import { Icon } from '../components/Icon';
-import { EntityAvatar } from '../components/EntityAvatar';
 import { laneOf } from '@taskrelay/shared';
 import { ApiError } from '../api/client';
+import { BoardLaneRow } from '../components/BoardLaneRow';
 import { cacheKeys } from '../cache/keys';
-import { LANE_DESC, LANE_LABELS, LANE_ORDER } from '../constants';
+import { LANE_ORDER } from '../constants';
 import { navigate } from '../router';
 import { useAuth } from '../state/auth';
 import { useCachedState } from '../hooks/useCachedState';
@@ -13,7 +13,6 @@ import { CancelTaskDialog } from '../components/CancelTaskDialog';
 import { EditTaskDialog } from '../components/EditTaskDialog';
 import { NewTaskDialog } from '../components/NewTaskDialog';
 import { Skeleton } from '../components/Skeleton';
-import { TaskCard } from '../components/TaskCard';
 import { MobileBoardList } from '../components/mobile/MobileBoardList';
 import { useWsStore } from '../ws/context';
 import type { Agent, Project, Task, UserPushFrame } from '../api/types';
@@ -26,7 +25,8 @@ export interface BoardPageProps {
 }
 
 /**
- * 看板：项目列 × 状态泳道（shared KANBAN_LANES 单一事实源）。
+ * 看板：状态行列表（shared KANBAN_LANES 单一事实源；T-141 布局重构=左状态卡 + 右悬浮标签行，
+ * 行渲染细节见 BoardLaneRow）。
  * WS 实时：task.created 入板、task.status 换道、重连后 REST 全量校准。
  * 项目过滤为客户端投影：WS 增量仍入全量列表，显示层按 selectedProjectId 收敛。
  */
@@ -109,18 +109,6 @@ export function BoardPage({ selectedProjectId = null, onSelectProject }: BoardPa
   const dialogProjects = useMemo(
     () => (projects === null ? null : selectedProjectId === null ? projects : projects.filter((p) => p.id === selectedProjectId)),
     [projects, selectedProjectId],
-  );
-
-  /** 所属项目名解析（便签项目行用）：项目列表缺失或悬空引用 → null（卡面回退「未归类」） */
-  const projectName = useCallback(
-    (projectId: number): string | null => (projects ?? []).find((p) => p.id === projectId)?.name ?? null,
-    [projects],
-  );
-
-  /** 所属项目色解析（便签项目行头像用，与分组头同源）：悬空引用 → null（卡面不渲染头像） */
-  const projectColor = useCallback(
-    (projectId: number): string | null => (projects ?? []).find((p) => p.id === projectId)?.color ?? null,
-    [projects],
   );
 
   /**
@@ -258,9 +246,10 @@ export function BoardPage({ selectedProjectId = null, onSelectProject }: BoardPa
             T-123 收进标题栏横条固定不随内容滚走 */}
         {isMobile ? null : (
           <p className="page-desc" data-testid="board-page-desc">
-            看板按任务生命周期组织：每条横带是一个状态泳道（自上而下：待认领 → 执行中 → 待确认 → 交付 → 终止），
-            便签按项目分类板分组（顶边色条=项目色）、颜色代表优先级；便签上标有所属项目/Agent 与接续链谱系，
-            时间口径：待认领=未认领时长、终态=创建→完成耗时。悬停便签浮现编辑/归档按钮，点击便签查看任务详情。
+            看板按任务生命周期组织：每行是一个状态——左侧状态泳道卡片（状态名 + 计数 + 辅助信息），
+            右方为对应任务标签悬浮排布（最近优先）；暗色玻璃标签左缘色条代表优先级，接续链谱系标于卡面，
+            时间口径：待认领=未认领时长、终态=创建→完成耗时。泳道超过 10 条默认折叠、可展开查看全部；
+            悬停标签浮现编辑/归档等动作，点击标签查看任务详情。
           </p>
         )}
       </header>
@@ -284,58 +273,21 @@ export function BoardPage({ selectedProjectId = null, onSelectProject }: BoardPa
         <MobileBoardList tasks={visibleTasks} />
       ) : (
         <div className="board-wall">
-          {LANE_ORDER.map((lane) => {
-            const laneTasks = visibleTasks.filter((t) => laneOf(t.status) === lane);
-            const groups: Array<{ key: string; label: string; color: string; ts: typeof laneTasks }> = [];
-            for (const p of projects) {
-              const ts = laneTasks.filter((t) => t.project_id === p.id);
-              if (ts.length > 0) groups.push({ key: `p${p.id}`, label: p.name, color: p.color, ts });
-            }
-            const orphans = laneTasks.filter((t) => !projects.some((p) => p.id === t.project_id));
-            if (orphans.length > 0) groups.push({ key: 'orphan', label: '未归类', color: '#64748b', ts: orphans });
-            return (
-              <section key={lane} className="board-lane-col" data-testid={`lane-${lane}`}>
-                <h3>
-                  {LANE_LABELS[lane]}
-                  <span className="lane-count" data-testid={`lane-count-${lane}`}>
-                    {laneTasks.length}
-                  </span>
-                </h3>
-                {/* 泳道说明（T-40）：该泳道语义 + 用户在此能做什么 */}
-                <p className="field-hint lane-desc">{LANE_DESC[lane]}</p>
-                {laneTasks.length === 0 ? <p className="hint lane-empty">暂无任务</p> : null}
-                {groups.map((g) => (
-                  <div
-                    key={g.key}
-                    className="board-project-group"
-                    data-testid={`board-group-${g.key}`}
-                    /* 分类背景板配色源：项目色注入 CSS 变量（顶边强调条 + color-mix 底色），便签贴于板内 */
-                    style={{ '--group-color': g.color } as CSSProperties}
-                  >
-                    <span className="group-label">
-                      <EntityAvatar name={g.label} color={g.color} className="group-label-avatar" />
-                      {g.label}
-                    </span>
-                    {g.ts.map((t) => (
-                      <TaskCard
-                        key={t.public_id}
-                        task={t}
-                        projectName={projectName(t.project_id)}
-                        projectColor={projectColor(t.project_id)}
-                        agentName={agentName(t.agent_id)}
-                        chainPath={chainPathOf(t)}
-                        childTasks={chainIndex.childrenByParentId.get(t.id)}
-                        onEdit={setEditing}
-                        onArchive={(task) => void handleArchive(task)}
-                        onCancel={(task) => setCancelTarget(task)}
-                        onRequeue={(task) => void handleRequeue(task)}
-                      />
-                    ))}
-                  </div>
-                ))}
-              </section>
-            );
-          })}
+          {LANE_ORDER.map((lane) => (
+            <BoardLaneRow
+              key={lane}
+              lane={lane}
+              laneTasks={visibleTasks.filter((t) => laneOf(t.status) === lane)}
+              projects={projects}
+              agentNameOf={agentName}
+              chainPathOf={chainPathOf}
+              childrenByParent={chainIndex.childrenByParentId}
+              onEdit={setEditing}
+              onArchive={(task) => void handleArchive(task)}
+              onCancel={(task) => setCancelTarget(task)}
+              onRequeue={(task) => void handleRequeue(task)}
+            />
+          ))}
         </div>
       )}
       {dialogOpen && dialogProjects ? (

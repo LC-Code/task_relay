@@ -724,9 +724,6 @@ input[type='radio'] {
   gap: 6px;
   min-width: 0;
 }
-.task-line-avatar {
-  align-self: center;
-}
 
 /* —— 侧栏项目过滤区父子树（T-95 方案 B）—— */
 /* 组父节点 = 下箭头（折叠/展开）+ 文字（可点=筛选入口），无头像；叶子 = 头像+名字带引导线挂靠 */
@@ -1222,63 +1219,72 @@ button.tree-group-label:hover {
   margin: 0;
 }
 
-/* 便利贴墙：阶段竖向编列（全幅横带自上而下堆叠），带内便利贴全宽 2D 横铺 */
+/* ============ T-141 看板改版：状态行布局（左状态卡 + 右悬浮标签行）+ 暗色玻璃辉光 ============ */
+/* 页面级背景纹理：细点阵 + 左上/右下两枚径向辉光（定稿线框源值）；
+   作用于看板页滚动容器（背景不随内容滚动，辉光钉在可视区四角），
+   状态行无行级背景板、直接悬浮于纹理之上 */
+.board-page > .page-body {
+  background-color: var(--bg-deep);
+  background-image:
+    radial-gradient(circle, rgba(255, 255, 255, 0.04) 1px, transparent 1.4px),
+    radial-gradient(70% 70% at 15% 5%, rgba(56, 189, 248, 0.1), transparent 72%),
+    radial-gradient(70% 70% at 90% 95%, rgba(167, 139, 250, 0.1), transparent 72%);
+  background-size:
+    26px 26px,
+    auto,
+    auto;
+}
+
+/* 状态行堆叠：每状态一行，行纵向堆叠 */
 .board-wall {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  min-height: calc(100vh - 150px);
+  gap: 14px;
 }
 
-.board-lane-col {
-  width: 100%;
-  min-width: 0;
-  flex: 0 0 auto;
+/* 状态行：左状态卡 + 右标签行，无行级背景板（T-141 去全包式泳道） */
+.board-lane-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+/* 状态泳道卡片：状态名 + 计数徽章 + 副行辅助信息 + 泳道说明 */
+.board-lane-card {
+  flex: 0 0 150px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 10px;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
+  gap: 3px;
+  padding: 12px;
+  background: #132036;
+  border: 1px solid #2b3b55;
+  border-radius: 12px;
 }
-.board-lane-col h3 {
+.board-lane-card h3 {
   display: flex;
   align-items: center;
   gap: 6px;
-}
-/* 分类背景板：泳道内的项目色柔色面板——顶边=项目色强调条、底色=项目色低占比混入面板色，
-   标题行（色点+名称+分隔线）与便签构成「板 → 贴」两层结构，便签在视觉上归属其分类 */
-.board-project-group {
-  display: grid;
-  /* 便签加宽（T-46）：项目/Agent 名单行不折行，minmax 下限放宽到 210px */
-  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
-  gap: 10px 8px;
-  align-items: start;
-  padding: 8px 10px 12px;
-  border: 1px solid var(--border);
-  border-top: 3px solid var(--group-color, var(--border));
-  border-radius: var(--radius);
-  background: var(--panel-2); /* color-mix 不支持的浏览器回退：保持面板实色 */
-  background: color-mix(in srgb, var(--group-color, #64748b) 7%, var(--panel-2));
-}
-.group-label {
-  grid-column: 1 / -1;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text);
   margin: 0;
-  padding-bottom: 7px;
-  border-bottom: 1px solid var(--border);
+  font-size: 14px;
+  color: var(--text);
 }
-/* 分类板内便利贴 2D 平铺（软木墙式），非单列直排；行距 10px > 胶带 protrude 7px，胶带不压标题分隔线 */
-.board-project-group .task-note {
-  margin-top: 0;
+/* 副行辅助信息：折叠提示 / 最老任务时间口径 */
+.lane-sub {
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted);
 }
-
+/* 泳道说明（T-40 纪律）：状态卡内两行截断小字 */
+.board-lane-card .lane-desc {
+  margin: 2px 0 0;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--muted-deep);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 
 .lane-count {
   font-size: 11px;
@@ -1293,96 +1299,133 @@ button.tree-group-label:hover {
   font-size: 12px;
 }
 
-/* 便利贴墙：任务=贴于分类板的贴纸（颜色=优先级，微倾角，悬停扶正上浮）；
-   投影柔化贴合暗色主题（重黑晕在深色面板上显脏旧） */
+/* 右方标签行：flex wrap 悬浮排布；项目分组 wrapper 为视觉零样式逻辑容器
+   （display:contents 让标签直接参与行内 flex 流，保留 board-group-* DOM 契约） */
+.board-lane-tags {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.board-project-group {
+  display: contents;
+}
+
+/* 长泳道折叠展开入口 / 收起入口：虚线卡，高度与标签行对齐 */
+.board-more-card {
+  align-self: stretch;
+  padding: 8px 12px;
+  font-size: 11px;
+  color: var(--muted);
+  background: #13203680;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .board-more-card:hover {
+    border-color: var(--accent);
+    color: var(--text);
+  }
+}
+
+/* 任务标签（T-141 风格 B · 暗色玻璃辉光）：暗色玻璃底 + 渐变玻璃层叠加 + 左缘优先级色条，圆角卡片；
+   悬停上浮 + 辉光增强（去便利贴倾角/胶带质感） */
 .task-note {
   position: relative;
-  /* 纵向 flex：正文层撑满整卡（grid 拉伸同行等高），时间行 margin-top:auto 钉住左下角 */
+  flex: 0 0 168px;
+  /* 纵向 flex：正文层撑满整卡（同行 stretch 等高），元信息行 margin-top:auto 钉住左下角 */
   display: flex;
   flex-direction: column;
-  margin-top: 12px;
-  padding: 12px 10px 9px;
-  border-radius: 2px;
-  box-shadow: 0 3px 8px #0000004d;
-  transform: rotate(var(--rot, 0deg));
+  padding: 10px 12px 10px 16px;
+  border-radius: 10px;
+  background:
+    linear-gradient(135deg, rgba(56, 189, 248, 0.16), rgba(167, 139, 250, 0.16)),
+    #16233b;
+  border: 1px solid #2b3b55;
+  color: var(--text);
+  box-shadow: 0 4px 14px #00000045;
   transition:
     transform 0.12s ease,
     box-shadow 0.12s ease;
-  color: #1e293b;
 }
 @media (hover: hover) {
   .task-note:hover {
-    transform: rotate(0deg) translateY(-2px);
-    box-shadow: 0 8px 18px #00000066;
+    transform: translateY(-2px);
+    box-shadow:
+      0 8px 22px #00000066,
+      0 0 16px rgba(56, 189, 248, 0.14);
   }
 }
+/* 左缘优先级色条（优先级语义由便签纸色迁移至色条；--prio 由 note-p-* 类驱动） */
 .task-note::before {
   content: '';
   position: absolute;
-  top: -7px;
-  left: 50%;
-  width: 54px;
-  height: 15px;
-  transform: translateX(-50%) rotate(-1.5deg);
-  background: #ffffff66;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 4px;
   border-radius: 2px;
-  box-shadow: 0 1px 3px #0003;
+  background: var(--prio, var(--accent));
 }
 .task-note .task-pid {
-  color: #334155;
-  opacity: 0.75;
+  font-size: 11px;
+  color: var(--text-dim);
 }
 .task-note .task-title {
-  color: #0f172a;
+  margin: 4px 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.task-note .task-meta {
-  color: #334155;
-  /* 钉住便签左下角（T-46 补充）：正文与时间行之间自动留白，不再紧贴正文 */
-  margin-top: auto;
-  padding-top: 8px;
-}
-.task-note .mark {
-  background: #0f172a1a;
-  color: #0f172a;
-}
-/* 便签链接层：整卡可点进详情（按钮动作行是其兄弟节点，避免嵌套交互元素）；
-   flex:1 撑满便签高度 → 内部时间行可钉底（T-46 补充：时间不再紧贴正文） */
+/* 标签链接层：整卡可点进详情（按钮动作行是其兄弟节点，避免嵌套交互元素）；
+   flex:1 撑满标签高度 → 内部元信息行可钉底 */
 .task-note-body {
   display: flex;
   flex-direction: column;
   flex: 1;
+  min-width: 0;
   color: inherit;
   text-decoration: none;
 }
-/* 便签归属行（T-46）：项目 / Agent 各占一行——键淡色、值单行省略防撑破便签 */
-.task-note .task-line {
+/* 元信息单行（T-141 卡片瘦身）：Agent · 时间 · 自动提交标记——替代旧项目行/Agent 行多行结构；
+   钉住标签左下角（正文与元信息之间自动留白） */
+.task-note .task-meta {
+  margin-top: auto;
+  padding-top: 6px;
   display: flex;
   gap: 6px;
-  align-items: baseline;
+  align-items: center;
   min-width: 0;
-  margin-top: 3px;
   font-size: 11px;
-  color: #334155;
+  color: var(--muted);
+  white-space: nowrap;
 }
-.task-line-key {
-  flex: 0 0 auto;
-  opacity: 0.65;
-}
-.task-line-val {
-  min-width: 0;
+.task-meta-agent {
+  max-width: 84px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.task-meta-sep {
+  flex: none;
+  opacity: 0.5;
+}
+.task-note .mark {
+  flex: none;
+  background: rgba(56, 189, 248, 0.12);
+  color: var(--accent);
+}
 /* 接续链行（T-46）：「接续链 T-根 → … → T-本 → T-下级」单行省略；当前节点加粗下划线 */
 .task-note .task-chainline {
   margin-top: 4px;
-  font-size: 11px;
-  color: #334155;
+  font-size: 10px;
+  color: var(--muted-deep);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1392,7 +1435,7 @@ button.tree-group-label:hover {
   text-decoration: underline;
 }
 .chainline-kids {
-  color: #14532d;
+  color: rgba(74, 222, 128, 0.75);
 }
 /* 时间口径标签（T-46）：左下角「钟表图标 + 时间」（未认领 / 耗时 / 已进行）；
    悬浮 CSS 气泡提示口径含义（data-tip → ::after，原生 title 无法进验收截图） */
@@ -1401,7 +1444,8 @@ button.tree-group-label:hover {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: #334155;
+  flex: none;
+  color: var(--muted);
   cursor: help;
 }
 .task-note .task-time::after {
@@ -1425,10 +1469,10 @@ button.tree-group-label:hover {
 .task-note .task-time:hover::after {
   opacity: 1;
 }
-/* 便签动作行（编辑+取消=待认领可取消 / 取消=可取消态 / 归档=终止态未归档）：
-   浮于便签右上角（编号头右侧空白区，绝对定位不占位——底部左侧独占给时间行，
-   避免悬停按钮压住自动提交标记/时间，T-46 补充）；半透明贴纸质感；
-   默认隐藏，悬停/键盘聚焦便签时浮现；触屏无悬停则常显 */
+/* 标签动作行（编辑+取消=待认领可取消 / 取消=可取消态 / 归档=终止态未归档）：
+   浮于标签右上角（编号头右侧空白区，绝对定位不占位——底部左侧独占给元信息行，
+   避免悬停按钮压住自动提交标记/时间，T-46 补充）；暗色玻璃按钮；
+   默认隐藏，悬停/键盘聚焦标签时浮现；触屏无悬停则常显 */
 .task-note-actions {
   position: absolute;
   right: 10px;
@@ -1457,28 +1501,27 @@ button.tree-group-label:hover {
   font-size: 11px;
   line-height: 1;
   padding: 4px 9px;
-  border: 1px solid #0f172a40;
-  border-radius: 3px;
-  background: #ffffffb3;
-  color: #0f172a;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #0f172ad9;
+  color: var(--text);
   cursor: pointer;
 }
 .task-note-actions button:hover {
-  background: #fff;
+  border-color: var(--accent);
 }
-/* 便签纸色：中调纸色（较浅粉彩沉稳一档，与暗色主题协调且保留贴纸质感）；颜色=优先级语义。
-   深字（#0f172a/#1e293b）在其上对比度 ≥7:1 */
+/* 优先级色条色（--prio 驱动左缘色条）：低=天蓝呼应玻璃渐变、中=黄、高=粉、紧急=红 */
 .note-p-low {
-  background: #93c5fd;
+  --prio: #38bdf8;
 }
 .note-p-medium {
-  background: #fcd34d;
+  --prio: #fde047;
 }
 .note-p-high {
-  background: #f9a8d4;
+  --prio: #f472b6;
 }
 .note-p-urgent {
-  background: #fca5a5;
+  --prio: #f87171;
 }
 
 .task-card-head {
