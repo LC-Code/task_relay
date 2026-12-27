@@ -18,6 +18,7 @@ export const ICON_NAMES = [
   'eraser',
   'download',
   'expand',
+  'file-text',
   'git-branch',
   'image-plus',
   'kanban',

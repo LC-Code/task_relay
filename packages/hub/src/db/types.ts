@@ -176,6 +176,28 @@ export interface ChatMessageRow {
   created_at: string;
 }
 
+/** 工作报告 AI 总结行（report_summaries 表，T-138：缓存 + 回合状态） */
+export interface ReportSummaryRow {
+  id: number;
+  user_id: number;
+  /** 筛选范围指纹（scopeKeyOf 生成；同 user 内裁定缓存命中） */
+  scope_key: string;
+  scope: string;
+  from_day: string | null;
+  to_day: string | null;
+  project_id: number | null;
+  agent_id: number | null;
+  /** 实际派发叙述的 Agent id（回传归属校验用） */
+  dispatch_agent_id: number | null;
+  status: 'pending' | 'ready' | 'failed';
+  /** AI 叙述正文（Markdown；ready 行携带） */
+  result: string | null;
+  /** 失败原因码（failed 行携带：timeout / agent chat_fail reason 等） */
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface TaskEventRow {
   id: number;
   task_id: number;

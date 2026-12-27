@@ -15,13 +15,14 @@ function renderPage(user: AuthUser): void {
 }
 
 describe('MobileMorePage（移动端「我的」）', () => {
-  it('用户卡展示用户名/邮箱；低频入口 Agents/项目/调度/归档，普通用户无管理', () => {
+  it('用户卡展示用户名/邮箱；低频入口 Agents/项目/调度/归档/工作报告，普通用户无管理', () => {
     renderPage(USER);
     expect(screen.getByTestId('more-user-card')).toHaveTextContent('a@b.co');
     expect(screen.getByTestId('more-agents')).toHaveAttribute('href', '#/agents');
     expect(screen.getByTestId('more-projects')).toHaveAttribute('href', '#/projects');
     expect(screen.getByTestId('more-schedules')).toHaveAttribute('href', '#/schedules');
     expect(screen.getByTestId('more-archive')).toHaveAttribute('href', '#/archive');
+    expect(screen.getByTestId('more-reports')).toHaveAttribute('href', '#/reports');
     expect(screen.getByTestId('more-stats')).toHaveAttribute('href', '#/stats');
     expect(screen.queryByTestId('more-admin')).toBeNull();
   });

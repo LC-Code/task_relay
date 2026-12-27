@@ -8,6 +8,7 @@ import {
   HelloSchema,
   parseDiffFileMeta,
   PERMISSION_MODES,
+  REPORT_CHAT_ID_BASE,
   WAITING_REMIND_DEFAULT_S,
   type CacheClearedAck,
   type TaskStatus,
@@ -27,6 +28,7 @@ import { hashAgentToken } from '../auth/tokens.js';
 import { authenticateBearer } from '../auth/middleware.js';
 import * as taskService from '../services/task-service.js';
 import * as chatService from '../services/chat-service.js';
+import * as reportService from '../services/report-service.js';
 import { createTaskNotification } from '../services/notification-service.js';
 import { decideHelloUpgrade, isInflightUpgrade, setUpgradeState } from '../services/upgrade-service.js';
 import { ASSIGNED_ZOMBIE_GRACE_MS, ZOMBIE_REQUEUE_MAX, decideAssignedZombie, decideReconciliation } from './reconcile.js';
@@ -633,6 +635,23 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
        * 落库成功后推 chat.event（USER_PUSH 第 8 帧，P1）→ 会话属主 Web 面板亚秒级收到消息。
        * 推送对象 = agent.user_id：服务层已校验会话属主/项目与回传 agent 一致） ---------- */
       case 'chat_reply': {
+        // T-138 工作报告 AI 总结回合分流：chat_id ≥ REPORT_CHAT_ID_BASE → 报告总结通道
+        // （归属校验在服务层：派发 Agent + 属主一致；ready/failed 落缓存——web 轮询取数，
+        // 无 chat.event 推送面）；chat_id 与 report_summaries.id 的映射 = 基址偏移
+        if (Number(frame.chat_id) >= REPORT_CHAT_ID_BASE) {
+          const rep = reportService.handleSummaryReply(
+            db,
+            { message_id: Number(frame.message_id), result: String(frame.result ?? '') },
+            agentId,
+            agent.user_id,
+          );
+          if (!rep.ok) {
+            if (rep.code !== 'stale') app.log.warn({ frame }, 'report chat_reply rejected');
+            return;
+          }
+          app.log.info({ id: rep.row.id, status: rep.row.status }, 'report summary settled');
+          return;
+        }
         const res = chatService.handleChatReply(db, frame as never, agent.user_id, agent.project_id);
         // stale=回合已消解（重复/迟到回传，正常降级）→ info；not_found=归属不符 → warn
         if (!res.ok) {
@@ -656,6 +675,21 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
         return;
       }
       case 'chat_fail': {
+        // T-138 报告总结回合分流（同 chat_reply：基址偏移判定）→ pending 回合置 failed{reason}
+        if (Number(frame.chat_id) >= REPORT_CHAT_ID_BASE) {
+          const rep = reportService.handleSummaryFail(
+            db,
+            { message_id: Number(frame.message_id), reason: String(frame.reason ?? 'executor_error') },
+            agentId,
+            agent.user_id,
+          );
+          if (!rep.ok) {
+            if (rep.code !== 'stale') app.log.warn({ frame }, 'report chat_fail rejected');
+            return;
+          }
+          app.log.info({ id: rep.row.id, error: rep.row.error }, 'report summary failed');
+          return;
+        }
         const res = chatService.handleChatFail(db, frame as never, agent.user_id, agent.project_id);
         if (!res.ok) {
           if (res.code !== 'stale') app.log.warn({ frame }, 'chat_fail rejected');

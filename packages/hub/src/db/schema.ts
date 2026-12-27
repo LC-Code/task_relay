@@ -297,4 +297,28 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   ts TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_audit_actor ON audit_logs(actor_id, ts);
+
+-- 工作报告 AI 总结（T-138）：缓存 + 回合状态表。scope_key = 筛选范围指纹
+-- （user 内唯一裁定缓存命中；范围变化 = 新键可重新生成，旧缓存自然留存）。
+-- 回合经 agent 纯对话链路（chat-runner，不动 git）：chat_assign.chat_id = REPORT_CHAT_ID_BASE + id、
+-- message_id = id（与 chat_sessions 自增空间隔离，gateway 据此分流回传；agent 端零改动）。
+-- pending 回合读取/新发时懒过期（CHAT_EXPIRE_S）置 failed{timeout}；同键 pending 不重复派发。
+CREATE TABLE IF NOT EXISTS report_summaries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  scope_key TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT 'mine',
+  from_day TEXT,
+  to_day TEXT,
+  project_id INTEGER,
+  agent_id INTEGER,
+  -- 实际派发叙述的 Agent（回传归属校验：回传 agent 须等于本列且属主 = user_id，防跨 agent 串话）
+  dispatch_agent_id INTEGER,
+  status TEXT NOT NULL DEFAULT 'pending',
+  result TEXT,
+  error TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_report_summaries_user ON report_summaries(user_id, scope_key, id);
 `;

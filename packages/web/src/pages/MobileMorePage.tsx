@@ -26,6 +26,7 @@ const ENTRIES: MoreEntry[] = [
   { href: '#/projects', label: '项目', testid: 'more-projects', icon: () => <Icon name="git-branch" size={16} /> },
   { href: '#/schedules', label: '调度', testid: 'more-schedules', icon: () => <Icon name="clock" size={16} /> },
   { href: '#/archive', label: '归档', testid: 'more-archive', icon: () => <Icon name="archive" size={16} /> },
+  { href: '#/reports', label: '工作报告', testid: 'more-reports', icon: () => <Icon name="file-text" size={16} /> },
   { href: '#/stats', label: '统计', testid: 'more-stats', icon: () => <Icon name="chart-column" size={16} /> },
 ];
 

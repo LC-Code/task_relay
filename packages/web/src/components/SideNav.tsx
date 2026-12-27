@@ -11,7 +11,7 @@ export interface SideNavProps {
   user: AuthUser;
   wsStatus: SocketStatus;
   /** 当前路由名（task 详情归看板高亮，由调用方折算） */
-  active: 'board' | 'notifications' | 'archive' | 'stats' | 'chats' | 'agents' | 'projects' | 'schedules' | 'admin';
+  active: 'board' | 'notifications' | 'archive' | 'stats' | 'reports' | 'chats' | 'agents' | 'projects' | 'schedules' | 'admin';
   /** 系统通知未读数（通知中心模块；挂在用户区铃铛按钮右上角，0/缺省 → 不显示角标） */
   unreadCount?: number;
   /** 会话未读数之和（T-115：各会话未读 Agent 回复数求和；0/缺省 → 不显示角标） */
@@ -38,6 +38,8 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { key: 'board', href: '#/board', label: '看板', testid: 'nav-board', icon: BoardIcon },
   { key: 'archive', href: '#/archive', label: '归档', testid: 'nav-archive', icon: ArchiveIcon },
+  // 工作报告（T-138）：独立菜单项 → #/reports（定稿线框：归档与统计之间）
+  { key: 'reports', href: '#/reports', label: '工作报告', testid: 'nav-reports', icon: () => <Icon name="file-text" size={18} /> },
   { key: 'stats', href: '#/stats', label: '统计', testid: 'nav-stats', icon: StatsIcon },
   { key: 'chats', href: '#/chats', label: '会话', testid: 'nav-chats', icon: ChatsIcon },
   { key: 'agents', href: '#/agents', label: 'Agents', testid: 'nav-agents', icon: AgentsIcon },

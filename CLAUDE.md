@@ -91,6 +91,13 @@ cd deploy && docker compose up -d --build  # 本机一键全栈（hub 8080 + web
   `GET /api/stats/overview`（hub `stats-service.ts` + `stats-routes.ts`，两级权限：普通用户恒 mine、
   管理员 global/mine + 项目下钻）；DTO 契约 `shared/stats.ts`；web 独立页 `#/stats`
   （`pages/StatsPage.tsx` + `components/stats/`，维度冻结布局可调）。
+- **工作报告（T-138）**：独立页 `#/reports`（侧栏菜单「工作报告」/ 移动端「我的」入口）；范围 = 时间窗
+  （created_at 队列、UTC 日键双闭含单日）× 项目 × Agent；四段 = 总览 / 已完成（result_summary）/
+  失败与受阻（error）/ 待跟进（非终态）；业务向不含 token/cost；AI 叙述版经 agent 纯对话链路
+  （chat_assign/chat_reply，chat_id = `REPORT_CHAT_ID_BASE` + 行 id、gateway 分流，agent 零改动），
+  `report_summaries` 表按 scope_key 缓存（范围变化新键、pending 懒过期）；端点 =
+  `GET /api/stats/report` + `GET/POST /api/stats/report/summary`（权限沿用统计两级）；DTO `shared/report.ts`；
+  web `pages/ReportPage.tsx` + `reportMarkdown.ts`（导出与页面同构）。
 
 ## 测试约定
 

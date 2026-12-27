@@ -14,6 +14,9 @@ export type {
   TimeCompositionKey,
 } from '@taskrelay/shared';
 
+/* ---------- 工作报告（T-138）：DTO 契约以 shared 为单一事实源 ---------- */
+export type { WorkReport, ReportTaskItem, WorkReportOverview, ReportSummaryResponse, ReportSummaryStatus } from '@taskrelay/shared';
+
 export interface AuthUser {
   id: number;
   email: string;
