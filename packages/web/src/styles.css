@@ -2569,6 +2569,9 @@ button.tree-group-label:hover {
   width: 100%;
   text-align: left;
   padding: 8px 12px;
+  /* T-140 卡片层兜底：叶层（.chats-item-topic/.chats-item-preview）截断链失效时
+     主题/预览也不得越出卡缘；截断链完好时此值无视觉影响 */
+  overflow: hidden;
 }
 .chats-item.active {
   border-color: var(--accent);
@@ -5310,6 +5313,10 @@ a.notification-main:hover {
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
+    /* T-140 横向溢出兜底：内容层截断链一旦在某渲染引擎失效（iOS Safari 叶层 ellipsis 不裁剪等），
+       越界内容也不得撑出页面级横向滚动/左裁——clip 不产生横向 scrollport，设计内横滚区域
+       （.m-chips 等 overflow-x:auto 容器）自成滚动上下文不受影响 */
+    overflow-x: clip;
     overscroll-behavior: contain;
     padding: 12px 14px;
   }
@@ -5462,6 +5469,9 @@ a.notification-main:hover {
     color: var(--text);
     font: inherit;
     text-align: left;
+    /* T-140 卡片层兜底：叶层（.m-task-title）截断链失效时内容也不得越出卡缘
+       （状态徽章/标题落到卡外背景上的用户截图症状）；截断链完好时此值无视觉影响 */
+    overflow: hidden;
   }
   .m-task-card.status-assigned,
   .m-task-card.status-running {
