@@ -2256,6 +2256,99 @@ button.tree-group-label:hover {
   font-size: 12px;
 }
 
+/* ---------- T-137 中断与编辑重发 ---------- */
+/* 中断按钮（回复期间替换发送按钮）：danger 色系区别于发送主色 */
+.chat-cancel-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  font-size: 13px;
+  color: var(--danger);
+  border-color: var(--danger);
+}
+/* 中断标记行（用户行 status=cancelled） */
+.chat-msg-cancelled {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+/* 中断回复气泡（cancelled agent 行）：折叠态单行预览 + 展开切换 */
+.chat-bubble-cancelled {
+  border-style: dashed;
+  opacity: 0.85;
+}
+.chat-cancelled-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.chat-cancelled-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.chat-cancelled-toggle {
+  padding: 2px 8px;
+  font-size: 12px;
+}
+.chat-cancelled-preview {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 编辑重发：入口按钮 / 原地编辑 textarea / 操作行 */
+.chat-edit-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.chat-edit-textarea {
+  width: 100%;
+  min-width: 220px;
+  font: inherit;
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 8px;
+  resize: vertical;
+}
+.chat-edit-actions {
+  display: flex;
+  gap: 8px;
+}
+.chat-edit-actions button {
+  padding: 2px 10px;
+  font-size: 12px;
+}
+.chat-edit-cancel {
+  color: var(--muted);
+}
+/* 已编辑标记（用户气泡内联小标） */
+.chat-edited-mark {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  font-size: 11px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  vertical-align: middle;
+}
+
 /* 聊天消息图片缩略图（用户随消息发送；点击灯箱放大——复用 .lightbox 样式族，见 ImageLightbox） */
 .chat-msg-images {
   display: flex;

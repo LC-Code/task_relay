@@ -117,6 +117,8 @@ CREATE INDEX IF NOT EXISTS idx_chat_sessions_user ON chat_sessions(user_id, stat
 -- task_public_id=进度行归属任务编号（T-127：仅 kind=task_progress 行携带——hub 固定事件持
 -- 任务引用、agent 上报 chat_progress 帧本携 task_id，两通道落库写入；进度卡按行渲染链接；
 -- 历史旧行 NULL → 前端回退解析 content 前缀；存量库经 PRAGMA 列迁移补列）
+-- edited_at=编辑重发时间戳（T-137：用户消息原址覆盖重发后落 datetime('now')——前端「已编辑」
+-- 标记；未编辑/agent/system 行 NULL；存量库经 PRAGMA 列迁移补列）
 CREATE TABLE IF NOT EXISTS chat_messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   chat_session_id INTEGER NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
@@ -132,6 +134,7 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   options_json TEXT,
   model_usage_json TEXT,
   task_public_id TEXT,
+  edited_at TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(chat_session_id, id);

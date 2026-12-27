@@ -91,6 +91,8 @@ export function openDatabase(path: string): HubDb {
     ['model_usage_json', 'model_usage_json TEXT'],
     // T-127 进度卡编号归属：task_progress 行归属任务编号（历史旧行 NULL 前端回退解析 content）
     ['task_public_id', 'task_public_id TEXT'],
+    // T-137 编辑重发标记：用户消息原址覆盖重发时间戳（未编辑/非用户行 NULL）
+    ['edited_at', 'edited_at TEXT'],
   ];
   for (const [name, ddl] of chatMsgAdds) {
     if (!chatMsgCols.some((c) => c.name === name)) db.prepare(`ALTER TABLE chat_messages ADD COLUMN ${ddl}`).run();

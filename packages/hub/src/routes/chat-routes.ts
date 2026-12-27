@@ -1,8 +1,15 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { CHAT_SEARCH_Q_MAX, ChatInjectConfirmRequestSchema, ChatMessagePostSchema, CreateChatSessionRequestSchema } from '@taskrelay/shared';
+import {
+  CHAT_SEARCH_Q_MAX,
+  ChatInjectConfirmRequestSchema,
+  ChatMessageEditRequestSchema,
+  ChatMessagePostSchema,
+  CreateChatSessionRequestSchema,
+} from '@taskrelay/shared';
 import { authenticateBearer } from '../auth/middleware.js';
 import { getAgentById, getProject } from '../db/repositories.js';
 import * as chatService from '../services/chat-service.js';
+import { parseCaps } from '../services/upgrade-service.js';
 import { wsHub } from '../ws/gateway.js';
 
 /**
@@ -42,6 +49,15 @@ function resolveDispatchAgent(req: FastifyRequest, projectId: number, preferredA
 function agentBelongsToProject(req: FastifyRequest, projectId: number, agentId: number): boolean {
   const agent = getAgentById(req.server.db, agentId);
   return !!agent && agent.user_id === req.user!.id && agent.project_id === projectId;
+}
+
+/** 中断能力判定（T-137）：当前可派发 Agent（绑定优先、离线回退）声明 chat_cancel cap → true；
+ *  无在线 Agent / 旧 agent 无 cap → false（web 隐藏中断按钮，降级不产生半态）。
+ *  与 cancel 端点同判定（端点兜底 409 cancel_unsupported） */
+function chatCancelSupported(req: FastifyRequest, projectId: number, preferredAgentId: number | null): boolean {
+  const agentId = resolveDispatchAgent(req, projectId, preferredAgentId);
+  if (agentId === null) return false;
+  return parseCaps(getAgentById(req.server.db, agentId)?.caps_json).includes('chat_cancel');
 }
 
 /** 服务层错误码 → HTTP 状态（not_found/project_not_found/source_not_found/upload_not_found → 404；
@@ -139,6 +155,8 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
       session: chatService.toChatSessionDTO(req.server.db, res.session),
       messages: res.messages.map(chatService.toChatMessageDTO),
       last_id: res.last_id,
+      // T-137 中断按钮能力（可派发 Agent 声明 chat_cancel cap；web 据此隐藏/显示中断按钮）
+      cancel_supported: chatCancelSupported(req, res.session.project_id, res.session.agent_id ?? null),
     };
   });
 
@@ -196,6 +214,54 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
     wsHub.agentSend(agentId, res.dispatch.frame);
     return reply.code(201).send({ message: chatService.toChatMessageDTO(res.message) });
   });
+
+  /** 中断当前回合（T-137）：web 中断按钮 → 归属校验 → 可派发 Agent caps 判定（旧 agent 无
+   *  chat_cancel cap → 409 cancel_unsupported，不产生半态）→ 用户行置 cancelled + 下发
+   *  chat_cancel 帧（agent 终止 CLI 子进程后回 chat_cancelled 补 partial 原文）→ chat.event 推属主。
+   *  无 pending 行 → 409 no_pending_turn（重复中断幂等无副作用）；无在线 Agent → 409 no_agent_online */
+  app.post<{ Params: { id: string } }>('/api/chat/sessions/:id/cancel', { preHandler: pre }, (req, reply) => {
+    const id = parseSessionId(req, reply);
+    if (id === null) return;
+    const db = req.server.db;
+    const session = chatService.getChatSessionRow(db, id, req.user!.id);
+    if (!session) return notFound(reply);
+    const agentId = resolveDispatchAgent(req, session.project_id, session.agent_id ?? null);
+    if (agentId === null) return reply.code(409).send({ error: 'no_agent_online' });
+    if (!parseCaps(getAgentById(db, agentId)?.caps_json).includes('chat_cancel')) {
+      return reply.code(409).send({ error: 'cancel_unsupported' });
+    }
+    const res = chatService.cancelChatTurnForUser(db, req.user!.id, id);
+    if (!res.ok) return reply.code(errorStatus(res.code)).send({ error: res.code });
+    wsHub.agentSend(agentId, { type: 'chat_cancel', chat_id: id, message_id: res.message.id });
+    wsHub.pushUser(req.user!.id, { type: 'chat.event', session_id: id, message: chatService.toChatMessageDTO(res.message) });
+    return { message: chatService.toChatMessageDTO(res.message) };
+  });
+
+  /** 编辑重发（T-137）：用户消息原址覆盖（edited_at 标记）+ 新内容续起新回合（resume 会话上下文
+   *  不丢）；守卫同发消息（active + 无在跑回合）；行守卫：user/message/非 pending（在跑回合先
+   *  中断再编辑）→ 409 not_editable。无在线 Agent → 409 no_agent_online（不覆盖） */
+  app.post<{ Params: { id: string; messageId: string }; Body: unknown }>(
+    '/api/chat/sessions/:id/messages/:messageId/edit',
+    { preHandler: pre },
+    async (req, reply) => {
+      const id = parseSessionId(req, reply);
+      if (id === null) return;
+      const messageId = Number(req.params.messageId);
+      if (!Number.isInteger(messageId) || messageId <= 0) return notFound(reply);
+      const parsed = ChatMessageEditRequestSchema.safeParse(req.body);
+      if (!parsed.success || parsed.data.content.trim() === '') return reply.code(400).send({ error: 'invalid_request' });
+      const db = req.server.db;
+      const session = chatService.getChatSessionRow(db, id, req.user!.id);
+      if (!session) return notFound(reply);
+      const agentId = resolveDispatchAgent(req, session.project_id, session.agent_id ?? null);
+      if (agentId === null) return reply.code(409).send({ error: 'no_agent_online' });
+      const res = chatService.editChatMessageForUser(db, req.user!.id, id, messageId, parsed.data.content, agentId);
+      if (!res.ok) return reply.code(errorStatus(res.code)).send({ error: res.code });
+      wsHub.agentSend(agentId, res.dispatch.frame);
+      wsHub.pushUser(req.user!.id, { type: 'chat.event', session_id: id, message: chatService.toChatMessageDTO(res.message) });
+      return { message: chatService.toChatMessageDTO(res.message) };
+    },
+  );
 
   /** 注入/忽略确认（T-δ）：判定卡片按钮动作——inject=确认注入任务线程（置 queued + 任务线程留痕
    *  + task_inject 下发 + task.message 推送；agent 离线不拒——hello 重连对账重发）；ignore=仅留会话。

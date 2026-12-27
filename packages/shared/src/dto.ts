@@ -258,6 +258,15 @@ export const ChatMessagePostSchema = z
   })
   .strict();
 
+/** POST /api/chat/sessions/:id/messages/:messageId/edit 请求（T-137 编辑重发）：
+ *  原址覆盖用户消息内容并以新内容续起新回合（resume 会话上下文不丢）；图片附件不变
+ *  （原行 attachments 保留，编辑仅改措辞）。空文本 → 400 invalid_request（路由层判） */
+export const ChatMessageEditRequestSchema = z
+  .object({
+    content: z.string().max(CHAT_TEXT_MAX),
+  })
+  .strict();
+
 /** 「从对话生成」产物：总结对话得到的任务标题 + 描述（回填新建任务表单） */
 export const ChatSummarySchema = z
   .object({ title: z.string().min(1).max(TITLE_MAX), description: z.string().max(TEXT_MAX) })
@@ -337,6 +346,9 @@ export const ChatMessageSchema = z
     tool: z.string().min(1).max(200).nullable().default(null),
     options_json: z.string().nullable(),
     task_public_id: PublicId.nullable().default(null),
+    /** 编辑重发时间戳（T-137：用户消息原址覆盖重发后落 now——前端「已编辑」标记；
+     *  未编辑/agent/system 行 null。旧 hub 缺省容错 null */
+    edited_at: z.string().nullable().default(null),
     created_at: z.string(),
   })
   .strict();
@@ -348,6 +360,10 @@ export const ChatSessionResponseSchema = z
     session: ChatSessionSchema,
     messages: z.array(ChatMessageSchema).max(1000),
     last_id: z.number().int().nullable(),
+    /** 中断按钮能力（T-137）：当前可派发 Agent（绑定优先、离线回退）声明 chat_cancel cap
+     *  → true；无在线 Agent/旧 agent 无 cap → false（web 隐藏中断按钮，降级不产生半态）。
+     *  旧 web 缺省容错 false；REST cancel 端点同判定兜底（409 cancel_unsupported） */
+    cancel_supported: z.boolean().default(false),
   })
   .strict();
 export type ChatSessionDTO = z.infer<typeof ChatSessionSchema>;

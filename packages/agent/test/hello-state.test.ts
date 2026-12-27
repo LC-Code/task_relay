@@ -6,11 +6,12 @@ import { buildHelloCaps, buildRunningDeclaration } from '../src/hello-state.js';
  */
 describe('buildHelloCaps', () => {
   it('standalone daemon → base caps without managed (web defaults to 独立运行)', () => {
-    expect(buildHelloCaps(false)).toEqual(['upgrade', 'inject', 'cache_clear']);
+    // T-137 融合：基 caps 含 chat_cancel（聊天回合中断能力声明）
+    expect(buildHelloCaps(false)).toEqual(['upgrade', 'inject', 'cache_clear', 'chat_cancel']);
   });
 
   it('TASKRELAY_MANAGER=1 worker → caps include managed', () => {
-    expect(buildHelloCaps(true)).toEqual(['upgrade', 'inject', 'cache_clear', 'managed']);
+    expect(buildHelloCaps(true)).toEqual(['upgrade', 'inject', 'cache_clear', 'managed', 'chat_cancel']);
   });
 });
 

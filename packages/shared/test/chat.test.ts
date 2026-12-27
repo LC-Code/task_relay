@@ -7,6 +7,8 @@ import {
   AGENT_DOWN_FRAME,
   AGENT_UP_FRAME,
   ChatAssignSchema,
+  ChatCancelSchema,
+  ChatCancelledSchema,
   ChatFailSchema,
   AssignSchema,
   ChatMessagePostSchema,
@@ -111,6 +113,26 @@ describe('聊天 WS 帧（chat_assign 下行 / chat_reply+chat_fail 上行）', 
     expect(ChatFailSchema.safeParse({ ...failMinimal, reason: 'nope' }).success).toBe(false);
     expect(ChatFailSchema.safeParse({ ...failMinimal, detail: 'x'.repeat(TEXT_MAX + 1) }).success).toBe(false);
     expect(ChatFailSchema.safeParse({ ...failMinimal, detail: 'boom' }).success).toBe(true);
+  });
+
+  it('chat_cancel 下行（T-137）：chat_id/message_id 正整数、多余键拒收、入 AGENT_DOWN_FRAME 联合', () => {
+    const minimal = { type: 'chat_cancel', chat_id: 3, message_id: 7 };
+    expect(ChatCancelSchema.safeParse(minimal).success).toBe(true);
+    expect(AGENT_DOWN_FRAME.safeParse(minimal).success).toBe(true);
+    expect(ChatCancelSchema.safeParse({ ...minimal, chat_id: 0 }).success).toBe(false);
+    expect(ChatCancelSchema.safeParse({ ...minimal, message_id: -1 }).success).toBe(false);
+    expect(ChatCancelSchema.safeParse({ ...minimal, junk: 1 }).success).toBe(false);
+  });
+
+  it('chat_cancelled 上行（T-137）：partial_result/session_id 可选、partial 超 TEXT_MAX 拒收、入 AGENT_UP_FRAME 联合', () => {
+    const minimal = { type: 'chat_cancelled', chat_id: 3, message_id: 7 };
+    expect(ChatCancelledSchema.safeParse(minimal).success).toBe(true);
+    expect(AGENT_UP_FRAME.safeParse(minimal).success).toBe(true);
+    expect(ChatCancelledSchema.safeParse({ ...minimal, session_id: 'sid-1' }).success).toBe(true);
+    expect(ChatCancelledSchema.safeParse({ ...minimal, partial_result: '部分回复' }).success).toBe(true);
+    expect(ChatCancelledSchema.safeParse({ ...minimal, session_id: '' }).success).toBe(false);
+    expect(ChatCancelledSchema.safeParse({ ...minimal, partial_result: 'x'.repeat(TEXT_MAX + 1) }).success).toBe(false);
+    expect(ChatCancelledSchema.safeParse({ ...minimal, junk: 1 }).success).toBe(false);
   });
 
   it('聊天帧不进入 USER_PUSH 联合（推送帧钉死 7 个，聊天更新走 REST 轮询）', () => {
@@ -220,6 +242,13 @@ describe('聊天 REST DTO', () => {
     expect(
       ChatSessionResponseSchema.safeParse({ session, messages: [msg], last_id: 5 }).success,
     ).toBe(true);
+    // T-137：cancel_supported 缺省容错 false（旧 hub 无字段）、显式 true 合法
+    expect(
+      ChatSessionResponseSchema.safeParse({ session, messages: [msg], last_id: 5, cancel_supported: true }).success,
+    ).toBe(true);
+    // T-137：edited_at 缺省 null（未编辑行）、显式时间戳合法；status cancelled 入枚举
+    expect(ChatMessageSchema.safeParse({ ...msg, status: 'cancelled' }).success).toBe(true);
+    expect(ChatMessageSchema.safeParse({ ...msg, edited_at: '2026-12-27 10:00:00' }).success).toBe(true);
     expect(ChatSessionResponseSchema.safeParse({ session, messages: [], last_id: null }).success).toBe(true);
   });
 
@@ -244,7 +273,7 @@ describe('聊天 REST DTO', () => {
     expect(ChatMessageSchema.safeParse({ ...row, milestone: 'started' }).success).toBe(true);
     expect(ChatMessageSchema.safeParse({ ...row, milestone: 'bogus' }).success).toBe(false);
     expect(ChatMessageSchema.safeParse(row).success).toBe(true); // 无里程碑（agent 自述进展）合法
-    expect([...CHAT_TURN_STATUSES]).toEqual(['pending', 'replied', 'failed']);
+    expect([...CHAT_TURN_STATUSES]).toEqual(['pending', 'replied', 'failed', 'cancelled']);
     expect([...CHAT_SESSION_STATUSES]).toEqual(['active', 'converted', 'closed']);
     expect([...CHAT_FAIL_REASONS]).toEqual(['timeout', 'executor_error', 'workdir_not_allowed', 'busy']);
   });

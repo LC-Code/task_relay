@@ -46,6 +46,7 @@ const ICONS = [
   'send',
   'shield-check',
   'sparkles',
+  'square',
   'square-pen',
   'trash-2',
   'undo-2',

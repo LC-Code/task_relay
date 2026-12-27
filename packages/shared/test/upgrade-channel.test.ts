@@ -55,8 +55,8 @@ describe('hello.caps 能力声明（§5）', () => {
     expect(HelloSchema.safeParse({ ...helloBase, caps: 'upgrade' }).success).toBe(false);
   });
 
-  it('AGENT_CAPS = [upgrade, inject, cache_clear, managed]（已知能力枚举；inject=T-δ 指令注入、cache_clear=T-113 缓存清除、managed=T-136 Manager 托管形态）', () => {
-    expect([...AGENT_CAPS]).toEqual(['upgrade', 'inject', 'cache_clear', 'managed']);
+  it('AGENT_CAPS = [upgrade, inject, cache_clear, managed, chat_cancel]（已知能力枚举；inject=T-δ 指令注入、cache_clear=T-113 缓存清除、managed=T-136 Manager 托管形态、chat_cancel=T-137 聊天回合中断）', () => {
+    expect([...AGENT_CAPS]).toEqual(['upgrade', 'inject', 'cache_clear', 'managed', 'chat_cancel']);
   });
 
   it('联合层面：hello 带 caps 通过；带未知多余键仍拒绝', () => {

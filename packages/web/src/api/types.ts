@@ -325,8 +325,12 @@ export interface ChatMessage {
    *  question=Agent 待确认提问（T-116：选项按钮气泡，已答复态由前端派生） */
   kind: 'message' | 'summarize_request' | 'summary' | 'task_progress' | 'tool_activity' | 'question';
   content: string;
-  status: 'pending' | 'replied' | 'failed';
+  /** pending=等待回复；replied=已回复；failed=失败；cancelled=回合被人类中断（T-137：
+   *  用户行=中断标记；agent 行=不完整回复原文保留，页面折叠展示） */
+  status: 'pending' | 'replied' | 'failed' | 'cancelled';
   error: string | null;
+  /** 编辑重发时间戳（T-137：用户消息原址覆盖重发后携带——「已编辑」标记；旧 hub 缺省容错 null） */
+  edited_at?: string | null;
   /** 用户随消息上传的图片（≤3；无图/旧 hub 为空或缺省） */
   attachments?: ChatImageAttachment[];
   /** 任务进度里程碑（T-γ：started/complete/failed/cancelled；仅 task_progress 行，
@@ -354,6 +358,8 @@ export interface ChatSessionResponse {
   session: ChatSession;
   messages: ChatMessage[];
   last_id: number | null;
+  /** 中断按钮能力（T-137）：可派发 Agent 声明 chat_cancel cap → true；旧 hub 缺省容错 false */
+  cancel_supported?: boolean;
 }
 
 /** 会话列表项（GET /api/chat/sessions；T-63 会话中心）：preview=最近一条对话消息单行截断 */

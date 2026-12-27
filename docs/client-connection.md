@@ -473,6 +473,25 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
   不依赖 systemd/launchd；Manager worker 同样落盘于 `workers/<label>/`）；pid 死亡 → 「已停止（残留
   状态文件）」；两形态同机并存都呈现；不查 Hub、不要 token（YAGNI）。
 
+### 1.14 聊天回合中断与编辑重发（chat_cancel / chat_cancelled，T-137）
+
+- **中断交互**：Agent 回复期间（会话有 pending 回合）web 发送按钮切换为中断按钮；点击 →
+  `POST /api/chat/sessions/:id/cancel`（hub 归属校验 + 可派发 Agent caps 判定）→ 用户行置
+  `status='cancelled'` + 下发 `chat_cancel {chat_id, message_id}` → agent 终止当前回合 CLI
+  子进程（aborts key=`chat-<chat_id>`）→ 回 `chat_cancelled {chat_id, message_id, session_id?,
+  partial_result?}`（partial=中断时已收集不完整回复原文）→ hub 落 cancelled agent 行（保留原文
+  标记）+ session_id 回写 → `chat.event` 推属主。回合结束按钮恢复发送。
+- **旧 agent 降级**：无 `chat_cancel` cap → cancel 端点 409 `cancel_unsupported` 不下发帧、会话
+  详情 `cancel_supported=false`（web 隐藏中断入口）——防「用户行已 cancelled 而 agent 仍在跑」半态；
+  旧会话兼容不受影响（cancelled 为新增终态枚举值，旧行不受染）。
+- **编辑重发**：用户气泡「编辑重发」入口（role=user + kind=message + 非 pending + 会话可写）→
+  原地 textarea 编辑 → `POST /api/chat/sessions/:id/messages/:messageId/edit {content}` → 原址覆盖
+  （content + `edited_at` 标记）+ status 重置 pending + 新回合派发（chat_assign 带 resume）；
+  在跑回合不可编辑（409 `turn_in_progress`——先中断再编辑）。
+- **上下文语义**：多轮上下文由 CLI session resume 承载（chat-runner 回传 session_id、hub 保存、
+  下轮 chat_assign 带 resume）——起新回合不丢上下文；中断回合的旧消息与不完整内容留在会话与
+  时间线（cancelled agent 行页面折叠标记、可展开），Agent 感知措辞变更（可接受）；不废弃会话重建。
+
 ## 2. Web 接入
 - 登录→JWT（localStorage v1 取舍）；REST Bearer；WS 一次性 ticket（POST /api/ws/ticket→
   30s 单次原子→wss://…/api/ws?ticket=；nginx 日志脱敏；timingSafeEqual）
@@ -525,11 +544,15 @@ Web: 「下达接续」→POST tasks{followup_of}→新任务注入前情→闭�
 
 ## 6. shared 协议 schema 交付清单（Phase 0）
 - **迁移主表**（architecture §3 全枚举）+终止态守卫常量+单测
-- WS 帧穷举：下行 hello_ok/assign(chat_id? 伴随会话寻址)/chat_assign(images? 图片元数据≤3，不内联 base64)/cancel(rollback?)/answer/task_inject(T-δ
+- WS 帧穷举：下行 hello_ok/assign(chat_id? 伴随会话寻址)/chat_assign(images? 图片元数据≤3，不内联 base64)/
+  chat_cancel(T-137 {chat_id,message_id} 中断聊天回合——web 中断按钮经 REST 校验后下发，agent 终止当前回合
+  CLI 子进程；旧 agent 安全忽略，hub 以 caps chat_cancel 前置拒绝防半态)/cancel(rollback?)/answer/task_inject(T-δ
   {task_id,message_id,content} 执行中指令注入——hello 重连对账重发，agent 按 message_id 幂等去重)/pong/reconcile_reject/upgrade/
   cache_clear(T-113 {type} 清除附件缓存——agent 删 attach-cache 目录回 cache_cleared ack；旧 agent 安全忽略，hub 以 caps cache_clear 前置拒绝)；
   上行 hello(caps?)/started/event_batch/complete/fail/question/cancelled_ack/ignored/ping/agent_ready/flush_done/reconcile/chat_reply/chat_fail/chat_progress(T-γ 任务进度)/
   chat_tool_activity(T-102 §1.11 对话线程回合内工具活动快照——Hub 合成 chat.event 行转发，不落库)/
+  chat_cancelled(T-137 {chat_id,message_id,session_id?,partial_result?} 回合中断回执——partial=中断时已收集
+  不完整回复原文（hub 落 cancelled agent 行保留标记）；session_id 回写保持 resume 接续性)/
   task_inject_ack(T-δ 注入状态回执 queued/injected/dropped)/task_live_diff(T-79 乙 §1.10 执行中实时 diff)/
   upgrade_accepted/upgrade_deferred/upgrade_done/upgrade_failed/cache_cleared(T-113 {ok,freed_bytes?,error?} 清除回执)；
   关闭码 4401/4403/4409/4410/4429（聊天/升级通道无独立关闭码：聊天断线由 Hub 懒过期兜底 §1.8，

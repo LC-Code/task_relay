@@ -31,6 +31,7 @@ export const ICON_NAMES = [
   'send',
   'shield-check',
   'sparkles',
+  'square',
   'square-pen',
   'trash-2',
   'undo-2',

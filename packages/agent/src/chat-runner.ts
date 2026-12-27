@@ -64,6 +64,10 @@ export interface ChatRunnerDeps {
   idleTimeoutS?: number;
   /** 工具活动帧最小发送间隔（毫秒，测试缝；缺省 = shared CHAT_TOOL_ACTIVITY_MIN_INTERVAL_MS） */
   activityIntervalMs?: number;
+  /** 本回合已被人类中断（T-137 chat_cancel 帧 → cli.ts cancelledChats 登记 + abort）：
+   *  为 true 时回合终止路径不发 chat_fail{timeout} 而回 chat_cancelled（携已收集 partial 原文
+   *  与 session_id）；起跑前即取消（cancel 帧早于 makeQuery 登记到达）同样立即回执 */
+  isCancelled?: () => boolean;
 }
 
 /**
@@ -102,6 +106,8 @@ export interface ChatAssignHandlerDeps {
   downloadImages?: (input: ChatImageDownloadInput) => Promise<ChatImageDownloadResult>;
   /** 回合结束清理临时图片目录（与 downloadImages 配对；成功/失败/下载半途路径均达） */
   cleanupImages?: (chatId: number, messageId: number) => void;
+  /** 本回合是否已被人类中断（T-137：cli.ts cancelledChats 查询缝；透传 runChat isCancelled） */
+  isCancelled?: (key: string) => boolean;
 }
 
 /**
@@ -160,6 +166,7 @@ export async function handleChatAssign(conn: ChatConn, frame: ChatAssignFrame, d
       sdkOptions: deps.sdkOptions,
       disallowedTools: CHAT_DISALLOWED_TOOLS,
       idleTimeoutS: deps.idleTimeoutS,
+      isCancelled: deps.isCancelled ? () => deps.isCancelled!(key) : undefined,
     },
   ).finally(() => {
     deps.onRunEnd(key);
@@ -181,6 +188,7 @@ export async function runChat(conn: ChatConn, frame: ChatAssignFrame, deps: Chat
   const controller = new AbortController();
   let sessionId = frame.session_id ?? '';
   let settled = false;
+  let text = ''; // 已收集回复文本（chat_cancelled partial_result 源；try 内流式累积）
 
   const fail = (reason: string, detail?: string): void => {
     if (settled) return;
@@ -191,6 +199,22 @@ export async function runChat(conn: ChatConn, frame: ChatAssignFrame, deps: Chat
       message_id: frame.message_id,
       reason,
       ...(detail ? { detail } : {}),
+    });
+  };
+
+  /* T-137 人类中断回执：chat_cancel 帧到达 → cli.ts 登记 cancelledChats + abort 本子进程控制器。
+   *  终止路径（abort 抛错/流无 result 结束/起跑前已取消）统一回 chat_cancelled——携已收集 partial
+   *  原文（hub 落 cancelled agent 行保留标记）与 session_id（resume 接续性保持），不发 chat_fail */
+  const sendCancelled = (): void => {
+    if (settled) return;
+    settled = true;
+    const partial = text.trim();
+    conn.send({
+      type: 'chat_cancelled',
+      chat_id: frame.chat_id,
+      message_id: frame.message_id,
+      ...(sessionId ? { session_id: sessionId } : {}),
+      ...(partial !== '' ? { partial_result: partial } : {}),
     });
   };
 
@@ -233,6 +257,7 @@ export async function runChat(conn: ChatConn, frame: ChatAssignFrame, deps: Chat
   const idleFailText = (): string =>
     `活性熔断：连续 ${Math.round((Date.now() - lastInboundAt) / 1000)}s 无 SDK 消息（idle_timeout=${Math.round(idleMs / 1000)}s）被判定执行器失联而中止——可重发消息重试（上轮内容已入会话记录）`;
 
+
   /* ---------- 回合内工具活动帧（T-102）：assistant.tool_use 提取（工具名+单行摘要），
    *  ≥ activityIntervalMs 节流「最新态」——间隔内的后续调用只保留最新一条，到点补发；
    *  Hub 校验后经 chat.event 合成行转发（不落库），回合结束前端清除。 ---------- */
@@ -265,6 +290,12 @@ export async function runChat(conn: ChatConn, frame: ChatAssignFrame, deps: Chat
   };
 
   try {
+    // T-137 起跑前已取消（chat_cancel 帧早于 makeQuery abort 登记到达，如图片下载窗口期）→ 立即回执
+    // （置于 try 内：finally 统一清双轨计时器，防早退泄漏常驻进程 timer）
+    if (deps.isCancelled?.()) {
+      sendCancelled();
+      return;
+    }
     const stream = deps.query({
       prompt: frame.prompt,
       cwd: frame.workdir,
@@ -278,7 +309,6 @@ export async function runChat(conn: ChatConn, frame: ChatAssignFrame, deps: Chat
       ...(deps.disallowedTools && deps.disallowedTools.length > 0 ? { disallowedTools: [...deps.disallowedTools] } : {}),
       ...(deps.sdkOptions ?? {}),
     });
-    let text = '';
     for await (const msg of stream) {
       const m = msg as Record<string, unknown>;
       lastInboundAt = Date.now(); // 活性锚点：任一 SDK 消息到达即刷新（T-102 轨道 1）
@@ -300,6 +330,11 @@ export async function runChat(conn: ChatConn, frame: ChatAssignFrame, deps: Chat
       if (m.type === 'result') {
         if (m.subtype === 'success') {
           if (settled) return;
+          // T-137 取消与 result success 竞态（cancel 帧先于回传帧到达 hub）：回执 cancelled 优先
+          if (deps.isCancelled?.()) {
+            sendCancelled();
+            return;
+          }
           const trimmed = text.trim();
           if (!trimmed) {
             fail('executor_error', EMPTY_RESULT);
@@ -338,12 +373,21 @@ export async function runChat(conn: ChatConn, frame: ChatAssignFrame, deps: Chat
         return;
       }
     }
+    // T-137 人类中断：流被 abort 终止/正常结束无 result → 回执 cancelled（非 timeout 失败）
+    if (deps.isCancelled?.()) {
+      sendCancelled();
+      return;
+    }
     // 流正常结束但无 result 消息（异常终止）
     const timedOutText = idleTripped
       ? idleFailText()
       : '聊天回合超过时限被截断——可重发消息重试（上轮内容已入会话记录）';
     fail(timedOut || idleTripped ? 'timeout' : 'executor_error', timedOut || idleTripped ? timedOutText : NO_RESULT);
   } catch (err) {
+    if (deps.isCancelled?.()) {
+      sendCancelled();
+      return;
+    }
     if (idleTripped) fail('timeout', idleFailText());
     else if (timedOut || controller.signal.aborted) fail('timeout', '聊天回合超过时限被截断——可重发消息重试（上轮内容已入会话记录）');
     else fail('executor_error', err instanceof Error ? err.message : String(err));

@@ -152,8 +152,10 @@ export interface ChatMessageRow {
   role: 'user' | 'agent' | 'system';
   kind: 'message' | 'summarize_request' | 'summary' | 'task_progress' | 'question';
   content: string;
-  status: 'pending' | 'replied' | 'failed';
+  status: 'pending' | 'replied' | 'failed' | 'cancelled';
   error: string | null;
+  /** 编辑重发时间戳（T-137：用户消息原址覆盖重发后落 now；未编辑/非用户行 null） */
+  edited_at: string | null;
   /** 用户随消息上传的图片元数据 JSON 数组 [{id,filename,mime_type,size}]（无图 null） */
   attachments_json: string | null;
   /** 任务进度里程碑（T-γ CHAT_MILESTONES：started/complete/failed/cancelled；

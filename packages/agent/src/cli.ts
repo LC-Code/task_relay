@@ -104,6 +104,10 @@ async function main(): Promise<void> {
   const activeBaselineCommits = new Map<string, string | null>();
   /** 在跑执行器键集（task_id | chat-<id>）：drain 门禁查询源（upgrade_deferred running/chat 清单） */
   const runningExecutions = new Set<string>();
+  /** 聊天回合中断请求登记（T-137）：chat_cancel 帧到达即登记 `chat-<chat_id>` + abort 控制器；
+   *  runChat 经 isCancelled 缝感知（起跑前取消/流终止/result 竞态统一回 chat_cancelled）。
+   *  onRunEnd 清理防残留（同会话下一回合误取消） */
+  const cancelledChats = new Set<string>();
   /** task_id → 伴随会话内部 id（T-γ）：assign.chat_id 登记，answer 接续 run 无 assign 帧——
    *  经此映射携带 chat_id 续传里程碑 chat_progress；终态帧删除（与活动状态同步清理） */
   const taskChatIds = new Map<string, number>();
@@ -836,7 +840,9 @@ async function main(): Promise<void> {
           onRunEnd: (key) => {
             runningExecutions.delete(key);
             aborts.delete(key);
+            cancelledChats.delete(key); // T-137 中断请求登记清理（防同会话下一回合误取消）
           },
+          isCancelled: (key) => cancelledChats.has(key),
           permissionMode: PERMISSION_MAP[cfg.permission_mode] ?? 'dontAsk',
           allowDangerouslySkipPermissions: cfg.permission_mode === 'bypass',
           sdkOptions: machineSdkOptions(),
@@ -856,6 +862,19 @@ async function main(): Promise<void> {
       /* ---------- T-δ 执行中用户指令注入：hub 确认注入后下发（断线对账重发同入口，按
          *  message_id 幂等）——桥写入在跑执行器 stdin（回合边界生效）或持有待下一轮 run；
          *  无活动任务状态（任务已终态/本机无此任务）→ ack dropped（hub 收敛状态） ---------- */
+      /* ---------- T-137 聊天回合中断：hub 下发 chat_cancel（web 中断按钮经 REST 校验后转发）→
+         登记中断请求 + abort 当前回合 CLI 控制器（key=`chat-<chat_id>`）；runChat 经 isCancelled
+         感知后回 chat_cancelled（partial 原文 + session_id）。仅在跑回合登记（runningExecutions
+         覆盖 onRunStart→makeQuery 登记窗口）——无在跑回合的帧忽略：防登记残留致同会话下一
+         回合起跑即误取消（hub 侧行已 cancelled 自洽，无 partial 可丢） ---------- */
+      case 'chat_cancel': {
+        const chatKey = `chat-${Number(frame.chat_id)}`;
+        if (runningExecutions.has(chatKey)) {
+          cancelledChats.add(chatKey);
+          aborts.get(chatKey)?.abort();
+        }
+        return;
+      }
       case 'task_inject': {
         handleTaskInjectFrame(frame as never as { task_id: string; message_id: number; content: string }, {
           getBridge: (taskId) => taskInjectors.get(taskId),

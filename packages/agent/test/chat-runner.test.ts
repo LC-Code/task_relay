@@ -646,3 +646,111 @@ describe('双轨超时与工具活动帧（T-102）', () => {
     expect(after).toHaveLength(0);
   });
 });
+
+describe('T-137 人类中断（chat_cancel → chat_cancelled 回执）', () => {
+  it('起跑前已取消（cancel 帧早于 query 登记到达）→ 立即 chat_cancelled，不启 CLI 子进程', async () => {
+    const { frames, conn } = collector();
+    let queryCalled = false;
+    const deps: ChatRunnerDeps = {
+      query: () => {
+        queryCalled = true;
+        return gen([initMsg, resultMsg()]);
+      },
+      isCancelled: () => true,
+    };
+    await runChat(conn, baseFrame, deps);
+    expect(queryCalled).toBe(false);
+    expect(frames).toHaveLength(1);
+    expect(frames[0]).toMatchObject({ type: 'chat_cancelled', chat_id: 7, message_id: 42 });
+    expect(frames[0]!.partial_result).toBeUndefined(); // 未产出文本不携
+  });
+
+  it('流中途 abort（生成器抛错）→ chat_cancelled 携 partial 原文与 session_id（非 chat_fail timeout）', async () => {
+    const { frames, conn } = collector();
+    let cancelled = false;
+    const deps: ChatRunnerDeps = {
+      query: async function* (): AsyncGenerator<unknown> {
+        yield initMsg;
+        yield textMsg('中断前的半截回复');
+        cancelled = true; // chat_cancel 帧到达（cli.ts 登记 + abort）
+        throw new Error('aborted');
+      },
+      isCancelled: () => cancelled,
+    };
+    await runChat(conn, baseFrame, deps);
+    expect(frames).toHaveLength(1);
+    expect(frames[0]).toMatchObject({
+      type: 'chat_cancelled',
+      chat_id: 7,
+      message_id: 42,
+      session_id: 'cli-sess-1',
+      partial_result: '中断前的半截回复',
+    });
+  });
+
+  it('取消与 result success 竞态（流消费中 cancel 帧到达，先于回传处理）→ chat_cancelled 优先（partial=全文）', async () => {
+    const { frames, conn } = collector();
+    let cancelled = false;
+    const deps: ChatRunnerDeps = {
+      query: async function* (): AsyncGenerator<unknown> {
+        yield initMsg;
+        yield textMsg('完整回复');
+        cancelled = true; // chat_cancel 帧在 result 处理前到达
+        yield resultMsg();
+      },
+      isCancelled: () => cancelled,
+    };
+    await runChat(conn, baseFrame, deps);
+    expect(frames).toHaveLength(1);
+    expect(frames[0]).toMatchObject({ type: 'chat_cancelled', partial_result: '完整回复' });
+  });
+
+  it('流正常结束无 result + 已取消 → chat_cancelled（不误判 timeout/executor_error）', async () => {
+    const { frames, conn } = collector();
+    let cancelled = false;
+    const deps: ChatRunnerDeps = {
+      query: async function* (): AsyncGenerator<unknown> {
+        yield initMsg;
+        yield textMsg('半截');
+        cancelled = true;
+        // 无 result 直接结束（abort 后流终止形态之一）
+      },
+      isCancelled: () => cancelled,
+    };
+    await runChat(conn, baseFrame, deps);
+    expect(frames).toHaveLength(1);
+    expect(frames[0]).toMatchObject({ type: 'chat_cancelled', partial_result: '半截' });
+  });
+
+  it('未取消（isCancelled 缺省/false）→ 原路径不变（chat_reply）', async () => {
+    const { frames, conn } = collector();
+    const deps: ChatRunnerDeps = {
+      query: () => gen([initMsg, textMsg('答'), resultMsg()]),
+      isCancelled: () => false,
+    };
+    await runChat(conn, baseFrame, deps);
+    expect(frames).toHaveLength(1);
+    expect(frames[0]).toMatchObject({ type: 'chat_reply' });
+  });
+
+  it('handleChatAssign 透传 isCancelled（key 闭包缝）：登记取消 → 起跑即回执', async () => {
+    const { frames, conn } = collector();
+    await handleChatAssign(
+      conn,
+      baseFrame,
+      {
+        isDraining: () => false,
+        assertWorkdirAllowed: () => undefined,
+        makeQuery: () => () => gen([initMsg, resultMsg()]),
+        onRunStart: () => undefined,
+        onRunEnd: () => undefined,
+        defaultTimeoutS: 300,
+        isCancelled: (key) => key === 'chat-7',
+      },
+    );
+    // handleChatAssign 为 void 异步（runChat 不 await）——等微任务队列排空
+    await new Promise((r) => setTimeout(r, 0));
+    expect(frames.some((f) => f.type === 'chat_cancelled')).toBe(true);
+    expect(frames.some((f) => f.type === 'chat_reply')).toBe(false);
+  });
+});

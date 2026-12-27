@@ -142,8 +142,10 @@ export type ChatRole = (typeof CHAT_ROLES)[number];
 export const CHAT_MESSAGE_KINDS = ['message', 'summarize_request', 'summary', 'task_progress', 'tool_activity', 'question', 'session_read'] as const;
 export type ChatMessageKind = (typeof CHAT_MESSAGE_KINDS)[number];
 
-/** 聊天消息回合状态：pending=等待 Agent 回复；replied=已回复；failed=失败（error 列存原因） */
-export const CHAT_TURN_STATUSES = ['pending', 'replied', 'failed'] as const;
+/** 聊天消息回合状态：pending=等待 Agent 回复；replied=已回复；failed=失败（error 列存原因）；
+ *  cancelled=回合被人类中断（T-137：chat_cancel 帧终止当前回合——用户行置 cancelled，Agent 已产出的
+ *  不完整回复以 agent 行 status=cancelled 保留原文标记，页面折叠展示） */
+export const CHAT_TURN_STATUSES = ['pending', 'replied', 'failed', 'cancelled'] as const;
 export type ChatTurnStatus = (typeof CHAT_TURN_STATUSES)[number];
 
 /** chat_fail 帧原因枚举 */
@@ -226,8 +228,11 @@ export const CHAT_PROGRESS_MAX_PER_TASK = 30;
  *  cache_clear_unsupported——旧 agent 无缓存模块，帧被安全忽略但 ack 永不会回，须前置拒绝）。
  *  managed=Manager 托管形态（T-136：agent 进程由机器级 taskrelay-manager spawn——worker 环境注入
  *  TASKRELAY_MANAGER=1 时声明；hub 只持久化透出，Agents 页据此渲染「Manager 托管/独立运行」徽章。
- *  纯展示语义：hub 不以该 cap 做任何行为分支；旧 agent 无此标记 → web 缺省显示「独立运行」）。 */
-export const AGENT_CAPS = ['upgrade', 'inject', 'cache_clear', 'managed'] as const;
+ *  纯展示语义：hub 不以该 cap 做任何行为分支；旧 agent 无此标记 → web 缺省显示「独立运行」）。
+ *  chat_cancel=聊天回合中断（T-137 chat_cancel/chat_cancelled 帧；hub 对无此 cap 的 agent 拒绝
+ *  cancel_unsupported 且 web 隐藏中断按钮——旧 agent 帧被安全忽略但回合同步取消不会发生，
+ *  须前置拒绝防半态：用户行已 cancelled 而 agent 仍在跑）。 */
+export const AGENT_CAPS = ['upgrade', 'inject', 'cache_clear', 'managed', 'chat_cancel'] as const;
 export type AgentCap = (typeof AGENT_CAPS)[number];
 
 /** 推送升级失败阶段（upgrade_failed.stage，§6 帧表）：download/sha256 校验/换包/依赖/任务回滚/监督器重启 */

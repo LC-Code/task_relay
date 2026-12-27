@@ -226,6 +226,33 @@ export const ChatToolActivitySchema = z
   })
   .strict();
 
+/** Hub→Agent：中断聊天回合（T-137，回合粒度、独立于任务 cancel 链）。web 点中断按钮 → hub REST
+ *  校验归属+caps（无 chat_cancel cap 的 agent 409 cancel_unsupported，不产生半态）→ 用户行置
+ *  cancelled + 本帧下发；Agent 终止当前回合 CLI 子进程（aborts key=`chat-<chat_id>`）后回
+ *  chat_cancelled（携不完整回复原文与 session_id）。旧 agent 不识别此帧（unknown-frame 安全
+ *  忽略）——hub 以 caps 前置拒绝防「用户行已 cancelled 而 agent 仍在跑」半态。 */
+export const ChatCancelSchema = z
+  .object({
+    type: z.literal('chat_cancel'),
+    chat_id: z.number().int().min(1),
+    message_id: z.number().int().min(1),
+  })
+  .strict();
+
+/** Agent→Hub：聊天回合中断回执（T-137）。partial_result = 中断时已收集的不完整回复原文
+ *  （空/未产出 → 不携；hub 落 agent 行 status=cancelled 保留原文标记，页面折叠展示）；
+ *  session_id = 当前 CLI 会话 id（init 已到达才携——resume 接续性保持，中断回合内容已入会话文件）。
+ *  hub 幂等处理（回合行已 cancelled → 仅补 partial 行/session_id；迟到/重复帧 stale 安全）。 */
+export const ChatCancelledSchema = z
+  .object({
+    type: z.literal('chat_cancelled'),
+    chat_id: z.number().int().min(1),
+    message_id: z.number().int().min(1),
+    session_id: z.string().min(1).max(64).optional(),
+    partial_result: z.string().max(TEXT_MAX).optional(),
+  })
+  .strict();
+
 /* ---------- 执行中用户指令注入（T-δ：判定确认后回合边界注入任务 CLI 会话） ---------- */
 
 /** Agent→Hub：注入状态回执。queued=已持有待写入（等回合边界/下一轮 run；hub 侧仍为 queued）；
@@ -316,6 +343,7 @@ export const AGENT_UP_FRAME = z.discriminatedUnion('type', [
   ChatFailSchema,
   ChatProgressSchema,
   ChatToolActivitySchema,
+  ChatCancelledSchema,
   TaskInjectAckSchema,
   TaskLiveDiffSchema,
   UpgradeAcceptedSchema,
@@ -442,6 +470,7 @@ export const AGENT_DOWN_FRAME = z.discriminatedUnion('type', [
   AssignSchema,
   ChatAssignSchema,
   TaskInjectSchema,
+  ChatCancelSchema,
   CancelSchema,
   AnswerSchema,
   PongSchema,

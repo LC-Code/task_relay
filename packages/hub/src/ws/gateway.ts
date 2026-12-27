@@ -668,6 +668,22 @@ export async function wsGateway(app: FastifyInstance, opts: GatewayOptions = {})
         });
         return;
       }
+      /* ---------- 回合中断回执（T-137）：chat_cancelled = Agent 终止当前回合后上行
+         （携不完整回复原文 partial_result 与 session_id）。服务层幂等落 cancelled 用户行 +
+         partial agent 行 + session_id 回写 → chat.event 推会话属主（中断气泡标记实时收敛） ---------- */
+      case 'chat_cancelled': {
+        const res = chatService.handleChatCancelled(db, frame as never, agent.user_id, agent.project_id);
+        if (!res.ok) {
+          if (res.code !== 'stale') app.log.warn({ frame }, 'chat_cancelled rejected');
+          return;
+        }
+        wsHub.pushUser(agent.user_id, {
+          type: 'chat.event',
+          session_id: Number(frame.chat_id),
+          message: chatService.toChatMessageDTO(res.message),
+        });
+        return;
+      }
       /* ---------- 任务进度回传（T-γ）：chat_progress = Agent 里程碑一句话 → 落库 task_progress 消息
          → 会话属主实时下行（REST 轮询兜底不变）。纯下行：不触发 chat_assign 回合、不占会话 busy；
          校验/配额在服务层（归属/绑定/非终态/progress_cap）——拒绝帧仅日志不回执（best-effort 通道） ---------- */

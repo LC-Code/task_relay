@@ -149,6 +149,7 @@ export function toChatMessageDTO(row: ChatMessageRow): ChatMessageDTO {
     tool: null, // 持久化行恒 null（tool 仅 chat.event 下行的 tool_activity 合成行携带，T-102）
     options_json: row.options_json ?? null, // T-116：question 行携选项数组 JSON，其余 null
     task_public_id: row.task_public_id ?? null, // T-127：进度行归属任务编号（历史旧行 null）
+    edited_at: row.edited_at ?? null, // T-137：编辑重发标记（未编辑/非用户行 null）
     created_at: row.created_at,
   };
 }
@@ -608,6 +609,7 @@ export function buildSessionReadMessage(sessionId: number): ChatMessageDTO {
     verdict: null,
     tool: null,
     options_json: null,
+    edited_at: null, // 合成行恒 null（edited_at 仅持久化用户行携带，T-137）
     created_at: new Date().toISOString(),
   };
 }
@@ -682,7 +684,7 @@ function buildAssignFrame(
   project: ProjectRow | null,
   agent: AgentRow | null,
   resume: string | undefined,
-  images?: ChatImageAttachment[],
+  images?: readonly ChatImageAttachment[],
 ): ChatDispatch['frame'] {
   return {
     type: 'chat_assign',
@@ -784,22 +786,30 @@ export function postChatMessageForUser(
   advanceReadCursor(db, session.id, row.id);
   // 绑定随派发更新（T-135）：本回合派发 Agent 即新绑定（指定/绑定 Agent 离线回退后绑定同步落库）
   db.prepare('UPDATE chat_sessions SET agent_id = ? WHERE id = ?').run(agentId, session.id);
-  if (injectFlow) {
-    const prompt = buildInjectVerdictPrompt(boundTask!, content, refs.attachments);
-    return {
-      ok: true,
-      message: row,
-      dispatch: { agentId, frame: buildAssignFrame(session, row, prompt, project, getAgentById(db, agentId), undefined, refs.attachments) },
-    };
+  return { ok: true, message: row, dispatch: buildTurnDispatch(db, session, row, content, project, agentId, boundTask, refs.attachments) };
+}
+
+/** 回合派发组装（T-137 抽取自 postChatMessageForUser，编辑重发复用）：T-δ 路由——会话有活跃
+ *  绑定任务 → 判定回合 prompt（独立会话无 resume）；否则常规转写 prompt + 会话 resume 接续。
+ *  返回派发意图（agentId + chat_assign 帧），由调用方落库后 agentSend */
+function buildTurnDispatch(
+  db: Database.Database,
+  session: ChatSessionRow,
+  row: ChatMessageRow,
+  content: string,
+  project: ProjectRow | null,
+  agentId: number,
+  boundTask: TaskRow | null,
+  attachments: readonly ChatImageAttachment[],
+): ChatDispatch {
+  if (boundTask !== null) {
+    const prompt = buildInjectVerdictPrompt(boundTask, content, attachments);
+    return { agentId, frame: buildAssignFrame(session, row, prompt, project, getAgentById(db, agentId), undefined, attachments) };
   }
-  const prompt = buildChatTurnPrompt(db, session, content, project, refs.attachments);
+  const prompt = buildChatTurnPrompt(db, session, content, project, attachments);
   return {
-    ok: true,
-    message: row,
-    dispatch: {
-      agentId,
-      frame: buildAssignFrame(session, row, prompt, project, getAgentById(db, agentId), session.session_id ?? undefined, refs.attachments),
-    },
+    agentId,
+    frame: buildAssignFrame(session, row, prompt, project, getAgentById(db, agentId), session.session_id ?? undefined, attachments),
   };
 }
 
@@ -1115,6 +1125,122 @@ export function handleChatFail(
   return { ok: true, message };
 }
 
+/* ---------- 回合中断与编辑重发（T-137） ---------- */
+
+/** 中断当前回合（web 中断按钮 → routes 校验归属+caps 后调用）：最新 pending 行置 cancelled
+ *  （T-δ 判定回合随中断终止：inject_state judging → dropped）；调用方随后下发 chat_cancel 帧
+ *  （agent 终止 CLI 子进程后回 chat_cancelled 补不完整回复原文与 session_id）。
+ *  无 pending 行 → no_pending_turn（409：重复中断/回合已结束，幂等无副作用） */
+export function cancelChatTurnForUser(
+  db: Database.Database,
+  userId: number,
+  sessionId: number,
+): ChatServiceResult<{ message: ChatMessageRow }> {
+  const session = getChatSessionRow(db, sessionId, userId);
+  if (!session) return { ok: false, code: 'not_found' };
+  expireStaleChatTurns(db, session.id);
+  const turn = db
+    .prepare("SELECT * FROM chat_messages WHERE chat_session_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1")
+    .get(session.id) as ChatMessageRow | undefined;
+  if (!turn) return { ok: false, code: 'no_pending_turn' };
+  db.transaction(() => {
+    db.prepare("UPDATE chat_messages SET status = 'cancelled' WHERE id = ?").run(turn.id);
+    if (turn.inject_state === 'judging') {
+      db.prepare("UPDATE chat_messages SET inject_state = 'dropped' WHERE id = ?").run(turn.id);
+    }
+    db.prepare("UPDATE chat_sessions SET updated_at = datetime('now') WHERE id = ?").run(session.id);
+  })();
+  const message = db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(turn.id) as ChatMessageRow;
+  return { ok: true, message };
+}
+
+/** chat_cancelled 回执（agent 终止当前回合后上行）：用户行置 cancelled（routes 中断路径已置 →
+ *  此处补 pending 边缘态）；partial_result 非空 → 落 agent 行 status=cancelled 保留原文标记
+ *  （页面折叠展示；同回合已有 partial 行 → 幂等不重落）；session_id 回写保持 resume 接续性
+ *  （中断回合内容已入 CLI 会话文件，下一轮 resume 不丢上下文）。返回待推行（partial 行优先，
+ *  无 partial → 用户行）供 gateway 推 chat.event */
+export function handleChatCancelled(
+  db: Database.Database,
+  frame: { chat_id: number; message_id: number; session_id?: string; partial_result?: string },
+  agentUserId: number,
+  agentProjectId: number,
+): ChatServiceResult<{ message: ChatMessageRow }> {
+  const session = db.prepare('SELECT * FROM chat_sessions WHERE id = ?').get(frame.chat_id) as ChatSessionRow | undefined;
+  if (!session || session.user_id !== agentUserId || session.project_id !== agentProjectId) return { ok: false, code: 'not_found' };
+  const turn = db
+    .prepare('SELECT * FROM chat_messages WHERE id = ? AND chat_session_id = ?')
+    .get(frame.message_id, frame.chat_id) as ChatMessageRow | undefined;
+  if (!turn) return { ok: false, code: 'stale' };
+  // 幂等防御：同回合已落 partial 行（重复/迟到帧）→ 不重落（agent 每回合单点单发，风险极低）
+  const existing = db
+    .prepare("SELECT id FROM chat_messages WHERE chat_session_id = ? AND role = 'agent' AND kind = 'message' AND status = 'cancelled' AND id > ? LIMIT 1")
+    .get(frame.chat_id, turn.id) as { id: number } | undefined;
+  const partial = typeof frame.partial_result === 'string' ? frame.partial_result.trim() : '';
+  let partialRowId = 0;
+  db.transaction(() => {
+    if (turn.status === 'pending') {
+      db.prepare("UPDATE chat_messages SET status = 'cancelled' WHERE id = ?").run(turn.id);
+      if (turn.inject_state === 'judging') {
+        db.prepare("UPDATE chat_messages SET inject_state = 'dropped' WHERE id = ?").run(turn.id);
+      }
+    }
+    if (partial !== '' && existing === undefined) {
+      const info = db
+        .prepare("INSERT INTO chat_messages (chat_session_id, role, kind, content, status) VALUES (?, 'agent', 'message', ?, 'cancelled')")
+        .run(session.id, partial);
+      partialRowId = Number(info.lastInsertRowid);
+    }
+    if (typeof frame.session_id === 'string' && frame.session_id !== '') {
+      db.prepare("UPDATE chat_sessions SET session_id = ?, updated_at = datetime('now') WHERE id = ?").run(frame.session_id, session.id);
+    }
+  })();
+  const message = db
+    .prepare('SELECT * FROM chat_messages WHERE id = ?')
+    .get(partialRowId > 0 ? partialRowId : turn.id) as ChatMessageRow;
+  return { ok: true, message };
+}
+
+/** 编辑重发（T-137）：用户消息原址覆盖（content + edited_at 标记）并以新内容续起新回合——
+ *  status 重置 pending、error 清空、inject_state 按 T-δ 路由重置（绑定任务在 → judging）；
+ *  图片附件不变（仅改措辞）。守卫同发消息：active 会话 + 无在跑回合 + 消息上限；
+ *  行守卫：role=user + kind=message + 非 pending（在跑回合不可编辑——先中断再编辑）。
+ *  上下文语义：CLI 会话 resume 不丢——旧措辞与中断/旧回复留在会话与时间线，Agent 感知措辞变更 */
+export function editChatMessageForUser(
+  db: Database.Database,
+  userId: number,
+  sessionId: number,
+  messageId: number,
+  content: string,
+  agentId: number,
+): ChatServiceResult<{ message: ChatMessageRow; dispatch: ChatDispatch }> {
+  const session = getChatSessionRow(db, sessionId, userId);
+  if (!session) return { ok: false, code: 'not_found' };
+  expireStaleChatTurns(db, session.id);
+  const guard = chatTurnGuard(db, session);
+  if (guard) return { ok: false, code: guard };
+  const row = db
+    .prepare('SELECT * FROM chat_messages WHERE id = ? AND chat_session_id = ?')
+    .get(messageId, session.id) as ChatMessageRow | undefined;
+  if (!row || row.role !== 'user' || row.kind !== 'message' || row.status === 'pending') {
+    return { ok: false, code: 'not_editable' };
+  }
+  const project = getProject(db, session.project_id, userId);
+  const boundTask = activeBoundTaskOf(db, session.id);
+  db.transaction(() => {
+    db.prepare(
+      "UPDATE chat_messages SET content = ?, edited_at = datetime('now'), status = 'pending', error = NULL, inject_state = ? WHERE id = ?",
+    ).run(content, boundTask !== null ? 'judging' : null, row.id);
+    db.prepare('UPDATE chat_sessions SET agent_id = ? WHERE id = ?').run(agentId, session.id);
+    db.prepare("UPDATE chat_sessions SET updated_at = datetime('now') WHERE id = ?").run(session.id);
+  })();
+  const updated = db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(row.id) as ChatMessageRow;
+  return {
+    ok: true,
+    message: updated,
+    dispatch: buildTurnDispatch(db, session, updated, content, project, agentId, boundTask, parseChatAttachments(row.attachments_json)),
+  };
+}
+
 /* ---------- 任务进度进伴随会话（T-γ：chat_progress 帧 → task_progress 消息） ---------- */
 
 /**
@@ -1183,6 +1309,7 @@ export function handleChatToolActivity(
     tool: frame.tool,
     options_json: null, // 合成行恒 null（options_json 仅持久化 question 行携带，T-116）
     task_public_id: null, // 合成行恒 null（task_public_id 仅持久化 task_progress 行携带，T-127）
+    edited_at: null, // 合成行恒 null（edited_at 仅持久化用户行携带，T-137）
     created_at: new Date().toISOString(),
   };
   return { ok: true, sessionId: session.id, message };

@@ -211,6 +211,14 @@ export function AgentChatPanel({
   // T-δ 注入确认：单卡在途防抖（禁双击/并发确认）+ 卡内错误行（保留在其他卡片外）
   const [injectBusyId, setInjectBusyId] = useState<number | null>(null);
   const [injectError, setInjectError] = useState<{ messageId: number; code: string } | null>(null);
+  // T-137 中断与编辑重发：中断按钮能力（详情响应 cancel_supported；旧 hub 缺省 false 隐藏）+
+  // 在途防抖；编辑态单卡（editingId）+ 文本草稿；中断回复折叠展开集（cancelled agent 行）
+  const [cancelSupported, setCancelSupported] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [editText, setEditText] = useState('');
+  const [editBusy, setEditBusy] = useState(false);
+  const [expandedCancelled, setExpandedCancelled] = useState<ReadonlySet<number>>(new Set());
   // T-102 回合内工具活动（「思考中」气泡下活动条）：chat_tool_activity 帧经 chat.event 合成行
   // 下发（kind=tool_activity、id=-(回合 message_id)、不落库）——帧处理层拦截，不入消息流
   const [activity, setActivity] = useState<ChatActivityState>({ turnId: null, rows: [] });
@@ -312,6 +320,8 @@ export function AgentChatPanel({
         setMessages(res.messages);
         setSess(res.session);
         setPollError(null);
+        // T-137 中断按钮能力随详情回写（旧 hub 无字段 → 缺省 false 隐藏中断入口）
+        setCancelSupported(res.cancel_supported === true);
         detectSummary(res);
       } catch (err) {
         if (alive) setPollError(err instanceof ApiError ? err.code : 'poll_failed');
@@ -537,6 +547,61 @@ export function AgentChatPanel({
     }
   };
 
+  /** 中断当前回合（T-137）：pending 期间发送按钮切换为中断按钮 → POST cancel → 用户行本地
+   *  替换为 cancelled（chat.event 实时帧同帧冗余合并）；输入框内容保留（用户可接着编辑重发）。
+   *  旧 agent 无 chat_cancel cap → hub 409 cancel_unsupported（错误入 sendError 行） */
+  const cancelTurn = async (): Promise<void> => {
+    if (sessionId === null || !pending || cancelling) return;
+    setCancelling(true);
+    setSendError(null);
+    try {
+      const updated = await api.cancelChatTurn(sessionId);
+      setMessages((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+    } catch (err) {
+      setSendError(err instanceof ApiError ? err.code : 'cancel_failed');
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  /** 编辑重发（T-137）：用户气泡原地进入编辑态 → 保存 = 原址覆盖（edited_at 标记）+ 新内容
+   *  续起新回合（hub resume 会话上下文不丢）；本地先行替换行（status 重置 pending → 思考气泡
+   *  即显）；空文本/内容未变 → 直接退出编辑态（无副作用） */
+  const startEdit = (m: ChatMessage): void => {
+    setEditingId(m.id);
+    setEditText(m.content);
+  };
+
+  const submitEdit = async (m: ChatMessage): Promise<void> => {
+    if (sessionId === null || editBusy) return;
+    const content = editText.trim();
+    if (content === '' || content === m.content) {
+      setEditingId(null);
+      return;
+    }
+    setEditBusy(true);
+    setSendError(null);
+    try {
+      const updated = await api.editChatMessage(sessionId, m.id, content);
+      setMessages((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+      setEditingId(null);
+    } catch (err) {
+      setSendError(err instanceof ApiError ? err.code : 'edit_failed');
+    } finally {
+      setEditBusy(false);
+    }
+  };
+
+  /** 中断回复折叠展开切换（T-137：cancelled agent 行默认折叠，点击展开全文） */
+  const toggleCancelled = (id: number): void => {
+    setExpandedCancelled((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
   /** 注入/忽略确认（T-δ 判定卡片按钮）：confirm 态用户消息 → POST inject → 本地先行替换
    *  （chat.event 实时帧与轮询同帧冗余合并）；错误入卡内错误行（频控/能力/终态守卫人话文案） */
   const confirmInject = async (m: ChatMessage, action: 'inject' | 'ignore'): Promise<void> => {
@@ -723,14 +788,62 @@ export function AgentChatPanel({
               </div>
             ) : (
             <div key={m.id} className={`chat-msg chat-msg-${m.role}`} data-testid={`chat-msg-${m.role}`}>
-              {/* Agent 回复以共享 Markdown 组件渲染（P1；```svg 围栏 → 线框图）；用户消息保持纯文本 + 图片缩略图 */}
+              {/* Agent 回复以共享 Markdown 组件渲染（P1；```svg 围栏 → 线框图）；用户消息保持纯文本 + 图片缩略图。
+                  T-137 中断回复（status=cancelled）：保留原文 + 中断标记，默认折叠单行预览、点击展开 */}
               {m.role === 'agent' ? (
-                <div className="chat-bubble chat-bubble-md">
-                  <Markdown content={m.content} />
-                </div>
+                m.status === 'cancelled' ? (
+                  <div className="chat-bubble chat-bubble-cancelled" data-testid={`chat-cancelled-reply-${m.id}`}>
+                    <div className="chat-cancelled-head">
+                      <span className="chat-cancelled-mark">
+                        <Icon name="ban" size={12} />
+                        该回复已被中断
+                      </span>
+                      <button
+                        type="button"
+                        className="chat-cancelled-toggle"
+                        data-testid={`chat-cancelled-toggle-${m.id}`}
+                        onClick={() => toggleCancelled(m.id)}
+                      >
+                        {expandedCancelled.has(m.id) ? '收起' : '展开'}
+                      </button>
+                    </div>
+                    {expandedCancelled.has(m.id) ? (
+                      <Markdown content={m.content} />
+                    ) : (
+                      <p className="chat-cancelled-preview">
+                        {m.content.replace(/\s+/g, ' ').trim().slice(0, 80)}
+                        {m.content.trim().length > 80 ? '…' : ''}
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="chat-bubble chat-bubble-md">
+                    <Markdown content={m.content} />
+                  </div>
+                )
               ) : (
                 <div className="chat-bubble">
-                  {m.content}
+                  {editingId === m.id ? (
+                    <textarea
+                      className="chat-edit-textarea"
+                      data-testid={`chat-edit-textarea-${m.id}`}
+                      aria-label="编辑消息"
+                      value={editText}
+                      rows={3}
+                      maxLength={CHAT_TEXT_MAX}
+                      onChange={(e) => setEditText(e.target.value)}
+                    />
+                  ) : (
+                    <>
+                      {m.content}
+                      {/* T-137 已编辑标记（edited_at 非空：原址覆盖重发过） */}
+                      {m.edited_at ? (
+                        <span className="chat-edited-mark" data-testid={`chat-edited-mark-${m.id}`}>
+                          已编辑
+                        </span>
+                      ) : null}
+                    </>
+                  )}
                   {(m.attachments?.length ?? 0) > 0 ? (
                     <div className="chat-msg-images" data-testid="chat-msg-images">
                       {m.attachments?.map((a) => {
@@ -763,6 +876,48 @@ export function AgentChatPanel({
                   ) : null}
                 </div>
               )}
+              {/* T-137 编辑重发入口（用户消息行、非在跑回合、会话可写）：单卡编辑态——气泡内
+                  textarea 原地编辑 + 保存/取消操作行；保存 = 原址覆盖 + 新内容续起新回合 */}
+              {m.role === 'user' && m.kind === 'message' && m.status !== 'pending' && !closed ? (
+                editingId === m.id ? (
+                  <div className="chat-edit-actions" data-testid={`chat-edit-actions-${m.id}`}>
+                    <button
+                      type="button"
+                      data-testid={`chat-edit-save-${m.id}`}
+                      disabled={editBusy || editText.trim() === '' || editText.trim() === m.content}
+                      onClick={() => void submitEdit(m)}
+                    >
+                      {editBusy ? '保存中…' : '保存重发'}
+                    </button>
+                    <button
+                      type="button"
+                      className="chat-edit-cancel"
+                      data-testid={`chat-edit-cancel-${m.id}`}
+                      disabled={editBusy}
+                      onClick={() => setEditingId(null)}
+                    >
+                      取消
+                    </button>
+                  </div>
+                ) : editingId === null ? (
+                  <button
+                    type="button"
+                    className="chat-edit-btn"
+                    data-testid={`chat-edit-btn-${m.id}`}
+                    onClick={() => startEdit(m)}
+                  >
+                    <Icon name="square-pen" size={12} />
+                    编辑重发
+                  </button>
+                ) : null
+              ) : null}
+              {/* T-137 中断标记：用户行 status=cancelled（回合被人类中断——气泡保留原文 + 标记行） */}
+              {m.role === 'user' && m.status === 'cancelled' ? (
+                <div className="chat-msg-cancelled" data-testid={`chat-cancelled-mark-${m.id}`}>
+                  <Icon name="ban" size={12} />
+                  本回合已中断（可编辑重发）
+                </div>
+              ) : null}
               {m.status === 'failed' ? (
                 <div className="chat-msg-error" role="alert" data-testid="chat-msg-error">
                   <span>{chatErrorText(m.error)}</span>
@@ -935,10 +1090,27 @@ export function AgentChatPanel({
             onKeyDown={onKeyDown}
             onPaste={images.onPaste}
           />
-          <button type="submit" data-testid="chat-send" disabled={!canSubmit}>
-            <Icon name="send" />
-            {sending ? '发送中…' : '发送'}
-          </button>
+          {/* T-137 中断按钮：Agent 回复期间（pending）发送按钮切换为中断——点击终止当前回合；
+              回合结束恢复发送。旧 agent 无 chat_cancel cap（cancel_supported=false）→ 保持原
+              禁用发送按钮（降级隐藏中断入口，不产生半态） */}
+          {pending && cancelSupported ? (
+            <button
+              type="button"
+              className="chat-cancel-btn"
+              data-testid="chat-cancel"
+              disabled={cancelling}
+              title="终止 Agent 当前回复（可编辑消息后重发）"
+              onClick={() => void cancelTurn()}
+            >
+              <Icon name="square" />
+              {cancelling ? '中断中…' : '中断'}
+            </button>
+          ) : (
+            <button type="submit" data-testid="chat-send" disabled={!canSubmit}>
+              <Icon name="send" />
+              {sending ? '发送中…' : '发送'}
+            </button>
+          )}
         </div>
       </form>
 

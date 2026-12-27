@@ -448,6 +448,22 @@ export class ApiClient {
     return res.message;
   }
 
+  /** 中断当前回合（T-137）：用户行置 cancelled + hub 下发 chat_cancel 终止 agent 回合；
+   *  409 cancel_unsupported（旧 agent 无 chat_cancel cap）/no_pending_turn（重复中断）/no_agent_online。
+   *  返回更新后消息行（status=cancelled——chat.event 实时帧同帧冗余合并） */
+  async cancelChatTurn(id: number): Promise<ChatMessage> {
+    const res = await this.request<{ message: ChatMessage }>('POST', `/api/chat/sessions/${id}/cancel`, {});
+    return res.message;
+  }
+
+  /** 编辑重发（T-137）：用户消息原址覆盖（edited_at 标记）+ 新内容续起新回合（resume 上下文不丢）；
+   *  409 not_editable（在跑回合/非用户消息行）/turn_in_progress/session_closed；
+   *  返回更新后消息行（status 重置 pending） */
+  async editChatMessage(id: number, messageId: number, content: string): Promise<ChatMessage> {
+    const res = await this.request<{ message: ChatMessage }>('POST', `/api/chat/sessions/${id}/messages/${messageId}/edit`, { content });
+    return res.message;
+  }
+
   /** 复活会话并携首条消息（T-80 接续复活）：converted 会话发起接续任务时，首条消息发出即
    *  Hub 原子完成 converted → active + 落首条 + 派发 chat_assign；仅 converted 放行
    *  （409 session_not_active）；复活≠绑定——绑定发生在接续任务创建时，放弃建任务无损 */
