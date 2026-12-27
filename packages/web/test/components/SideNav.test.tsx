@@ -89,6 +89,17 @@ describe('SideNav 侧边导航', () => {
     expect(screen.getByTestId('nav-stats')).toHaveAttribute('aria-current', 'page');
   });
 
+  it('工作报告入口常驻（nav-reports → #/reports，T-138）；reports 路由高亮', () => {
+    renderNav();
+    const item = within(screen.getByTestId('sidenav')).getByTestId('nav-reports');
+    expect(item).toHaveAttribute('href', '#/reports');
+    expect(item).toHaveTextContent('工作报告');
+
+    cleanup();
+    renderNav({ active: 'reports' });
+    expect(screen.getByTestId('nav-reports')).toHaveAttribute('aria-current', 'page');
+  });
+
   it('会话入口角标（T-115）：缺省/0 隐藏；正数显示；>99 封顶 99+；与通知角标互不干扰', () => {
     renderNav();
     expect(screen.queryByTestId('chats-badge')).toBeNull();

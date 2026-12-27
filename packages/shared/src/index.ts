@@ -9,3 +9,4 @@ export * from './svg.js';
 export * from './summary.js';
 export * from './version.js';
 export * from './stats.js';
+export * from './report.js';

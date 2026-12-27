@@ -20,6 +20,7 @@ import type {
   RegisteredUser,
   Schedule,
   ScheduleInput,
+  ReportSummaryResponse,
   StatsOverview,
   StatsRange,
   StatsScope,
@@ -29,6 +30,7 @@ import type {
   TaskEvent,
   UpdateTaskInput,
   UploadedImage,
+  WorkReport,
   WsTicket,
 } from './types';
 
@@ -602,6 +604,49 @@ export class ApiClient {
     if (opts.projectId !== undefined && opts.projectId !== null) query.set('project_id', String(opts.projectId));
     const qs = query.toString();
     return this.request<StatsOverview>('GET', `/api/stats/overview${qs ? `?${qs}` : ''}`);
+  }
+
+  /* ---------- 工作报告（T-138）：聚合版即时 + AI 叙述版（派发/轮询） ---------- */
+
+  /** 报告筛选（时间窗 UTC 日键双闭；projectId/agentId 缺省=不限；scope 仅管理员生效） */
+  private reportQuery(opts: { scope?: StatsScope; from?: string | null; to?: string | null; projectId?: number | null; agentId?: number | null }): URLSearchParams {
+    const query = new URLSearchParams();
+    if (opts.scope) query.set('scope', opts.scope);
+    if (opts.from) query.set('from', opts.from);
+    if (opts.to) query.set('to', opts.to);
+    if (opts.projectId !== undefined && opts.projectId !== null) query.set('project_id', String(opts.projectId));
+    if (opts.agentId !== undefined && opts.agentId !== null) query.set('agent_id', String(opts.agentId));
+    return query;
+  }
+
+  /** 结构聚合版报告（即时生成，不依赖 agent） */
+  async getReport(opts: { scope?: StatsScope; from?: string | null; to?: string | null; projectId?: number | null; agentId?: number | null } = {}): Promise<WorkReport> {
+    const qs = this.reportQuery(opts).toString();
+    return this.request<WorkReport>('GET', `/api/stats/report${qs ? `?${qs}` : ''}`);
+  }
+
+  /** AI 总结状态查询（轮询端点：none/pending/ready/failed） */
+  async getReportSummary(
+    opts: { scope?: StatsScope; from?: string | null; to?: string | null; projectId?: number | null; agentId?: number | null } = {},
+  ): Promise<ReportSummaryResponse> {
+    const qs = this.reportQuery(opts).toString();
+    return this.request<ReportSummaryResponse>('GET', `/api/stats/report/summary${qs ? `?${qs}` : ''}`);
+  }
+
+  /** AI 总结生成（派发经 agent 纯对话链路；force=忽略缓存重新生成。
+   *  409 agent_offline / workdir_not_configured → ApiError.code 浮出提示）。
+   *  body 键集与 hub ReportSummaryRequestSchema 对齐（snake_case + strict——驼峰键会 400） */
+  async requestReportSummary(
+    opts: { scope?: StatsScope; from?: string | null; to?: string | null; projectId?: number | null; agentId?: number | null; force?: boolean } = {},
+  ): Promise<ReportSummaryResponse> {
+    const body: Record<string, unknown> = {};
+    if (opts.scope) body.scope = opts.scope;
+    if (opts.from) body.from = opts.from;
+    if (opts.to) body.to = opts.to;
+    if (opts.projectId !== undefined && opts.projectId !== null) body.project_id = opts.projectId;
+    if (opts.agentId !== undefined && opts.agentId !== null) body.agent_id = opts.agentId;
+    if (opts.force) body.force = true;
+    return this.request<ReportSummaryResponse>('POST', '/api/stats/report/summary', body);
   }
 }
 
