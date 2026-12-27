@@ -23,6 +23,10 @@ export interface BoardLaneRowProps {
   onArchive: (task: Task) => void;
   onCancel: (task: Task) => void;
   onRequeue: (task: Task) => void;
+  /** 一键归档全部（T-142，仅交付泳道传入）：提供且泳道非空时状态卡底部渲染按钮 */
+  onArchiveAll?: (tasks: Task[]) => void;
+  /** 批量归档进行中（T-142）：按钮禁用并显示「归档中…」 */
+  archiveAllBusy?: boolean;
 }
 
 /**
@@ -46,6 +50,8 @@ export function BoardLaneRow({
   onArchive,
   onCancel,
   onRequeue,
+  onArchiveAll,
+  archiveAllBusy = false,
 }: BoardLaneRowProps): ReactElement {
   /** 展开态（每行独立；收起后重置回最近 N 条） */
   const [expanded, setExpanded] = useState(false);
@@ -90,6 +96,19 @@ export function BoardLaneRow({
         {subText ? <p className="lane-sub">{subText}</p> : null}
         {/* 泳道说明（T-40 纪律）：状态卡内两行截断小字 */}
         <p className="field-hint lane-desc">{LANE_DESC[lane]}</p>
+        {/* 一键归档全部（T-142）：仅交付泳道（BoardPage 传入 onArchiveAll）；空泳道隐藏，
+            归档可逆（归档区可解档找回）故无二次确认；进行中禁用防重复触发 */}
+        {onArchiveAll && sorted.length > 0 ? (
+          <button
+            type="button"
+            className="lane-archive-all"
+            data-testid={`lane-archive-all-${lane}`}
+            disabled={archiveAllBusy}
+            onClick={() => onArchiveAll(sorted)}
+          >
+            {archiveAllBusy ? '归档中…' : `一键归档全部（${sorted.length}）`}
+          </button>
+        ) : null}
       </div>
       <div className="board-lane-tags">
         {sorted.length === 0 ? <p className="hint lane-empty">暂无任务</p> : null}

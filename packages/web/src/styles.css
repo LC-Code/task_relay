@@ -1298,6 +1298,27 @@ button.tree-group-label:hover {
   margin: 4px 0;
   font-size: 12px;
 }
+/* 一键归档全部按钮（T-142）：交付泳道状态卡内底部；accent 描边 + 透明底融入暗色玻璃卡，
+   禁用态降透明度（批量归档进行中防重复触发） */
+.lane-archive-all {
+  margin-top: 4px;
+  padding: 6px 8px;
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--accent);
+  background: transparent;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.12s ease, opacity 0.12s ease;
+}
+.lane-archive-all:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+.lane-archive-all:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
 
 /* 右方标签行：flex wrap 悬浮排布；项目分组 wrapper 为视觉零样式逻辑容器
    （display:contents 让标签直接参与行内 flex 流，保留 board-group-* DOM 契约） */

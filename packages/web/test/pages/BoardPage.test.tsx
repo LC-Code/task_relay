@@ -597,3 +597,137 @@ describe('BoardPage 移动端（T-69 列表精简）', () => {
     expect(document.querySelector('.board-page .page-desc')).toBeNull();
   });
 });
+
+/** 看板 + 归档端点路由：POST /api/tasks/:id/archive 按 failIds/gate 定制（T-142 批量归档用） */
+function archiveRoutes(tasks: ReturnType<typeof task>[], opts: { failIds?: Set<string>; gate?: Promise<void> } = {}): FakeHandler {
+  const base = routeTable({
+    'GET /api/projects': { body: { projects: [project({ id: 1, name: 'proj-a' }), project({ id: 2, name: 'proj-b' })] } },
+    'GET /api/agents': { body: { agents: [] } },
+    'GET /api/tasks': { body: { tasks } },
+  });
+  return async (call) => {
+    const m = call.method === 'POST' ? call.path.match(/^\/api\/tasks\/([^/]+)\/archive$/) : null;
+    if (m) {
+      const id = decodeURIComponent(m[1]);
+      if (opts.gate) await opts.gate;
+      if (opts.failIds?.has(id)) return { status: 500, body: { error: 'internal_error' } };
+      return { body: { task: task({ public_id: id, status: 'done', project_id: 1 }) } };
+    }
+    return base(call);
+  };
+}
+
+describe('BoardPage 交付泳道一键归档（T-142）', () => {
+  it('按钮条数与泳道未归档任务数一致；仅交付泳道有入口', async () => {
+    renderBoard(
+      archiveRoutes([
+        task({ id: 1, public_id: 'T-1', status: 'done', project_id: 1 }),
+        task({ id: 2, public_id: 'T-2', status: 'done', project_id: 1 }),
+        task({ id: 3, public_id: 'T-3', status: 'pending', project_id: 1 }),
+      ]),
+    );
+    await screen.findByTestId('task-T-3');
+    const btn = screen.getByTestId('lane-archive-all-delivered');
+    expect(btn).toHaveTextContent('一键归档全部（2）');
+    // 其他泳道不提供一键归档入口
+    expect(screen.queryByTestId('lane-archive-all-pending_claim')).toBeNull();
+    expect(screen.queryByTestId('lane-archive-all-terminated')).toBeNull();
+    expect(screen.queryByTestId('lane-archive-all-executing')).toBeNull();
+  });
+
+  it('空泳道（0 条）隐藏按钮', async () => {
+    renderBoard(archiveRoutes([task({ public_id: 'T-1', status: 'pending', project_id: 1 })]));
+    await screen.findByTestId('task-T-1');
+    expect(screen.queryByTestId('lane-archive-all-delivered')).toBeNull();
+  });
+
+  it('点击一键归档 → 逐条 POST archive → 整泳道脱板、计数归零、按钮隐藏（7 条跨并发批次）', async () => {
+    const user = userEvent.setup();
+    const tasks = Array.from({ length: 7 }, (_, i) =>
+      task({ id: 400 + i, public_id: `T-${500 + i}`, status: 'done', project_id: 1 }),
+    );
+    const { calls } = renderBoardRaw(archiveRoutes(tasks));
+    await user.click(await screen.findByTestId('lane-archive-all-delivered'));
+    await waitFor(() => {
+      const archived = calls.filter((c) => c.method === 'POST' && /^\/api\/tasks\/[^/]+\/archive$/.test(c.path));
+      expect(archived).toHaveLength(7);
+    });
+    await waitFor(() => {
+      for (let i = 0; i < 7; i += 1) expect(screen.queryByTestId(`task-T-${500 + i}`)).toBeNull();
+    });
+    const lane = screen.getByTestId('lane-delivered');
+    expect(within(lane).getByTestId('lane-count-delivered')).toHaveTextContent('0');
+    expect(lane).toHaveTextContent('暂无任务');
+    expect(screen.queryByTestId('lane-archive-all-delivered')).toBeNull();
+  });
+
+  it('归档中：按钮禁用并显示「归档中…」；完成后整泳道脱板', async () => {
+    const user = userEvent.setup();
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    renderBoardRaw(
+      archiveRoutes(
+        [
+          task({ id: 1, public_id: 'T-1', status: 'done', project_id: 1 }),
+          task({ id: 2, public_id: 'T-2', status: 'done', project_id: 1 }),
+        ],
+        { gate },
+      ),
+    );
+    const btn = await screen.findByTestId('lane-archive-all-delivered');
+    await user.click(btn);
+    await waitFor(() => expect(btn).toBeDisabled());
+    expect(btn).toHaveTextContent('归档中…');
+    release();
+    await waitFor(() => expect(screen.queryByTestId('task-T-1')).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId('task-T-2')).toBeNull());
+  });
+
+  it('部分失败 → 错误横幅「已归档 X 条，失败 Y 条」，成功脱板、失败保留且按钮条数收敛', async () => {
+    const user = userEvent.setup();
+    renderBoardRaw(
+      archiveRoutes(
+        [
+          task({ id: 1, public_id: 'T-1', status: 'done', project_id: 1 }),
+          task({ id: 2, public_id: 'T-2', status: 'done', project_id: 1 }),
+          task({ id: 3, public_id: 'T-3', status: 'done', project_id: 1 }),
+        ],
+        { failIds: new Set(['T-2']) },
+      ),
+    );
+    await user.click(await screen.findByTestId('lane-archive-all-delivered'));
+    await waitFor(() => expect(screen.getByTestId('board-action-error')).toHaveTextContent('已归档 2 条，失败 1 条'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('task-T-1')).toBeNull();
+      expect(screen.queryByTestId('task-T-3')).toBeNull();
+    });
+    // 失败任务保留在板；按钮仍在且条数收敛为剩余 1 条
+    expect(screen.getByTestId('task-T-2')).toBeInTheDocument();
+    expect(screen.getByTestId('lane-archive-all-delivered')).toHaveTextContent('一键归档全部（1）');
+  });
+
+  it('项目过滤：条数只计选中项目，点击只归档该项目任务（不影响其他项目）', async () => {
+    const user = userEvent.setup();
+    const { calls } = fakeApi(
+      archiveRoutes([
+        task({ id: 1, public_id: 'T-1', status: 'done', project_id: 1 }),
+        task({ id: 2, public_id: 'T-2', status: 'done', project_id: 2 }),
+      ]),
+    );
+    render(
+      <SocketProvider store={null}>
+        <AuthProvider client={new ApiClient()}>
+          <BoardPage selectedProjectId={1} />
+        </AuthProvider>
+      </SocketProvider>,
+    );
+    const btn = await screen.findByTestId('lane-archive-all-delivered');
+    expect(btn).toHaveTextContent('一键归档全部（1）');
+    await user.click(btn);
+    await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.path === '/api/tasks/T-1/archive')).toBe(true));
+    expect(calls.some((c) => c.path === '/api/tasks/T-2/archive')).toBe(false);
+    await waitFor(() => expect(screen.queryByTestId('task-T-1')).toBeNull());
+  });
+});

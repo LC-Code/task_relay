@@ -17,6 +17,9 @@ import { MobileBoardList } from '../components/mobile/MobileBoardList';
 import { useWsStore } from '../ws/context';
 import type { Agent, Project, Task, UserPushFrame } from '../api/types';
 
+/** 一键归档并发上限（T-142）：限并发循环调用 POST /api/tasks/:id/archive，避免瞬时打满后端 */
+const ARCHIVE_ALL_CONCURRENCY = 5;
+
 export interface BoardPageProps {
   /** 侧栏中部项目过滤（T-39）：非 null → 看板仅显示该项目任务 */
   selectedProjectId?: number | null;
@@ -43,6 +46,8 @@ export function BoardPage({ selectedProjectId = null, onSelectProject }: BoardPa
   const [dialogOpen, setDialogOpen] = useState(false);
   /** 便签动作错误（归档/编辑失败）：与加载错误分横幅展示 */
   const [actionError, setActionError] = useState<string | null>(null);
+  /** 一键归档批量进行中（T-142）：交付泳道按钮禁用并显示「归档中…」 */
+  const [archivingAll, setArchivingAll] = useState(false);
   /** 正在编辑的任务（null = 关闭编辑对话框） */
   const [editing, setEditing] = useState<Task | null>(null);
   /** 取消确认框目标（null = 关闭；§9 取消并回滚入口） */
@@ -172,6 +177,46 @@ export function BoardPage({ selectedProjectId = null, onSelectProject }: BoardPa
     [client],
   );
 
+  /**
+   * 交付泳道一键归档全部（T-142）：复用 POST /api/tasks/:id/archive（幂等），限并发循环调用；
+   * 成功（含 already_archived 幂等同效）即时脱板；部分失败 → 错误横幅「已归档 X 条，失败 Y 条」，
+   * 成功部分照常脱板；归档可逆（归档区可解档找回）故无二次确认。
+   */
+  const handleArchiveAll = useCallback(
+    async (laneTasks: Task[]): Promise<void> => {
+      if (laneTasks.length === 0) return;
+      setActionError(null);
+      setArchivingAll(true);
+      let ok = 0;
+      let failed = 0;
+      const queue = [...laneTasks];
+      const worker = async (): Promise<void> => {
+        for (;;) {
+          const t = queue.shift();
+          if (!t) return;
+          try {
+            await client.archiveTask(t.public_id);
+            ok += 1;
+            setTasks((prev) => prev?.filter((x) => x.public_id !== t.public_id) ?? prev);
+          } catch (err) {
+            const code = err instanceof ApiError ? err.code : 'request_failed';
+            if (code === 'already_archived') {
+              // 幂等同效：他端已归档视为成功，同样脱板
+              ok += 1;
+              setTasks((prev) => prev?.filter((x) => x.public_id !== t.public_id) ?? prev);
+            } else {
+              failed += 1;
+            }
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(ARCHIVE_ALL_CONCURRENCY, queue.length) }, () => worker()));
+      setArchivingAll(false);
+      if (failed > 0) setActionError(`已归档 ${ok} 条，失败 ${failed} 条`);
+    },
+    [client],
+  );
+
   /** 编辑保存：原地替换任务行（不整板重拉） */
   const handleSaved = useCallback((saved: Task): void => {
     setTasks((prev) => prev?.map((t) => (t.public_id === saved.public_id ? saved : t)) ?? prev);
@@ -286,6 +331,9 @@ export function BoardPage({ selectedProjectId = null, onSelectProject }: BoardPa
               onArchive={(task) => void handleArchive(task)}
               onCancel={(task) => setCancelTarget(task)}
               onRequeue={(task) => void handleRequeue(task)}
+              /* 一键归档全部仅交付泳道提供（T-142）；laneTasks 已是项目过滤投影 → 只归档选中项目任务 */
+              onArchiveAll={lane === 'delivered' ? (ts) => void handleArchiveAll(ts) : undefined}
+              archiveAllBusy={lane === 'delivered' ? archivingAll : undefined}
             />
           ))}
         </div>
