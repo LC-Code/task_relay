@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PERMISSION_MODES } from '@taskrelay/shared';
 import { normalizeHub } from './hub-url.js';
 import { loadEnvFile } from './env-file.js';
+import { MANAGER_USAGE, parseManagerCliArgs, runManagerCli, type ManagerCliCommand } from './manager-cli.js';
 
 /**
  * 机器级 Manager（T-131 安装形态收敛）：一机装一次，集中持有本机 key 组
@@ -23,8 +24,11 @@ import { loadEnvFile } from './env-file.js';
  * - 热加载：轮询 manager.json mtime（1s + 变更即重载）：加 key → 拉起；删 key → 停 worker；
  *   token 变更 → 重启 worker（凭据轮换）；
  * - key 对账：每 60s 按 token 探 install-config：401 = key 失效（Web 重置后）→ 停 worker + 告警
- *   （等新 key 注入 manager.json；网络错误不动作防误杀）；
+ *   （等新 key 注入 manager.json；网络错误不动作防误杀）；200 顺带回填 key 缺省 project_id（自愈）；
  * - 关停：SIGINT/SIGTERM → 停全部 worker 后退出。
+ *
+ * CLI 入口（T-132，manager-cli.ts）：无参 = 状态打印；--add-key / --remove-key = key 生命周期
+ * （安全写入 + 探测 + 热加载衔接）；--daemon / 位置参数路径 = 守护进程（本文件 main 分发）。
  */
 
 export interface ManagerKey {
@@ -35,6 +39,11 @@ export interface ManagerKey {
   /** 覆盖 defaults.allowed_workdirs（白名单门禁；缺省回落 defaults） */
   allowed_workdirs?: string[];
   max_concurrency?: number;
+  /**
+   * 注册所属项目 id（worker validateConfig 必需）。CLI --add-key 经 install-config 探测自解析；
+   * 手改配置缺省时由 Manager 对账闭环（60s install-config 响应）内存回填自愈，不写回文件防热加载竞态。
+   */
+  project_id?: number;
 }
 
 export interface ManagerConfig {
@@ -46,8 +55,21 @@ export interface ManagerConfig {
 
 export type ValidateResult = { ok: true; config: ManagerConfig } | { ok: false; errors: string[] };
 
-const TOKEN_RE = /^tr_[A-Za-z0-9_-]{20,}$/;
-const LABEL_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+/** worker 运行时状态（manager-state.json 落盘形态；T-132 CLI 状态打印只读呈现） */
+export type ManagerWorkerStatus = 'running' | 'invalid' | 'stopped';
+export interface ManagerWorkerState {
+  label: string;
+  status: ManagerWorkerStatus;
+  restarts: number;
+}
+export interface ManagerStateFile {
+  pid: number;
+  updated_at: number;
+  workers: ManagerWorkerState[];
+}
+
+export const TOKEN_RE = /^tr_[A-Za-z0-9_-]{20,}$/;
+export const LABEL_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 
 function validWorkdirs(v: unknown): boolean {
   return Array.isArray(v) && v.length > 0 && v.every((d) => typeof d === 'string' && d.length > 0);
@@ -96,6 +118,9 @@ export function validateManagerConfig(raw: unknown): ValidateResult {
       if (typeof key.agent_token !== 'string' || !TOKEN_RE.test(key.agent_token)) errors.push(`keys[${i}].agent_token`);
       if (key.allowed_workdirs !== undefined && !validWorkdirs(key.allowed_workdirs)) errors.push(`keys[${i}].allowed_workdirs`);
       if (key.max_concurrency !== undefined && !validConcurrency(key.max_concurrency)) errors.push(`keys[${i}].max_concurrency`);
+      if (key.project_id !== undefined && (typeof key.project_id !== 'number' || !Number.isInteger(key.project_id) || key.project_id < 0)) {
+        errors.push(`keys[${i}].project_id`);
+      }
       // worker validateConfig 必需集：key 覆盖 ?? defaults 底座，两者皆缺 → worker 起不来
       const wd = key.allowed_workdirs ?? defaults.allowed_workdirs;
       if (!validWorkdirs(wd)) errors.push(`keys[${i}].allowed_workdirs_effective`);
@@ -118,6 +143,7 @@ export function buildWorkerConfig(cfg: ManagerConfig, key: ManagerKey): Record<s
     agent_token: key.agent_token,
     allowed_workdirs: key.allowed_workdirs ?? defaults.allowed_workdirs,
     ...(key.max_concurrency !== undefined ? { max_concurrency: key.max_concurrency } : {}),
+    ...(key.project_id !== undefined ? { project_id: key.project_id } : {}),
   };
 }
 
@@ -203,11 +229,23 @@ export class ManagerController {
       }
     }
     this.deps.log(`manager started with ${this.cfg.keys.length} key(s): ${this.cfg.keys.map((k) => k.label).join(', ')}`);
+    this.writeStateFile();
   }
 
-  /** 热加载入口：diff 旧新 key 组——加→拉起、删→停、token 变→重启（凭据轮换） */
+  /**
+   * 热加载入口：diff 旧新 key 组——加→拉起、删→停、token 变→重启（凭据轮换）。
+   * 内存回填的 project_id（手改配置缺省、对账自 install-config 补齐）跨文件重载保留：
+   * 文件 key 无 project_id 而内存有 → 以内存值为准（文件显式给出时以文件为准）。
+   */
   reload(next: ManagerConfig): void {
-    const nextKeys = new Map(next.keys.map((k) => [k.label, k]));
+    const nextKeys = new Map(
+      next.keys.map((nk) => {
+        const cur = this.cfg.keys.find((k) => k.label === nk.label);
+        const merged = cur?.project_id !== undefined && nk.project_id === undefined ? { ...nk, project_id: cur.project_id } : nk;
+        return [merged.label, merged] as const;
+      }),
+    );
+    this.cfg = { ...next, keys: [...nextKeys.values()] };
     for (const [label, w] of [...this.workers]) {
       const nk = nextKeys.get(label);
       if (!nk) {
@@ -226,7 +264,7 @@ export class ManagerController {
     for (const [label, nk] of nextKeys) {
       if (!this.workers.has(label)) this.spawnWorker(nk);
     }
-    this.cfg = next;
+    this.writeStateFile();
   }
 
   async shutdown(): Promise<void> {
@@ -236,30 +274,57 @@ export class ManagerController {
     this.reconcileTimer = null;
     this.watchTimer = null;
     for (const w of this.workers.values()) this.stopWorker(w);
+    this.writeStateFile();
     this.workers.clear();
     this.deps.log('manager shutting down; all workers stopped');
   }
 
-  /** key 对账：按 token 探 install-config；401 = key 失效（Web 重置轮换后）→ 停 worker 告警待新 key */
+  /** key 对账：按 token 探 install-config；401 = key 失效（Web 重置轮换后）→ 停 worker 告警待新 key；
+   *  200 响应含 project_id → 顺手回填 key 缺省项（手改配置/旧安装器自愈，见 backfillProjectId） */
   async reconcile(): Promise<void> {
     const { httpBase } = normalizeHub(this.cfg.hub_url);
     for (const w of this.workers.values()) {
       if (w.invalid) continue;
       let status: number;
+      let projectId: number | null = null;
       try {
         const r = await this.deps.fetchImpl(`${httpBase}/api/agent/install-config`, {
           headers: { authorization: `Bearer ${w.token}` },
         });
         status = r.status;
+        if (status === 200) {
+          try {
+            const body = (await r.json()) as { project_id?: unknown };
+            if (typeof body.project_id === 'number') projectId = body.project_id;
+          } catch {
+            /* 响应非 JSON：仅状态码对账 */
+          }
+        }
       } catch {
         continue; // 网络错误不动作（防误杀）；下轮再探
       }
+      if (projectId !== null) this.backfillProjectId(w.label, projectId);
       if (status === 401) {
         w.invalid = true;
         this.stopWorker(w);
         this.deps.log(`worker ${w.label} key rejected (401, reset on Web?): worker paused until new key injected`);
+        this.writeStateFile();
       }
     }
+  }
+
+  /**
+   * project_id 内存回填（不可变替换）：worker validateConfig 必需项，手改配置缺省时令下一次
+   * 退避重启的 spawnWorker 生成完整 worker config（自愈）；不写回 manager.json——避免与 CLI
+   * 写入方竞态、避免触发自家 mtime 热加载环。
+   */
+  private backfillProjectId(label: string, projectId: number): void {
+    const idx = this.cfg.keys.findIndex((k) => k.label === label);
+    if (idx === -1 || this.cfg.keys[idx]!.project_id === projectId) return;
+    const keys = this.cfg.keys.slice();
+    keys[idx] = { ...keys[idx]!, project_id: projectId };
+    this.cfg = { ...this.cfg, keys };
+    this.deps.log(`key ${label} project_id backfilled from install-config (${projectId})`);
   }
 
   /** 热加载轮询（mtime 变更即重载；测试可直接调 pollWatch 或 reload） */
@@ -303,6 +368,7 @@ export class ManagerController {
     const w: WorkerState = { label: key.label, token: key.agent_token, proc, restarts: 0, invalid: false, stopping: false };
     this.workers.set(key.label, w);
     proc.on('exit', (code) => this.onWorkerExit(w, key, code));
+    this.writeStateFile();
   }
 
   private onWorkerExit(w: WorkerState, key: ManagerKey, code: number | null): void {
@@ -317,6 +383,7 @@ export class ManagerController {
         other.proc?.kill();
         other.proc = null;
       }
+      this.writeStateFile();
       setTimeout(() => {
         for (const k of this.cfg.keys) this.spawnWorker(k);
       }, 300);
@@ -325,10 +392,12 @@ export class ManagerController {
     w.restarts += 1;
     const delay = backoffDelay(w.restarts);
     this.deps.log(`worker ${w.label} exited (code ${code ?? 'null'}); restart in ${delay}ms (#${w.restarts})`);
+    this.writeStateFile();
     setTimeout(() => {
       if (this.shuttingDown || w.invalid) return;
       if (this.workers.get(w.label) !== w) return; // 热加载已替换该 worker
-      this.spawnWorker(key);
+      // 重解析当前配置（对账可能已回填 project_id 等缺省项）后再拉起
+      this.spawnWorker(this.cfg.keys.find((k) => k.label === w.label) ?? key);
     }, delay);
   }
 
@@ -337,11 +406,31 @@ export class ManagerController {
     w.proc?.kill();
     w.proc = null;
   }
+
+  /**
+   * 运行时状态落盘（manager-state.json，best-effort 不影响治理主流程）：
+   * T-132 CLI `taskrelay-manager` 无参状态打印只读呈现（pid 活性判定 Manager 是否运行）。
+   */
+  private writeStateFile(): void {
+    try {
+      const state: ManagerStateFile = {
+        pid: process.pid,
+        updated_at: Date.now(),
+        workers: [...this.workers.values()].map((w) => ({
+          label: w.label,
+          status: w.invalid ? 'invalid' : w.proc && !w.stopping ? 'running' : 'stopped',
+          restarts: w.restarts,
+        })),
+      };
+      writeFileSync(join(this.confDir, 'manager-state.json'), `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+    } catch {
+      /* 状态文件写失败仅影响 CLI 展示，不中断监督 */
+    }
+  }
 }
 
-/** Manager 入口：config 路径 argv[2] 或 ~/.taskrelay/manager.json（bin 守护：仅直接执行时跑） */
-export async function main(): Promise<void> {
-  const cfgPath = process.argv[2] ?? `${process.env.HOME ?? ''}/.taskrelay/manager.json`;
+/** Manager 守护进程本体（systemd ExecStart 位置参数形式或 --daemon；原 main 主体） */
+async function runManagerDaemon(cfgPath: string): Promise<void> {
   if (!existsSync(cfgPath)) {
     console.error(`[taskrelay-manager] config not found at ${cfgPath}`);
     process.exit(1);
@@ -364,6 +453,32 @@ export async function main(): Promise<void> {
   }
   const controller = new ManagerController(res.config, confDir);
   controller.start();
+}
+
+/**
+ * Manager 入口（T-132 三命令 CLI 分发）：
+ * 无参 = 状态打印；--add-key / --remove-key = key 生命周期；--daemon / 位置参数路径 = 守护进程
+ * （位置参数形式兼容既有 systemd 单元，升级换包后旧单元照常拉起 daemon）。bin 守护：仅直接执行时跑。
+ */
+export async function main(): Promise<void> {
+  let cmd: ManagerCliCommand;
+  try {
+    cmd = parseManagerCliArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(`[taskrelay-manager] ${err instanceof Error ? err.message : String(err)}`);
+    console.error(MANAGER_USAGE);
+    process.exit(2);
+  }
+  if (cmd.kind === 'help') {
+    console.log(MANAGER_USAGE);
+    return;
+  }
+  if (cmd.kind === 'daemon') {
+    await runManagerDaemon(cmd.configPath);
+    return;
+  }
+  const code = await runManagerCli(cmd);
+  if (code !== 0) process.exit(code);
 }
 
 // bin 入口守护：仅 `node dist/manager.js` 直接执行时启动（vitest import 不触发）

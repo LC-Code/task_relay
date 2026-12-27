@@ -449,6 +449,15 @@ running 任务置 interrupted 浮出（用户可 requeue；T-28 缺口 C）
   退出码 75 自退——`TASKRELAY_MANAGER=1` 注入 restartImpl）→ Manager 重启全部 worker（机器级 dist 共享）；
   manager.json mtime 热加载（加 key 拉起 / 删 key 停 / token 轮换重启）；**key 对账**每 60s 按 token 探
   install-config，401（Web 重置后）→ worker 暂停告警待新 key 注入（网络错误不动作防误杀）。
+  **三命令 CLI**（T-132，`manager-cli.ts`，无需手改 JSON）：`taskrelay-manager` 无参 → 状态打印
+  （key 清单 label/掩码 + worker 状态，读 Manager 落盘的 `manager-state.json`〔pid + 各 worker
+  running/invalid/stopped，pid 活性判定 Manager 是否运行〕）；`--add-key <label> <token>` → 安全写入
+  （读改写 + 写前校验 + 备份 .bak + 0600；label 重复 = 覆盖轮换、保留 key 级高级覆盖项；写后即探
+  install-config，401 回滚 fail-fast；200 响应顺带解析 `project_id` 二次写入——worker validateConfig
+  必需项）；`--remove-key <label>` → 删条目（拒绝删最后一把）热加载优雅停 worker。手改配置缺
+  project_id 时对账闭环（60s install-config）内存回填自愈（不写回文件防热加载竞态；reload 保留
+  回填值）。daemon 经 `--daemon`（位置参数路径为兼容旧 systemd 单元形式）；高级覆盖（workdirs/concurrency）
+  不进 CLI（defaults / 手改 JSON）；不引入本地 socket。
 
 ## 2. Web 接入
 - 登录→JWT（localStorage v1 取舍）；REST Bearer；WS 一次性 ticket（POST /api/ws/ticket→

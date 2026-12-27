@@ -17,8 +17,14 @@
 #   ~/.taskrelay/manager-dist/         —— agent 包（worker 同包 dist/cli.js）
 #   systemd user unit taskrelay-manager（--no-service 跳过）
 #
-# key 轮换（Web 重置后）：更新 manager.json 对应 key 的 agent_token 即热重启该 worker；
-# 新 key 获取：Web Agents 页属主取回（明文只出现一次）。
+# key 生命周期（T-132 CLI，无需手改 JSON）：
+#   taskrelay-manager                        查看状态（key 清单掩码 + worker 状态）
+#   taskrelay-manager --add-key <label> <token>   添加/轮换 key（label 重复 = 覆盖；校验 + 备份 + 0600，
+#                                                 写后探测有效性，401 即回滚报错；热加载自动拉起/重启 worker）
+#   taskrelay-manager --remove-key <label>   删除 key（热加载优雅停对应 worker）
+#   新 key 获取：Web Agents 页属主取回（明文只出现一次）。
+#   project_id（worker 必需项）：CLI --add-key 经 install-config 探测自解析写入；本安装器手写
+#   配置可省略——Manager 对账闭环（60s）自动回填自愈。
 set -euo pipefail
 
 HUB=""
@@ -119,7 +125,7 @@ Description=TaskRelay Manager (machine-level agent supervisor)
 After=network-online.target
 
 [Service]
-ExecStart=$NODE_BIN $DIST_DIR/manager.js $CONF_DIR/manager.json
+ExecStart=$NODE_BIN $DIST_DIR/manager.js --daemon $CONF_DIR/manager.json
 Restart=on-failure
 RestartSec=5
 Environment=HOME=$HOME
@@ -133,4 +139,5 @@ EOF
 fi
 
 echo "Manager installed: $CONF_DIR/manager.json ($(grep -o '"label"' "$CONF_DIR/manager.json" | wc -l) key(s)); dist=$DIST_DIR"
-echo "key 轮换：编辑 manager.json 对应 agent_token 后 Manager 热重启该 worker；Web 重置 key 后旧 token 401 → worker 暂停待新 key。"
+echo "key 管理 CLI：taskrelay-manager（看状态）/ --add-key <label> <token>（加/轮换）/ --remove-key <label>（删）。"
+echo "Web 重置 key 后：taskrelay-manager --add-key <label> <新token> 即轮换（旧 token 401 时 Manager 对账也会暂停该 worker 待新 key）。"
